@@ -1,11 +1,11 @@
-FROM node:24-slim
+FROM node:24-trixie
 
 ENV NODE_ENV=production
 ENV PNPM_HOME=/pnpm
 ENV PATH="/home/phoenix/.local/bin:/opt/phoenix/bin:$PNPM_HOME:$PATH"
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates git curl sudo bash \
+  && apt-get install -y --no-install-recommends sudo jq ripgrep procps less \
   && rm -rf /var/lib/apt/lists/* \
   && corepack enable \
   && corepack prepare pnpm@12.25.1 --activate
