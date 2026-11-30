@@ -44,6 +44,8 @@ export interface PhoenixExtensionOptions {
   dataDir: string;
   configStore: PhoenixConfigStore;
   personaManager: PersonaManager;
+  /** Live hot-zone status, surfaced by `phoenix_status`. */
+  hotZoneStatus?: () => unknown;
   onSwapRequested: (flag: RestartFlagPayload) => void;
 }
 
@@ -190,6 +192,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         personasDir: options.personaManager.getPersonasDir(),
         personas: options.personaManager.listPersonas(),
         deployState: deployState ?? null,
+        hotZone: options.hotZoneStatus?.() ?? null,
         deploy: {
           imageRoot: report.imageRoot,
           originMain: report.originMain.commit,
@@ -487,13 +490,14 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
             : []),
           "",
           "Self-modification rules:",
-          "1. Never modify the live slot directly; self-edits must target the staging slot.",
+          "1. Self-edits target the staging slot. Exception: `<live slot>/packages/agent/src/hot/` is a hot zone — files there are re-imported at the next turn, so small tool modules can be written in place (keep them stateless, keep extension names stable). Structural changes still need a swap.",
           "2. Before editing, call `phoenix_sync_staging` if the staging slot may be stale.",
           "3. Register new agent-authored extensions in `src/tools/custom/index.ts`.",
           "4. Run `phoenix_preflight` (TypeScript 7 + oxlint + oxfmt) and fix any errors.",
           "5. Call `phoenix_request_swap` with a concise reason to switch to the staging slot.",
           "6. If a swap fails at boot, the Watchdog rolls back automatically and provides the crash log so you can fix staging.",
           "7. In Docker, you have passwordless `sudo` inside the container; persist system package installs in `/app/runtime/data/init.sh` so they survive image rebuilds.",
+          "8. Work that must happen after a restart (e.g. verifying a redeploy) should be queued with `phoenix_queue_wakeup` before requesting the swap/rebuild — this turn will not survive it.",
           "8. Runtime behavior (models, compaction, retry, roles, personas) can be edited in `phoenix.config.json` without a code swap.",
           "9. For changes to `packages/watchdog`, `Dockerfile`, or `deploy/` that have been pushed to origin, call `phoenix_request_rebuild` (requires explicit owner Telegram approval) to queue a host-side Docker rebuild.",
         ].join("\n");
@@ -535,6 +539,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
             stagingDir: options.stagingDir,
             workspaceDir: options.workspaceDir,
             personasDir,
+            hotDirs: [join(options.liveDir, "packages", "agent", "src", "hot")],
             allowedDataFiles: [join(options.dataDir, "init.sh"), options.configStore.configPath],
             behavior,
           });

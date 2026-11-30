@@ -60,6 +60,7 @@ import {
   type PendingApproval,
 } from "./approvals.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
+import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
@@ -121,6 +122,8 @@ export interface PhoenixRuntime {
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
+  hotZoneStatus(): HotZoneStatus;
+  reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
   listBackups(): BackupEntry[];
   deployReport(): Promise<DeployReport>;
@@ -352,6 +355,7 @@ export async function createPhoenixRuntime(
       dataDir: config.dataDir,
       configStore,
       personaManager,
+      hotZoneStatus: () => hotZone.status(),
       onSwapRequested: options.onSwapRequested,
     },
     extraExtensions,
@@ -366,6 +370,13 @@ export async function createPhoenixRuntime(
     defaultPluginsDir,
   });
   await pluginManager.reload();
+
+  // Slot-local hot zone: agent-authored tool modules reload in place, no swap needed.
+  const hotZone = new HotZone({
+    registry,
+    hotDir: join(config.liveDir, "packages", "agent", "src", "hot"),
+  });
+  await hotZone.reload();
 
   const mcpManager = new McpManager(registry, configStore);
   await mcpManager.reload();
@@ -518,6 +529,9 @@ export async function createPhoenixRuntime(
 
   const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
     const target = await resolveConversation(promptOptions?.conversationId);
+    // Hot-zone check before every turn: mtime scan only, so an edited tool module is
+    // live on this turn. Never fatal — a broken module keeps the previous version.
+    await hotZone.reload().catch(() => undefined);
     const behavior = configStore.get();
     personaManager.setPersonasDir(resolvePersonasDir(behavior, config));
     await cronManager.syncHeartbeatJob(behavior.heartbeat, BACKGROUND_CONTEXT);
@@ -639,6 +653,14 @@ export async function createPhoenixRuntime(
     },
 
     getUsage,
+
+    hotZoneStatus() {
+      return hotZone.status();
+    },
+
+    reloadHotZone(force = false) {
+      return hotZone.reload(force);
+    },
 
     createBackup: createBackupNow,
 

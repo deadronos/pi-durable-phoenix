@@ -5,8 +5,8 @@ For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md).
 ## Workspace Packages
 
 - `packages/core` (`@pi-phoenix/core`) — Shared config (`phoenix.config.json`), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers, SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
-- `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter, commands (`/status`, `/deploy`, `/persona`, `/cron`, `/heartbeat`, `/memory`, `/plugins`, `/mcp`, `/config`, `/roles`, `/allow`, `/revoke`, `/steer`, `/abort`, `/compact`, `/reset`), inline approval buttons, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
-- `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
+- `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter, commands (`/status`, `/deploy`, `/persona`, `/cron`, `/heartbeat`, `/memory`, `/plugins`, `/mcp`, `/config`, `/roles`, `/allow`, `/revoke`, `/steer`, `/abort`, `/compact`, `/reset`), inline approval buttons, a `Hot zone: N module(s)` line in `/status`, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
+- `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
 - `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. Stays root-owned in Docker so the agent cannot mutate its own supervisor.
 
 ## Blue/Green Slot Layout
@@ -36,6 +36,16 @@ A turn can be queued to survive a restart instead of being lost to it:
 - On boot, `handlePostBootNotices()` consumes it **after** the rollback / swap / rebuild notices, deletes the file, notifies `⏰ Wake-up (…)`, and runs `prompt(notice.prompt, { requestId: "wakeup:<requestedAt>" })` as the owner conversation, then posts the answer.
 - This is the same hook the rollback path uses to feed crash diagnostics back into a turn; it is deterministic (no polling) and durable (the file survives swaps, restarts and container rebuilds).
 - Recurring work still belongs in durable cron (`/cron`, `@every 30s`+) — a wake-up fires once per boot.
+
+## Hot Zone (In-Place Tool Modules)
+
+`packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:
+
+- `HotZone` (`packages/agent/src/hotzone.ts`) scans the directory, skips files whose `mtimeMs` is unchanged, imports the rest with `?v=<mtime>` cache-busting, and installs the exported `Extension` (`Registry.install` replaces an extension by name, so no duplicates).
+- Failures are isolated: a module that throws or exports no `Extension` keeps the **previous version serving** and is reported in `phoenix_status` → `hotZone.errors`. Deleted files are uninstalled.
+- Reload points: boot, before every prompt (a `stat` scan of a tiny dir), and `/plugins reload`.
+- Write-scope exception: the file tools may write `<liveDir>/packages/agent/src/hot/**` (`ToolAccessContext.hotDirs`). This is the one sanctioned mutation of the live slot — validated on import, previous version kept on failure.
+- Limits: ESM cannot unload modules, so hot modules must be stateless factories; new tools appear on the next request; only the extension surface is hot — commands, config schema, the runtime loop (swap) and the watchdog/image (rebuild) stay cold.
 
 ## Important Naming Distinction: Two `AGENTS.md` Files
 
