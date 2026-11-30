@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
@@ -14,6 +15,7 @@ import {
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { AgentConfig } from "./config.ts";
+import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import {
   getIpcPaths,
   type HeartbeatPayload,
@@ -24,6 +26,7 @@ import {
   type SwapSuccessNotice,
   writeJsonAtomic,
 } from "./ipc.ts";
+import { createMemoryExtension, MemoryManager } from "./memory.ts";
 import { ConversationPersonaDoc, PersonaManager, sanitizePersonaName } from "./personas.ts";
 import {
   type PhoenixBehaviorConfig,
@@ -44,6 +47,8 @@ export interface PhoenixRuntimeOptions {
   storage?: Storage;
   models?: Models;
   onSwapRequested: (flag: RestartFlagPayload) => void;
+  onProactiveMessage?: (text: string) => Promise<void>;
+  now?: () => number;
 }
 
 export interface PromptOptions {
@@ -58,6 +63,9 @@ export interface PhoenixRuntime {
   readonly config: AgentConfig;
   readonly configStore: PhoenixConfigStore;
   readonly personaManager: PersonaManager;
+  readonly memoryManager: MemoryManager;
+  readonly cronManager: CronManager;
+  setProactiveHandler(handler: (text: string) => Promise<void>): void;
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -116,26 +124,73 @@ export async function createPhoenixRuntime(
   const configStore = new PhoenixConfigStore(config);
   const initialBehavior = configStore.get();
   const personaManager = new PersonaManager(resolvePersonasDir(initialBehavior, config));
+  const memoryDir = config.workspaceDir
+    ? join(config.workspaceDir, "memory")
+    : join(config.dataDir, "memory");
+  const memoryManager = new MemoryManager({
+    dataDir: config.dataDir,
+    memoryDir,
+    getLongTermMemoryPath: () => {
+      const activePersona = configStore.get().personas.defaultPersona;
+      return join(personaManager.getPersonasDir(), sanitizePersonaName(activePersona), "MEMORY.md");
+    },
+  });
+
+  let proactiveHandler: (text: string) => Promise<void> =
+    options.onProactiveMessage ??
+    (async (text) => {
+      console.log(`[pi-phoenix] Proactive message:\n${text}`);
+    });
+
+  let cronManager!: CronManager;
+  let harness!: Harness;
+  const cronBundle = createCronExtension(
+    {
+      configStore,
+      personaManager,
+      stagingDir: config.stagingDir,
+      readAssistantText: async (convId, entryId, context) => {
+        const conv = await harness.conversation(convId, context);
+        if (conv === undefined) return "";
+        const page = await conv.entries(
+          { minEntryId: entryId, maxEntryId: entryId },
+          1,
+          undefined,
+          context,
+        );
+        return extractTextFromEntryRecord(page.items[0]);
+      },
+      onProactiveMessage: async (text) => {
+        await proactiveHandler(text);
+      },
+    },
+    () => cronManager,
+  );
+  const memoryExt = createMemoryExtension(memoryManager);
 
   const storage = options.storage ?? (await openNodeSqliteStorage(ipc.sqlitePath));
   const models = options.models ?? builtinModels();
-  const registry = buildPhoenixRegistry({
-    slot: config.slot,
-    generation: config.generation,
-    liveDir: config.liveDir,
-    stagingDir: config.stagingDir,
-    workspaceDir: config.workspaceDir,
-    dataDir: config.dataDir,
-    configStore,
-    personaManager,
-    onSwapRequested: options.onSwapRequested,
-  });
+  const registry = buildPhoenixRegistry(
+    {
+      slot: config.slot,
+      generation: config.generation,
+      liveDir: config.liveDir,
+      stagingDir: config.stagingDir,
+      workspaceDir: config.workspaceDir,
+      dataDir: config.dataDir,
+      configStore,
+      personaManager,
+      onSwapRequested: options.onSwapRequested,
+    },
+    [cronBundle.extension, memoryExt],
+  );
 
-  const harness = await Harness.open(
+  harness = await Harness.open(
     storage,
     {
       models,
       registry,
+      now: options.now,
       settings: () => {
         const b = configStore.get();
         return {
@@ -188,6 +243,8 @@ export async function createPhoenixRuntime(
   }, BACKGROUND_CONTEXT);
 
   harness.resume();
+  cronManager = new CronManager(harness, cronBundle.cronTask);
+  await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
   let heartbeatTimer: NodeJS.Timeout | undefined;
 
@@ -220,6 +277,7 @@ export async function createPhoenixRuntime(
     const target = await resolveConversation(promptOptions?.conversationId);
     const behavior = configStore.get();
     personaManager.setPersonasDir(resolvePersonasDir(behavior, config));
+    await cronManager.syncHeartbeatJob(behavior.heartbeat, BACKGROUND_CONTEXT);
 
     // Sync model/thinkingLevel/maxTurns dynamically from hot-reloaded phoenix.config.json
     const roleSnap = await harness.snapshot(ConversationRoleDoc, target.id, BACKGROUND_CONTEXT);
@@ -263,6 +321,12 @@ export async function createPhoenixRuntime(
     config,
     configStore,
     personaManager,
+    memoryManager,
+    cronManager,
+
+    setProactiveHandler(handler) {
+      proactiveHandler = handler;
+    },
 
     resolveTelegramUser(userId: number) {
       return resolveUserAccess(userId, configStore.get());
@@ -399,6 +463,7 @@ export async function createPhoenixRuntime(
     async close() {
       stopHeartbeat();
       await harness.close(BACKGROUND_CONTEXT);
+      memoryManager.close();
     },
   };
 }

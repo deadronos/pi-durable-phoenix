@@ -4,6 +4,7 @@ import { defineDoc } from "@earendil-works/pi-durable";
 
 export const PERSONA_FILES = ["AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md"] as const;
 export type PersonaFileName = (typeof PERSONA_FILES)[number];
+export const HEARTBEAT_FILE = "HEARTBEAT.md";
 
 export const ConversationPersonaDoc = defineDoc<{ name: string }>({
   kind: "phoenix.persona",
@@ -42,6 +43,12 @@ const DEFAULT_PERSONA_TEMPLATES: Record<PersonaFileName, string> = {
   ].join("\n"),
 };
 
+const DEFAULT_HEARTBEAT_TEMPLATE = [
+  "# HEARTBEAT.md — Proactive Check Checklist",
+  "",
+  "# Add bullet items here for periodic background checks when heartbeat is enabled.",
+  "# If nothing needs attention, reply with HEARTBEAT_OK.",
+].join("\n");
 interface CachedFile {
   mtimeMs: number;
   content: string;
@@ -88,6 +95,10 @@ export class PersonaManager {
           writeFileSync(filePath, `${DEFAULT_PERSONA_TEMPLATES[file]}\n`, "utf8");
         }
       }
+      const hbPath = join(dir, HEARTBEAT_FILE);
+      if (!existsSync(hbPath)) {
+        writeFileSync(hbPath, `${DEFAULT_HEARTBEAT_TEMPLATE}\n`, "utf8");
+      }
     }
     return dir;
   }
@@ -113,7 +124,10 @@ export class PersonaManager {
    * Read a persona Markdown file with mtime-based caching so unchanged content
    * produces byte-identical prompt sections and preserves provider prompt caches.
    */
-  readPersonaFile(personaName: string, fileName: PersonaFileName): string | undefined {
+  readPersonaFile(
+    personaName: string,
+    fileName: PersonaFileName | typeof HEARTBEAT_FILE,
+  ): string | undefined {
     const safeName = sanitizePersonaName(personaName);
     const filePath = join(this.personasDir, safeName, fileName);
     if (!existsSync(filePath)) {
@@ -138,5 +152,20 @@ export class PersonaManager {
     } catch {
       return undefined;
     }
+  }
+
+  /**
+   * Returns HEARTBEAT.md content only if it contains actionable non-comment/non-heading lines.
+   */
+  readActionableHeartbeat(personaName: string): string | undefined {
+    const content = this.readPersonaFile(personaName, HEARTBEAT_FILE);
+    if (!content) return undefined;
+    const hasActionable = content.split(/\r?\n/).some((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return false;
+      if (trimmed.startsWith("#")) return false;
+      return true;
+    });
+    return hasActionable ? content : undefined;
   }
 }

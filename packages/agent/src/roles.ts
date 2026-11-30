@@ -108,13 +108,20 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
     toolName !== "edit" &&
     toolName !== "bash" &&
     !toolName.startsWith("phoenix_") &&
+    !toolName.startsWith("cron_") &&
+    !toolName.startsWith("memory_") &&
     !behavior.tools.enableCustomTools
   ) {
     return `Custom tool (\`${toolName}\`) is disabled in phoenix.config.json.`;
   }
 
-  // Self-modification tools are strictly owner-only
-  if (toolName.startsWith("phoenix_") && role !== "owner") {
+  // Self-modification, cron scheduling, and private memory tools are strictly owner-only
+  if (
+    (toolName.startsWith("phoenix_") ||
+      toolName.startsWith("cron_") ||
+      toolName.startsWith("memory_")) &&
+    role !== "owner"
+  ) {
     return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
   }
 
