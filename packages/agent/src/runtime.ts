@@ -24,10 +24,12 @@ import {
   type AgentConfig,
   appendAuditEvent,
   type BackupEntry,
+  buildDeployReport,
   ConversationPersonaDoc,
   ConversationRoleDoc,
   createMemoryExtension,
   createSqliteBackup,
+  type DeployReport,
   getIpcPaths,
   getOrCreateUserConversationId,
   type HeartbeatPayload,
@@ -120,6 +122,7 @@ export interface PhoenixRuntime {
   getUsage(): Promise<UsageSnapshot>;
   createBackup(): BackupEntry;
   listBackups(): BackupEntry[];
+  deployReport(): Promise<DeployReport>;
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -614,6 +617,18 @@ export async function createPhoenixRuntime(
 
     listBackups() {
       return listBackups(backupsDir);
+    },
+
+    deployReport() {
+      return buildDeployReport({
+        dataDir: config.dataDir,
+        slot: config.slot,
+        generation: config.generation,
+        liveDir: config.liveDir,
+        stagingDir: config.stagingDir,
+        ...(config.workspaceDir !== undefined ? { workspaceDir: config.workspaceDir } : {}),
+        historyLimit: 8,
+      });
     },
 
     resolveTelegramUser(userId: number) {

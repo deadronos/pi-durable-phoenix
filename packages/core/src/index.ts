@@ -9,6 +9,20 @@ export {
 } from "./backups.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
+  buildDeployReport,
+  DEPLOY_PACKAGES,
+  type DeployReport,
+  type DeployReportInput,
+  diffTrees,
+  diffWorkingTreeVsGit,
+  formatDeployReport,
+  listFilesRecursive,
+  mergeTreeDiffs,
+  type OriginRef,
+  resolveOriginMain,
+  type TreeDiff,
+} from "./deploy-report.ts";
+export {
   type DeployState,
   getIpcPaths,
   type HeartbeatPayload,

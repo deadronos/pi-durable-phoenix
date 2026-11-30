@@ -72,6 +72,7 @@ docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --bui
 ## Telegram Commands
 
 - `/status` — Show role, active persona, active/staging slot, generation, and model
+- `/deploy` — Deploy report: recent boot/swap/rollback events plus code drift between the live slot, the image template, and `origin/main` (owner-only)
 - `/persona [name]` — List or switch active persona (`AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, `HEARTBEAT.md`); owners can create new personas
 - `/cron [list|add <sched> | <prompt>|remove <id>]` — Manage durable recurring cron jobs (owner-only)
 - `/heartbeat [on|off]` — Toggle or inspect proactive `HEARTBEAT.md` checks (owner-only)
