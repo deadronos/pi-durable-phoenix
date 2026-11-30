@@ -76,6 +76,14 @@ separate notification stream. Delivery failures are logged, never fatal.
 **Cost honesty:** a provider that reports tokens but no pricing leaves cost at `0`; the store
 records `costKnown: false` and USD budgets are skipped rather than failing a healthy run.
 
+**Budget scope (important):** the gate runs _before_ a turn, so a single run can overshoot — a
+`budgetTokens: 1500` smoke run consumed 5 140 tokens because it was already admitted. Treat budgets
+as "stop starting new turns", not as a hard cap on one turn's spend.
+
+**Delivery ordering:** the lease is released and the task settles _before_ the report is delivered,
+and delivery is fire-and-forget. Awaiting it inline parked the task and held the lease until the
+main session's report turn drained.
+
 **Concurrency:** at most `maxConcurrent` (default 3) subagents may be `running`/`waiting`;
 further spawns are refused with a message telling the caller to close one first.
 
