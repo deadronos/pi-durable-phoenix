@@ -141,3 +141,28 @@ export const SubagentReportsDoc = defineDoc<{ reports: Record<string, SubagentRe
   initial: () => ({ reports: {} }),
   checkpointWhen: () => false,
 });
+
+/** Single-writer lease on the staging slot, so two workers cannot clobber each other. */
+export type SessionLease = {
+  holder: string | null;
+  acquiredAt: number;
+  expiresAt: number;
+  renewedAt: number;
+};
+
+export const SessionLeaseDoc = defineDoc<{ lease: SessionLease }>({
+  kind: "phoenix.session_lease",
+  version: 1,
+  scope: "session",
+  initial: () => ({ lease: { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 } }),
+  checkpointWhen: () => false,
+});
+
+export type LeaseResult = { ok: true } | { ok: false; holder: string; expiresAt: number };
+
+/** Pure lease decision, so both the manager and tests share one rule. */
+export function decideLease(lease: SessionLease, key: string, nowMs: number): LeaseResult {
+  if (lease.holder === null || lease.holder === key || lease.expiresAt <= nowMs)
+    return { ok: true };
+  return { ok: false, holder: lease.holder, expiresAt: lease.expiresAt };
+}

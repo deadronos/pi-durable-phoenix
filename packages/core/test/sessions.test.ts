@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, it } from "node:test";
 import {
+  decideLease,
   formatSessionKey,
   isSessionSlug,
   MAIN_SESSION_KEY,
@@ -86,5 +87,28 @@ describe("session keys", () => {
 
     sessions[second] = record(second);
     assert.equal(nextSessionKey(sessions, "main", "worker"), "agent:main:subagent-worker-3");
+  });
+});
+
+describe("staging lease", () => {
+  it("grants one holder, refuses others until expiry", () => {
+    const empty = { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 };
+    assert.deepEqual(decideLease(empty, "agent:main:subagent-a", 1_000), { ok: true });
+
+    const held = {
+      holder: "agent:main:subagent-a",
+      acquiredAt: 1_000,
+      expiresAt: 5_000,
+      renewedAt: 1_000,
+    };
+    assert.deepEqual(decideLease(held, "agent:main:subagent-b", 2_000), {
+      ok: false,
+      holder: "agent:main:subagent-a",
+      expiresAt: 5_000,
+    });
+    // the holder may renew
+    assert.deepEqual(decideLease(held, "agent:main:subagent-a", 2_000), { ok: true });
+    // an expired lease is free again
+    assert.deepEqual(decideLease(held, "agent:main:subagent-b", 6_000), { ok: true });
   });
 });

@@ -11,6 +11,9 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import {
+  decideLease,
+  type LeaseResult,
+  SessionLeaseDoc,
   type SubagentReport,
   SubagentReportsDoc,
   ConversationPersonaDoc,
@@ -23,6 +26,7 @@ import {
   type SessionRecord,
   SessionsDoc,
   slugifySessionName,
+  WORKER_SESSION_KEY,
 } from "@pi-phoenix/core";
 
 /** Tools a subagent must never hold: only `main` may deploy or restart the container. */
@@ -80,6 +84,11 @@ export interface SubagentTaskDeps {
   onReport(report: SubagentReport): Promise<void>;
   defaultBudgetTokens: number | null;
   defaultUsdBudget: number | null;
+  /** Single-writer staging lease; omitted in tests that do not exercise it. */
+  acquireLease?: (key: string) => Promise<LeaseResult>;
+  releaseLease?: (key: string) => Promise<void>;
+  /** Called after a run settles (compaction/bookkeeping). */
+  afterSettled?: (key: string) => Promise<void>;
 }
 
 type SubagentCheckpoint = { phase: "run" } | { phase: "afterRun"; key: string };
@@ -132,6 +141,23 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             context,
           );
           return;
+        }
+
+        if (deps.acquireLease !== undefined) {
+          const lease = await deps.acquireLease(record.key);
+          if (!lease.ok) {
+            await runtime.commit(async (tx) => {
+              const doc = await tx.doc(SessionsDoc);
+              const current = doc.sessions[record.key];
+              if (current !== undefined) {
+                current.state = "waiting";
+                current.lastError = `waiting for the staging lease held by ${lease.holder}`;
+                current.updatedAt = runtime.now();
+              }
+            }, context);
+            await runtime.sleepUntil(runtime.now() + 15_000, { phase: "run" }, context);
+            return;
+          }
         }
 
         const tokenBudget = record.budgetTokens ?? deps.defaultBudgetTokens;
@@ -191,12 +217,14 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           return;
         }
 
-        const runKey = `run:${String(record.turns)}`;
+        // Task-scoped keys: the warm worker keeps its session key across runs, so a
+        // requestId keyed only by turn number would be deduplicated on reuse.
+        const runKey = `run:${String(runtime.taskId)}:${String(record.turns)}`;
         await conversation.submit(
           {
             type: "input",
             content: record.task,
-            requestId: `subagent:${record.key}:${String(record.turns)}`,
+            requestId: `subagent:${record.key}:${String(runtime.taskId)}:${String(record.turns)}`,
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key: runKey },
           },
@@ -277,13 +305,16 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
         }, context);
 
         await deps.onReport(report);
+        if (deps.releaseLease !== undefined) await deps.releaseLease(record.key);
+        if (deps.afterSettled !== undefined) await deps.afterSettled(record.key);
         await runtime.commit(
           () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
           context,
         );
       },
     },
-    abort: async (_task, runtime, context) => {
+    abort: async (task, runtime, context) => {
+      if (deps.releaseLease !== undefined) await deps.releaseLease(task.input.key);
       await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
     },
   });
@@ -489,6 +520,154 @@ export class SessionManager {
     }
     await this.updateState(key, { state: "running" });
     return { ok: true };
+  }
+
+  /** Acquire (or renew) the single-writer staging lease for a session. */
+  async acquireLease(key: string, ttlMs = 120_000): Promise<LeaseResult> {
+    return this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionLeaseDoc);
+      const now = Date.now();
+      const decision = decideLease(doc.lease, key, now);
+      if (!decision.ok) return decision;
+      doc.lease = {
+        holder: key,
+        acquiredAt: doc.lease.acquiredAt,
+        expiresAt: now + ttlMs,
+        renewedAt: now,
+      };
+      return { ok: true };
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async releaseLease(key: string): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionLeaseDoc);
+      if (doc.lease.holder === key) {
+        doc.lease = { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 };
+      }
+    }, BACKGROUND_CONTEXT);
+  }
+
+  async leaseStatus(): Promise<{ holder: string | null; expiresAt: number }> {
+    const doc = await this.harness.snapshot(SessionLeaseDoc, BACKGROUND_CONTEXT);
+    return { holder: doc?.lease.holder ?? null, expiresAt: doc?.lease.expiresAt ?? 0 };
+  }
+
+  /** Pre-create (or reuse) the warm worker conversation; returns its row. */
+  async ensureWarmWorker(): Promise<SessionRecord> {
+    const existing = await this.get(WORKER_SESSION_KEY);
+    if (existing !== undefined) return existing;
+    const now = Date.now();
+    const removedTools = forbiddenToolRegistrations(this.registry);
+    const conversation = await this.harness.createConversation(
+      {
+        ownership: { kind: "ownerless" },
+        agent: {
+          cwd: this.stagingDir,
+          ...(this.defaultModel === null ? {} : { model: this.defaultModel }),
+          ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
+        },
+        init: async (tx, conversationId) => {
+          const roleDoc = await tx.doc(ConversationRoleDoc, conversationId);
+          roleDoc.role = "owner";
+          roleDoc.userId = this.ownerUserId;
+          const personaDoc = await tx.doc(ConversationPersonaDoc, conversationId);
+          personaDoc.name = this.defaultPersona;
+        },
+      },
+      BACKGROUND_CONTEXT,
+    );
+    const record: SessionRecord = {
+      key: WORKER_SESSION_KEY,
+      conversationId: conversation.id,
+      parentKey: MAIN_SESSION_KEY,
+      kind: "worker",
+      state: "idle",
+      title: "warm worker",
+      task: "",
+      persona: this.defaultPersona,
+      model: this.defaultModel,
+      createdAt: now,
+      updatedAt: now,
+      lastSummary: null,
+      lastError: null,
+      taskId: null,
+      budgetTokens: null,
+      usdBudget: null,
+      maxTurns: null,
+      usedTokens: 0,
+      costUsd: 0,
+      costKnown: true,
+      turns: 0,
+    };
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      if (doc.sessions[WORKER_SESSION_KEY] === undefined) doc.sessions[WORKER_SESSION_KEY] = record;
+    }, BACKGROUND_CONTEXT);
+    return (await this.get(WORKER_SESSION_KEY)) ?? record;
+  }
+
+  /**
+   * Reuse the warm worker for a new task: the conversation (and its context) stays,
+   * only the task text and the run bookkeeping are reset.
+   */
+  async spawnWarm(input: SpawnSessionInput): Promise<SessionRecord> {
+    const worker = await this.ensureWarmWorker();
+    if (worker.state === "running") {
+      throw new Error(
+        `The warm worker is busy (${worker.key}); use subagent_spawn for a parallel task.`,
+      );
+    }
+    const task = input.task.trim();
+    if (task === "") throw new Error("A subagent task description is required.");
+    const now = Date.now();
+    return this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[worker.key];
+      if (current === undefined) throw new Error("Warm worker row disappeared.");
+      const taskId = await tx.createTask(
+        this.subagentTask,
+        { key: worker.key },
+        {
+          conversationId: current.conversationId,
+          ownership: { kind: "conversation" },
+          background: true,
+        },
+      );
+      const updated: SessionRecord = {
+        ...current,
+        task,
+        state: "running",
+        taskId: String(taskId),
+        budgetTokens: input.budgetTokens ?? null,
+        usdBudget: input.usdBudget ?? null,
+        maxTurns: input.maxTurns ?? null,
+        turns: 0,
+        lastSummary: null,
+        lastError: null,
+        updatedAt: now,
+      };
+      doc.sessions[worker.key] = updated;
+      return updated;
+    }, BACKGROUND_CONTEXT);
+  }
+
+  /** Compact a session conversation when it is idle and above the threshold. */
+  async maybeCompact(key: string, thresholdFraction = 0.6): Promise<boolean> {
+    const record = await this.get(key);
+    if (record === undefined || record.kind === "main") return false;
+    if (record.state === "running" || record.state === "waiting") return false;
+    const budget = record.budgetTokens;
+    if (budget === null || budget <= 0) return false;
+    if (record.usedTokens < budget * thresholdFraction) return false;
+    const conversation = await this.conversationFor(key);
+    if (conversation === undefined) return false;
+    await conversation.compact(
+      "Summarize what this worker accomplished, the files it touched and anything left unfinished.",
+      BACKGROUND_CONTEXT,
+    );
+    await this.updateState(key, { lastSummary: "compacted after exceeding the context threshold" });
+    return true;
   }
 
   async close(key: string, options: { reason?: string } = {}): Promise<SessionActionResult> {

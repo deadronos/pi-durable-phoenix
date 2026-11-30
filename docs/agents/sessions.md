@@ -79,8 +79,24 @@ records `costKnown: false` and USD budgets are skipped rather than failing a hea
 **Concurrency:** at most `maxConcurrent` (default 3) subagents may be `running`/`waiting`;
 further spawns are refused with a message telling the caller to close one first.
 
+## Warm worker, compaction and the write lease (P3)
+
+- **Warm worker** — `agent:main:subagent-worker` is a long-lived conversation (`kind: worker`) that
+  successive tasks reuse via `subagent_spawn({ warm: true })`: the conversation (and its context)
+  stays, only the task text and run bookkeeping reset. It is created lazily with the default model,
+  the staging `cwd` and the same persona files; a busy worker refuses the spawn instead of queueing.
+- **Compaction** — after a run settles, `maybeCompact()` compacts an _idle_ worker when
+  `usedTokens >= 60%` of its token budget (never while `running`/`waiting`), recording the reason in
+  `lastSummary`. `main` is never compacted this way.
+- **Staging write lease** — `SessionLeaseDoc` holds a single lease (`holder`, `expiresAt`,
+  `renewedAt`), decided by the pure `decideLease()` rule. The task's `run` phase acquires it before
+  submitting; a refused session becomes `waiting`, sleeps 15 s and retries. The lease is released on
+  settle or abort, and expires on its own so a crashed holder cannot wedge the slot.
+- **Persona discipline** — owner-role sessions other than `main` are refused `memory_*` tools and any
+  `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
+  report back; only `main` writes them.
+
 ## Not yet (later phases)
 
-- Warm worker pool, compaction policy, staging write lease (P3).
 - Retention/archival/pruning (P4).
 - Report batching window (currently one delivery per finished run).

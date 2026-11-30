@@ -171,3 +171,65 @@ describe("Durable subagents (P2)", () => {
     }
   });
 });
+
+describe("Warm worker & lease (P3)", () => {
+  it("reuses one warm worker conversation across tasks and holds the staging lease", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-p3-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage("warm run 1"),
+        fauxAssistantMessage("main ack 1"),
+        fauxAssistantMessage("warm run 2"),
+        fauxAssistantMessage("main ack 2"),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+
+      const first = await runtime.spawnWarmSubagent({ task: "First warm task" });
+      assert.equal(first.key, "agent:main:subagent-worker");
+      assert.equal(first.kind, "worker");
+      const conversationId = first.conversationId;
+
+      const waitDone = async (): Promise<void> => {
+        const deadline = Date.now() + 8_000;
+        while (Date.now() < deadline) {
+          const record = (await runtime.sessions()).find((s) => s.key === first.key);
+          if (record !== undefined && (record.state === "done" || record.state === "failed")) {
+            assert.equal(record.state, "done", record.lastError ?? "warm run failed");
+            return;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+        throw new Error("warm worker did not settle");
+      };
+      await waitDone();
+
+      // The lease is released when the run settles.
+      assert.equal((await runtime.leaseStatus()).holder, null);
+
+      const second = await runtime.spawnWarmSubagent({ task: "Second warm task" });
+      assert.equal(
+        second.conversationId,
+        conversationId,
+        "warm worker must reuse its conversation",
+      );
+      await waitDone();
+
+      // A parallel non-warm subagent gets its own conversation.
+      const parallel = await runtime.spawnSubagent({ task: "Parallel task" });
+      assert.notEqual(parallel.conversationId, conversationId);
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

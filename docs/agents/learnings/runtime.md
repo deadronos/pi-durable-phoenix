@@ -17,3 +17,6 @@ Symptom: creating the session store failed typecheck with `'{ sessions: Record<s
 
 2026-11-30T19:05Z [tasks, registry, sessions]
 Symptom: a `defineTask` created with `tx.createTask(...)` sat in the store and never ran — the session stayed `running` forever. Cause: the task **definition must be installed in the registry** (`defineExtension({ tasks: [task] })`) for the scheduler to resolve its kind; `tx.createTask` only records it. Fix (#37): install the `phoenix-subagent` extension right after building the task (the registry is mutable post-construction). Related gotcha: report delivery goes through `prompt()`, so a budget-stopped worker still produces one main-session model call — assert on `turns`/state, not on the global call count.
+
+2026-11-30T19:35Z [sessions, requestId, warm-pool]
+Symptom: the second run of the warm worker never settled. Cause: the submission `requestId` was derived from `key + turns`, and reusing a warm session resets `turns`, so the second run reused the first run's requestId — the harness deduplicated it and never ran the turn. Fix (#38): scope both the requestId and the `SubmissionSettled` signal key by `runtime.taskId`. Second gotcha: a conversation created without an explicit `model` fails its first run with `no_model`, so the warm worker must be created with the default model, not just a cwd.

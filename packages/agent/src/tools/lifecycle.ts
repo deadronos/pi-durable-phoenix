@@ -21,6 +21,7 @@ import {
   evaluateToolPermission,
   getIpcPaths,
   isValidGitRef,
+  isWithinDir,
   oppositeSlot,
   type PersonaFileName,
   type PersonaManager,
@@ -47,6 +48,13 @@ export interface PhoenixSessionsApi {
     usdBudget?: number;
     maxTurns?: number;
   }): Promise<SessionRecord>;
+  spawnWarm(input: {
+    task: string;
+    budgetTokens?: number;
+    usdBudget?: number;
+    maxTurns?: number;
+  }): Promise<SessionRecord>;
+  leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
   steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
 }
@@ -387,15 +395,12 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       if (sessionsApi === undefined) {
         return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
       }
-      const sessions = await sessionsApi.list();
+      const [sessions, lease] = await Promise.all([sessionsApi.list(), sessionsApi.leaseStatus()]);
       return {
         output: [
           {
             type: "text",
-            text:
-              sessions.length === 0
-                ? "No sessions recorded yet."
-                : JSON.stringify(sessions, null, 2),
+            text: JSON.stringify({ lease, sessions }, null, 2),
           },
         ],
       };
@@ -424,6 +429,12 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         }),
       ),
       maxTurns: opt(int({ description: "Maximum runs for this session.", minimum: 1 })),
+      warm: opt(
+        bool({
+          description:
+            "Reuse the warm worker conversation (agent:main:subagent-worker) instead of creating a new session — cheaper, but serial.",
+        }),
+      ),
     }),
     execute: async (args) => {
       if (sessionsApi === undefined) {
@@ -437,6 +448,22 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         };
       }
       try {
+        if (args.warm === true) {
+          const warm = await sessionsApi.spawnWarm({
+            task,
+            ...(args.budgetTokens !== undefined ? { budgetTokens: args.budgetTokens } : {}),
+            ...(args.usdBudget !== undefined ? { usdBudget: args.usdBudget } : {}),
+            ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
+          });
+          return {
+            output: [
+              {
+                type: "text",
+                text: `Reused the warm worker ${warm.key} (conversation #${String(warm.conversationId)}, state=${warm.state}).`,
+              },
+            ],
+          };
+        }
         const record = await sessionsApi.spawn({
           task,
           ...(args.title !== undefined && args.title.trim() !== ""
@@ -700,6 +727,31 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
             typeof (call.arguments as { path?: unknown }).path === "string"
               ? ((call.arguments as { path?: string }).path as string)
               : undefined;
+
+          // Persona files belong to main: a subagent session may read them (section prompt)
+          // but never write them, and never touch the memory store directly.
+          // Only owner-role *subagent* conversations are restricted; guests keep the
+          // role-based refusal so its message stays accurate.
+          if (role === "owner" && api.conversationId !== ROOT_CONVERSATION_ID) {
+            if (call.name.startsWith("memory_")) {
+              return {
+                block: `Memory tools are owned by the main session; a subagent must report back instead of writing memory.`,
+              };
+            }
+            if (call.name === "write" || call.name === "edit") {
+              const target =
+                rawPath === undefined
+                  ? undefined
+                  : isWithinDir(rawPath, personasDir, options.dataDir)
+                    ? rawPath
+                    : undefined;
+              if (target !== undefined) {
+                return {
+                  block: `Persona files (${personasDir}) are written by the main session only. Subagents must report findings back instead.`,
+                };
+              }
+            }
+          }
 
           const deniedReason = evaluateToolPermission({
             role,
