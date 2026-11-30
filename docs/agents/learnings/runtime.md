@@ -1,22 +1,10 @@
 # Learnings: Runtime
 
-2026-11-30T15:40Z [telegram, grammY, approvals]
-Running agent prompt handlers inline inside grammY's update loop blocked inline approval button callbacks and `/abort` until the active prompt finished, deadlocking owner-gated approvals. Fix: run prompt handlers detached from the grammY update loop, and replay pending durable approvals to Telegram once the handler attaches on boot (`4917fb2`, `bfdfc57`).
-
-2026-11-30T17:35Z [telegram, redaction, live-progress]
-Symptom: a turn showed only "⏳ Thinking…" for minutes, and any secret a tool echoed (env dumps, `git remote` with a token, `.env` greps) would have been posted verbatim once reasoning/tool output was surfaced. Cause: `formatLiveStatus()` discarded `ToolSlot.output`, and no redaction existed on the Telegram path. Fix (#23): stream the tool output tail into the live message, finalise the message on error instead of deleting it, and route every user-visible string through `redactText()`/`redactAndClamp()` **before** splitting or truncating. Gotcha: the assignment-pattern redactor must skip values already starting with `[redacted` or it re-masks its own output and breaks idempotency.
-
-2026-11-30T17:45Z [restart, wake-up, durable]
-Symptom: work that needed to happen _after_ a self-swap/rebuild could not be scheduled — the process exits within ~350 ms of requesting a restart, so nothing queued in memory survives. Cause: `handlePostBootNotices()` only knew how to run a turn for rollbacks; there was no generic "run this after boot" affordance (cron is recurring, and a queued `followUp` input can be consumed by the dying process). Fix (#31): `phoenix_queue_wakeup` writes `runtime/data/wake-up.json`; the boot notice path consumes it last (after rebuild/swap notices so the turn sees fresh state), deletes it, and prompts with `requestId: wakeup:<requestedAt>`.
-
-2026-11-30T18:10Z [hot-reload, esm, registry]
-Symptom: every agent-authored tool edit required a blue/green swap even though `PluginManager` had been hot-reloading modules for weeks. Cause: tool code lives in `packages/agent/src/**`, imported once at boot. Fix (#33): `HotZone` re-imports `<liveDir>/packages/agent/src/hot/*` with `?v=<mtime>` cache-busting, short-circuits on unchanged mtime, and relies on `Registry.install()` replacing by extension name (a same-name reload cannot duplicate tools). Gotchas: ESM never unloads, so hot modules must be stateless; and a broken module must not break the agent, so import failures keep the previous version installed and surface in `phoenix_status.hotZone.errors`.
-
-2026-11-30T18:30Z [sessions, jsonobject, registry]
-Symptom: creating the session store failed typecheck with `'{ sessions: Record<string, SessionRecord> }' does not satisfy JsonObject`. Cause: `SessionRecord` was declared as an `interface`, and interfaces are not assignable to an index signature even when every field is JSON-safe; the cron store works only because its record type is structurally a type alias-friendly shape. Fix (#36): declare `SessionRecord`/`SessionModelRef` as **type aliases**. Second gotcha: `ConversationId` is a branded _number_ — store it as `ConversationId`, not `string`. Third: the tool registry is built before the harness, so session tools get a lazy proxy that is bound once `SessionManager` exists (same reason the hot zone uses a closure).
-
 2026-11-30T19:05Z [tasks, registry, sessions]
 Symptom: a `defineTask` created with `tx.createTask(...)` sat in the store and never ran — the session stayed `running` forever. Cause: the task **definition must be installed in the registry** (`defineExtension({ tasks: [task] })`) for the scheduler to resolve its kind; `tx.createTask` only records it. Fix (#37): install the `phoenix-subagent` extension right after building the task (the registry is mutable post-construction). Related gotcha: report delivery goes through `prompt()`, so a budget-stopped worker still produces one main-session model call — assert on `turns`/state, not on the global call count.
 
 2026-11-30T19:35Z [sessions, requestId, warm-pool]
 Symptom: the second run of the warm worker never settled. Cause: the submission `requestId` was derived from `key + turns`, and reusing a warm session resets `turns`, so the second run reused the first run's requestId — the harness deduplicated it and never ran the turn. Fix (#38): scope both the requestId and the `SubmissionSettled` signal key by `runtime.taskId`. Second gotcha: a conversation created without an explicit `model` fails its first run with `no_model`, so the warm worker must be created with the default model, not just a cwd.
+
+2026-11-30T19:55Z [sessions, retention]
+Note: the harness exposes no conversation-deletion API, so a retention "delete" can only drop the `SessionsDoc` row (and its queued reports) — the transcript stays in SQLite. Keep the wording honest in `/agents prune` output rather than implying storage is reclaimed. Also: `planSessionPrune`'s `protected` list means "excluded from pruning", not "recent" — a fresh session is simply not a candidate yet, which is easy to assert wrongly in tests.

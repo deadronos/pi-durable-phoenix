@@ -96,7 +96,35 @@ further spawns are refused with a message telling the caller to close one first.
   `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
   report back; only `main` writes them.
 
-## Not yet (later phases)
+## Retention (P4)
 
-- Retention/archival/pruning (P4).
+`sessions.retention` in `phoenix.config.json` (hot-reloaded; defaults from `DEFAULT_SESSION_RETENTION`):
+
+```json
+{
+  "sessions": {
+    "retention": {
+      "archiveAfterDays": 14,
+      "deleteAfterDays": 90,
+      "maxSessions": 100,
+      "keep": ["agent:main:main", "agent:main:subagent-worker"]
+    }
+  }
+}
+```
+
+- `planSessionPrune()` is a pure function: age gate (archive → delete), plus a size gate that
+  archives the oldest survivors beyond `maxSessions`.
+- **Never pruned:** `main`, the warm worker, anything `running`/`waiting`, and any key matching
+  `keep` (simple globs, e.g. `agent:main:subagent-keep*`).
+- Runs at boot (idempotent, non-fatal, one log line) and on demand: `subagent_prune` tool or
+  `/agents prune [--dry-run]`.
+- Archiving flips the row to `state: "archived"` and keeps it listable; deleting removes the row and
+  its queued reports.
+- **Known limit:** the harness has no conversation-deletion API, so "delete" removes session
+  metadata only — conversation history stays in SQLite.
+
+## Not yet
+
 - Report batching window (currently one delivery per finished run).
+- Cross-agent/cross-container session sync (deliberately out of scope).

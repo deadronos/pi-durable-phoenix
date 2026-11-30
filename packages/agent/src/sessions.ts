@@ -11,7 +11,10 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import {
+  DEFAULT_SESSION_RETENTION,
   decideLease,
+  planSessionPrune,
+  type SessionPrunePlan,
   type LeaseResult,
   SessionLeaseDoc,
   type SubagentReport,
@@ -24,6 +27,7 @@ import {
   SESSION_AGENT,
   type SessionModelRef,
   type SessionRecord,
+  type SessionRetentionConfig,
   SessionsDoc,
   slugifySessionName,
   WORKER_SESSION_KEY,
@@ -41,6 +45,8 @@ export interface SessionManagerOptions {
   /** Durable task that runs a spawned session (see `createSubagentTask`). */
   subagentTask: ReturnType<typeof createSubagentTask>;
   maxConcurrent?: number;
+  /** Reads `sessions.retention` from the hot-reloaded config. */
+  retention?: () => SessionRetentionConfig;
   defaultPersona: string;
   ownerUserId: number;
   defaultModel: SessionModelRef | null;
@@ -334,6 +340,7 @@ export class SessionManager {
   private readonly stagingDir: string;
   private readonly subagentTask: ReturnType<typeof createSubagentTask>;
   private readonly maxConcurrent: number;
+  private readonly retention: () => SessionRetentionConfig;
 
   constructor(options: SessionManagerOptions) {
     this.harness = options.harness;
@@ -344,6 +351,7 @@ export class SessionManager {
     this.stagingDir = options.stagingDir;
     this.subagentTask = options.subagentTask;
     this.maxConcurrent = options.maxConcurrent ?? 3;
+    this.retention = options.retention ?? (() => DEFAULT_SESSION_RETENTION);
   }
 
   private async readAll(): Promise<Record<string, SessionRecord>> {
@@ -668,6 +676,37 @@ export class SessionManager {
     );
     await this.updateState(key, { lastSummary: "compacted after exceeding the context threshold" });
     return true;
+  }
+
+  /** Apply the retention policy; `dryRun` returns the plan without touching anything. */
+  async pruneSessions(options: { dryRun?: boolean } = {}): Promise<{
+    plan: SessionPrunePlan;
+    applied: boolean;
+  }> {
+    const sessions = await this.readAll();
+    const plan = planSessionPrune(sessions, Date.now(), this.retention());
+    if (options.dryRun === true) return { plan, applied: false };
+
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const now = Date.now();
+      for (const key of plan.archive) {
+        const record = doc.sessions[key];
+        if (record !== undefined) {
+          record.state = "archived";
+          record.updatedAt = now;
+        }
+      }
+      for (const key of plan.delete) {
+        delete doc.sessions[key];
+      }
+      // Reports of deleted sessions go too, so the queue cannot grow on ghosts.
+      const reportsDoc = await tx.doc(SubagentReportsDoc);
+      for (const [id, report] of Object.entries(reportsDoc.reports)) {
+        if (plan.delete.includes(report.key)) delete reportsDoc.reports[id];
+      }
+    }, BACKGROUND_CONTEXT);
+    return { plan, applied: true };
   }
 
   async close(key: string, options: { reason?: string } = {}): Promise<SessionActionResult> {
