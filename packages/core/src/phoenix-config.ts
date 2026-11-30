@@ -118,6 +118,27 @@ export const PhoenixConfigSchema = obj({
       servers: map(McpServerConfigSchema),
     }),
   ),
+  approvals: opt(
+    obj({
+      enabled: bool(),
+      timeoutSeconds: int({ minimum: 5, maximum: 3600 }),
+      tools: opt(arr(str())),
+      bashPatterns: opt(arr(str())),
+    }),
+  ),
+  backups: opt(
+    obj({
+      enabled: bool(),
+      intervalHours: int({ minimum: 1, maximum: 168 }),
+      retainCount: int({ minimum: 1, maximum: 90 }),
+    }),
+  ),
+  telegram: opt(
+    obj({
+      liveProgress: bool(),
+      progressThrottleMs: int({ minimum: 500, maximum: 30_000 }),
+    }),
+  ),
 });
 
 export type PhoenixBehaviorConfig = Static<typeof PhoenixConfigSchema>;
@@ -193,6 +214,25 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
     },
     mcp: {
       servers: {},
+    },
+    approvals: {
+      enabled: false,
+      timeoutSeconds: 300,
+      tools: [],
+      bashPatterns: [
+        "\\bgit\\s+push\\b.*--force",
+        "\\brm\\s+-rf\\s+/",
+        "\\bsudo\\s+(?!apt|apt-get)\\S+",
+      ],
+    },
+    backups: {
+      enabled: true,
+      intervalHours: 24,
+      retainCount: 7,
+    },
+    telegram: {
+      liveProgress: true,
+      progressThrottleMs: 1_500,
     },
   };
 }

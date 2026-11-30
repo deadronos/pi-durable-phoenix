@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
@@ -11,8 +11,10 @@ import {
   type ConversationId,
   type Extension,
   Harness,
+  type LiveState,
   ROOT_CONVERSATION_ID,
   type Storage,
+  type UsageState,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -20,16 +22,21 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   type AgentConfig,
+  appendAuditEvent,
+  type BackupEntry,
   ConversationPersonaDoc,
   ConversationRoleDoc,
   createMemoryExtension,
+  createSqliteBackup,
   getIpcPaths,
   getOrCreateUserConversationId,
   type HeartbeatPayload,
+  listBackups,
   MemoryManager,
   PersonaManager,
   type PhoenixBehaviorConfig,
   PhoenixConfigStore,
+  pruneBackups,
   readJsonIfExists,
   removeFileIfExists,
   type ResolvedUserAccess,
@@ -42,10 +49,31 @@ import {
   type UserRole,
   writeJsonAtomic,
 } from "@pi-phoenix/core";
+import {
+  ApprovalManager,
+  type ApprovalRequest,
+  createApprovalExtension,
+  type PendingApproval,
+} from "./approvals.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
+
+export interface UsageSnapshot {
+  updatedAt: string;
+  totals: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    totalTokens: number;
+    costUsd: number;
+  };
+  models: UsageState["models"];
+  tools: UsageState["tools"];
+  activeTasks: number;
+}
 
 export interface PhoenixRuntimeOptions {
   config: AgentConfig;
@@ -53,6 +81,7 @@ export interface PhoenixRuntimeOptions {
   models?: Models;
   onSwapRequested: (flag: RestartFlagPayload) => void;
   onProactiveMessage?: (text: string) => Promise<void>;
+  onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
   now?: () => number;
 }
 
@@ -60,6 +89,7 @@ export interface PromptOptions {
   requestId?: string;
   whenBusy?: "followUp" | "steer" | "reject";
   conversationId?: ConversationId;
+  onProgress?: (statusText: string) => void;
 }
 
 export interface PhoenixRuntime {
@@ -72,11 +102,23 @@ export interface PhoenixRuntime {
   readonly cronManager: CronManager;
   readonly pluginManager: PluginManager;
   readonly mcpManager: McpManager;
+  readonly approvalManager: ApprovalManager;
   reloadPlugins(): Promise<PluginLoadResult>;
   listPlugins(): PluginLoadResult;
   mcpStatus(): McpServerStatus[];
   reloadMcp(): Promise<McpServerStatus[]>;
   setProactiveHandler(handler: (text: string) => Promise<void>): void;
+  setApprovalHandler(handler: (request: ApprovalRequest) => Promise<void>): void;
+  resolveApproval(
+    requestId: string,
+    allow: boolean,
+    decidedBy?: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; status: string; summary?: string }>;
+  listPendingApprovals(): PendingApproval[];
+  getUsage(): Promise<UsageSnapshot>;
+  createBackup(): BackupEntry;
+  listBackups(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -106,6 +148,73 @@ function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined)
     .map((block) => block.text)
     .join("\n")
     .trim();
+}
+
+function formatLiveStatus(live: LiveState | undefined): string | undefined {
+  if (!live?.run) {
+    return undefined;
+  }
+  const turn = live.run.turns + 1;
+  if (live.compactions && live.compactions.length > 0) {
+    return `⏳ Compacting conversation context (turn ${turn})...`;
+  }
+  if (live.tools && live.tools.length > 0) {
+    const sleeping = live.tools.find((t) => t.status === "sleeping");
+    if (sleeping) {
+      return `🔐 Waiting for approval on \`${sleeping.name}\` (turn ${turn})...`;
+    }
+    const running = live.tools.filter((t) => t.status === "running" || t.status === "waiting");
+    if (running.length > 0) {
+      const names = running.map((t) => t.name).join(", ");
+      return `⏳ Running ${names} (turn ${turn})...`;
+    }
+  }
+  if (live.generation?.retry) {
+    return `⏳ Retrying model request (attempt ${live.generation.attempt}, turn ${turn})...`;
+  }
+  return `⏳ Thinking (turn ${turn})...`;
+}
+
+function summarizeUsage(usage: UsageState, activeTasks: number): UsageSnapshot {
+  let input = 0;
+  let output = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let totalTokens = 0;
+  let costUsd = 0;
+
+  const accumulate = (
+    bucket: Record<
+      string,
+      {
+        input?: number;
+        output?: number;
+        cacheRead?: number;
+        cacheWrite?: number;
+        totalTokens?: number;
+        cost?: { total?: number };
+      }
+    >,
+  ) => {
+    for (const entry of Object.values(bucket)) {
+      input += entry.input ?? 0;
+      output += entry.output ?? 0;
+      cacheRead += entry.cacheRead ?? 0;
+      cacheWrite += entry.cacheWrite ?? 0;
+      totalTokens += entry.totalTokens ?? 0;
+      costUsd += entry.cost?.total ?? 0;
+    }
+  };
+  accumulate(usage.models);
+  accumulate(usage.tools);
+
+  return {
+    updatedAt: new Date().toISOString(),
+    totals: { input, output, cacheRead, cacheWrite, totalTokens, costUsd },
+    models: usage.models,
+    tools: usage.tools,
+    activeTasks,
+  };
 }
 
 function buildConversationAgentChange(
@@ -155,6 +264,12 @@ export async function createPhoenixRuntime(
 
   let cronManager!: CronManager;
   let harness!: Harness;
+  const approvalManager = new ApprovalManager(() => harness);
+  if (options.onApprovalRequested) {
+    approvalManager.setHandler(options.onApprovalRequested);
+  }
+  const approvalExt = createApprovalExtension(configStore, approvalManager);
+
   const cronBundle = createCronExtension(
     {
       configStore,
@@ -181,7 +296,12 @@ export async function createPhoenixRuntime(
   const toolSearchExt = createToolSearchExtension();
 
   let codemodeSandbox: CodemodeSandbox | undefined;
-  const extraExtensions: Extension[] = [cronBundle.extension, memoryExt, toolSearchExt];
+  const extraExtensions: Extension[] = [
+    cronBundle.extension,
+    memoryExt,
+    toolSearchExt,
+    approvalExt,
+  ];
   if (initialBehavior.codemode?.enabled) {
     const mb = initialBehavior.codemode.memoryLimitMb ?? 256;
     codemodeSandbox = new CodemodeSandbox({ memoryLimitBytes: mb * 1024 * 1024 });
@@ -279,7 +399,61 @@ export async function createPhoenixRuntime(
   cronManager = new CronManager(harness, cronBundle.cronTask);
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
+  const backupsDir = resolve(config.dataDir, "../backups");
+  const auditPath = join(config.dataDir, "deploy-history.jsonl");
+  const usageSnapshotPath = join(config.dataDir, "usage-snapshot.json");
+
   let heartbeatTimer: NodeJS.Timeout | undefined;
+  let backupTimer: NodeJS.Timeout | undefined;
+
+  const getUsage = async (): Promise<UsageSnapshot> => {
+    const [usage, inspection] = await Promise.all([
+      harness.usage(BACKGROUND_CONTEXT),
+      harness.inspect(BACKGROUND_CONTEXT),
+    ]);
+    return summarizeUsage(usage, inspection.tasks.length);
+  };
+
+  const writeUsageSnapshot = async (): Promise<void> => {
+    try {
+      const snap = await getUsage();
+      writeJsonAtomic(usageSnapshotPath, snap);
+    } catch {
+      // Non-fatal: snapshot is best-effort for Watchdog Dashboard
+    }
+  };
+
+  const createBackupNow = (): BackupEntry => {
+    const behavior = configStore.get();
+    const entry = createSqliteBackup(ipc.sqlitePath, backupsDir, "agent");
+    pruneBackups(backupsDir, behavior.backups?.retainCount ?? 7);
+    appendAuditEvent(auditPath, {
+      timestamp: new Date().toISOString(),
+      type: "backup",
+      slot: config.slot,
+      generation: config.generation,
+      summary: `Created SQLite backup ${entry.name} (${Math.round(entry.sizeBytes / 1024)} KiB)`,
+      details: { name: entry.name, sizeBytes: entry.sizeBytes },
+    });
+    return entry;
+  };
+
+  const maybeRunScheduledBackup = () => {
+    const cfg = configStore.get().backups;
+    if (!cfg?.enabled || !existsSync(ipc.sqlitePath)) {
+      return;
+    }
+    const existing = listBackups(backupsDir);
+    const intervalMs = (cfg.intervalHours ?? 24) * 3_600_000;
+    const latestMs = existing[0] ? Date.parse(existing[0].createdAt) : 0;
+    if (Date.now() - latestMs >= intervalMs) {
+      try {
+        createBackupNow();
+      } catch (err) {
+        console.error("[pi-phoenix] Scheduled SQLite backup failed:", err);
+      }
+    }
+  };
 
   const writeHeartbeat = () => {
     const payload: HeartbeatPayload = {
@@ -296,6 +470,10 @@ export async function createPhoenixRuntime(
     if (heartbeatTimer !== undefined) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = undefined;
+    }
+    if (backupTimer !== undefined) {
+      clearInterval(backupTimer);
+      backupTimer = undefined;
     }
   };
 
@@ -323,29 +501,65 @@ export async function createPhoenixRuntime(
       BACKGROUND_CONTEXT,
     );
 
-    const submission = await target.submit(
-      {
-        type: "input",
-        content,
-        requestId: promptOptions?.requestId,
-        whenBusy: promptOptions?.whenBusy ?? "followUp",
-      },
-      BACKGROUND_CONTEXT,
-    );
-    const settled = await submission.wait(BACKGROUND_CONTEXT);
-    if (settled.status === "done" && settled.type === "input") {
-      if (settled.answer === undefined) {
-        return "(Completed with no text response.)";
+    let stopProgressWatch: (() => void) | undefined;
+    if (promptOptions?.onProgress) {
+      let lastStatus = "";
+      const emitStatus = (live: LiveState | undefined) => {
+        const text = formatLiveStatus(live);
+        if (text && text !== lastStatus) {
+          lastStatus = text;
+          promptOptions.onProgress?.(text);
+        }
+      };
+      try {
+        const observation = await harness.observeConversation(
+          target.id,
+          {
+            advance: (call) => {
+              if (call.kind === "value") {
+                emitStatus(call.value.docs["pi.live"] as LiveState | undefined);
+              }
+            },
+            end: () => undefined,
+          },
+          BACKGROUND_CONTEXT,
+          { min: 1, max: 2 },
+        );
+        emitStatus(observation.value.docs["pi.live"] as LiveState | undefined);
+        stopProgressWatch = () => observation.detach();
+      } catch {
+        // Progress observation is optional UX; never fail the prompt
       }
-      const answer = await target.commit(
-        (tx) => tx.entry(AssistantEntry, settled.answer!),
+    }
+
+    try {
+      const submission = await target.submit(
+        {
+          type: "input",
+          content,
+          requestId: promptOptions?.requestId,
+          whenBusy: promptOptions?.whenBusy ?? "followUp",
+        },
         BACKGROUND_CONTEXT,
       );
-      return extractTextFromEntry(answer) || "(Completed with no text response.)";
+      const settled = await submission.wait(BACKGROUND_CONTEXT);
+      void writeUsageSnapshot();
+      if (settled.status === "done" && settled.type === "input") {
+        if (settled.answer === undefined) {
+          return "(Completed with no text response.)";
+        }
+        const answer = await target.commit(
+          (tx) => tx.entry(AssistantEntry, settled.answer!),
+          BACKGROUND_CONTEXT,
+        );
+        return extractTextFromEntry(answer) || "(Completed with no text response.)";
+      }
+      const reason = "reason" in settled ? settled.reason : "unknown";
+      const detail = "detail" in settled && settled.detail ? `: ${settled.detail}` : "";
+      return `Run ended without an answer (${reason}${detail}).`;
+    } finally {
+      stopProgressWatch?.();
     }
-    const reason = "reason" in settled ? settled.reason : "unknown";
-    const detail = "detail" in settled && settled.detail ? `: ${settled.detail}` : "";
-    return `Run ended without an answer (${reason}${detail}).`;
   };
 
   return {
@@ -358,6 +572,7 @@ export async function createPhoenixRuntime(
     cronManager,
     pluginManager,
     mcpManager,
+    approvalManager,
 
     reloadPlugins() {
       return pluginManager.reload();
@@ -377,6 +592,26 @@ export async function createPhoenixRuntime(
 
     setProactiveHandler(handler) {
       proactiveHandler = handler;
+    },
+
+    setApprovalHandler(handler) {
+      approvalManager.setHandler(handler);
+    },
+
+    resolveApproval(requestId, allow, decidedBy, reason) {
+      return approvalManager.resolve(requestId, allow, decidedBy, reason);
+    },
+
+    listPendingApprovals() {
+      return approvalManager.listPending();
+    },
+
+    getUsage,
+
+    createBackup: createBackupNow,
+
+    listBackups() {
+      return listBackups(backupsDir);
     },
 
     resolveTelegramUser(userId: number) {
@@ -458,9 +693,15 @@ export async function createPhoenixRuntime(
 
     startHeartbeat() {
       writeHeartbeat();
+      void writeUsageSnapshot();
       stopHeartbeat();
       heartbeatTimer = setInterval(writeHeartbeat, config.heartbeatIntervalMs);
       heartbeatTimer.unref();
+      backupTimer = setInterval(() => {
+        maybeRunScheduledBackup();
+        void writeUsageSnapshot();
+      }, 60_000);
+      backupTimer.unref();
     },
 
     stopHeartbeat,

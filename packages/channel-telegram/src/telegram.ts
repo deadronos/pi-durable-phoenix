@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context"
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
+  type BackupEntry,
   type MemoryManager,
   oppositeSlot,
   type PersonaManager,
@@ -10,7 +11,7 @@ import {
   sanitizePersonaName,
   type UserRole,
 } from "@pi-phoenix/core";
-import { Bot, type Context as GrammyContext } from "grammy";
+import { Bot, type Context as GrammyContext, InlineKeyboard } from "grammy";
 
 export interface CronJobSummary {
   id: string;
@@ -18,6 +19,35 @@ export interface CronJobSummary {
   schedule: string;
   lastStatus: string | null;
   lastSummary: string | null;
+}
+
+export interface ApprovalPromptPayload {
+  requestId: string;
+  toolName: string;
+  summary: string;
+  expiresAt: number;
+}
+
+export interface UsageSummaryPayload {
+  updatedAt: string;
+  totals: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    totalTokens: number;
+    costUsd: number;
+  };
+  models: Record<
+    string,
+    {
+      input?: number;
+      output?: number;
+      totalTokens?: number;
+      cost?: { total?: number };
+    }
+  >;
+  activeTasks: number;
 }
 
 export interface PhoenixChannelRuntime {
@@ -42,6 +72,15 @@ export interface PhoenixChannelRuntime {
   listPlugins?(): { loaded: string[]; errors: string[] };
   mcpStatus?(): { name: string; connected: boolean; tools: number; error?: string }[];
   reloadMcp?(): Promise<{ name: string; connected: boolean; tools: number; error?: string }[]>;
+  resolveApproval?(
+    requestId: string,
+    allow: boolean,
+    decidedBy?: string,
+    reason?: string,
+  ): Promise<{ ok: boolean; status: string; summary?: string }>;
+  getUsage?(): Promise<UsageSummaryPayload>;
+  createBackup?(): BackupEntry;
+  listBackups?(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -52,6 +91,7 @@ export interface PhoenixChannelRuntime {
       requestId?: string;
       whenBusy?: "followUp" | "steer" | "reject";
       conversationId?: ConversationId;
+      onProgress?: (statusText: string) => void;
     },
   ): Promise<string>;
   abort(conversationId?: ConversationId): Promise<void>;
@@ -95,6 +135,7 @@ export interface TelegramBridge {
   start(): Promise<void>;
   stop(): Promise<void>;
   sendOwnerMessage(text: string): Promise<void>;
+  sendApprovalPrompt(request: ApprovalPromptPayload): Promise<void>;
 }
 
 interface PhoenixContext extends GrammyContext {
@@ -461,26 +502,159 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), reply);
   });
 
+  bot.command("usage", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (!runtime.getUsage) {
+      await ctx.reply("Usage tracking is not available.");
+      return;
+    }
+    const usage = await runtime.getUsage();
+    const modelLines = Object.entries(usage.models).map(
+      ([key, val]) =>
+        `• ${key}: ${(val.totalTokens ?? 0).toLocaleString()} tok ($${(val.cost?.total ?? 0).toFixed(4)})`,
+    );
+    const lines = [
+      `📊 Session Usage (active tasks: ${usage.activeTasks})`,
+      `Total tokens: ${usage.totals.totalTokens.toLocaleString()} (in=${usage.totals.input.toLocaleString()}, out=${usage.totals.output.toLocaleString()}, cacheR=${usage.totals.cacheRead.toLocaleString()})`,
+      `Estimated cost: $${usage.totals.costUsd.toFixed(4)}`,
+      ...(modelLines.length > 0 ? ["", "By model:", ...modelLines] : []),
+    ];
+    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
+  });
+
+  bot.command("backup", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const arg = (ctx.match ?? "").trim().toLowerCase();
+    if (arg === "now" || arg === "create") {
+      if (!runtime.createBackup) {
+        await ctx.reply("SQLite backup is not available.");
+        return;
+      }
+      try {
+        const entry = runtime.createBackup();
+        await ctx.reply(
+          `✅ Created SQLite backup: ${entry.name} (${Math.round(entry.sizeBytes / 1024)} KiB)`,
+        );
+      } catch (err) {
+        await ctx.reply(`❌ Backup failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+
+    const backups = runtime.listBackups?.() ?? [];
+    if (backups.length === 0) {
+      await ctx.reply("No SQLite backups yet.\nCreate one now with: /backup now");
+      return;
+    }
+    const lines = [
+      "💾 SQLite Backups:",
+      ...backups.slice(0, 10).map((b) => `• ${b.name} (${Math.round(b.sizeBytes / 1024)} KiB)`),
+      "",
+      "Create a snapshot now with: /backup now",
+    ];
+    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
+  });
+
+  bot.on("callback_query:data", async (ctx) => {
+    const data = ctx.callbackQuery.data;
+    const match = /^ap:([a-f0-9]+):(y|n)$/.exec(data);
+    if (!match) {
+      await ctx.answerCallbackQuery({ text: "Unknown action." });
+      return;
+    }
+    if (ctx.phoenixAccess?.role !== "owner") {
+      await ctx.answerCallbackQuery({
+        text: "⛔ Only the owner can approve or deny tool calls.",
+        show_alert: true,
+      });
+      return;
+    }
+    const requestId = match[1]!;
+    const allow = match[2] === "y";
+    const result = await runtime.resolveApproval?.(requestId, allow, String(ctx.from.id));
+    if (!result || !result.ok) {
+      await ctx.answerCallbackQuery({
+        text: `Approval already resolved or expired (${result?.status ?? "unavailable"}).`,
+      });
+      return;
+    }
+    const label = allow ? "✅ Approved" : "❌ Denied";
+    await ctx.answerCallbackQuery({ text: `${label} tool call.` });
+    await ctx
+      .editMessageText(`${label} by owner:\n${result.summary ?? requestId}`, {
+        reply_markup: undefined,
+      })
+      .catch(() => undefined);
+  });
+
   bot.on("message:text", async (ctx) => {
     const text = ctx.message.text.trim();
     if (!text || text.startsWith("/")) return;
 
     const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
     const requestId = `tg:${ctx.chat.id}:${ctx.message.message_id}`;
+    const tgConfig = runtime.configStore.get().telegram;
+    const liveProgressEnabled = tgConfig?.liveProgress ?? true;
+    const throttleMs = tgConfig?.progressThrottleMs ?? 1_500;
 
     const typingTimer = setInterval(() => {
       void ctx.replyWithChatAction("typing").catch(() => undefined);
     }, 4_000);
     void ctx.replyWithChatAction("typing").catch(() => undefined);
 
+    let statusMessageId: number | undefined;
+    let lastProgressSentAt = 0;
+    let lastProgressText = "";
+    let progressChain: Promise<void> = Promise.resolve();
+
+    const onProgress = liveProgressEnabled
+      ? (statusText: string) => {
+          const now = Date.now();
+          if (statusText === lastProgressText) return;
+          if (statusMessageId !== undefined && now - lastProgressSentAt < throttleMs) return;
+          lastProgressText = statusText;
+          lastProgressSentAt = now;
+          progressChain = progressChain.then(async () => {
+            try {
+              if (statusMessageId === undefined) {
+                const sent = await ctx.reply(statusText);
+                statusMessageId = sent.message_id;
+              } else {
+                await ctx.api.editMessageText(ctx.chat.id, statusMessageId, statusText);
+              }
+            } catch {
+              // Ignore Telegram edit rate limits or deleted message errors
+            }
+          });
+        }
+      : undefined;
+
     try {
       const answer = await runtime.prompt(text, {
         requestId,
         whenBusy: "followUp",
         conversationId: conv.id,
+        onProgress,
       });
+      await progressChain;
+      const chunks = splitTelegramMessage(answer);
+      if (statusMessageId !== undefined && chunks.length === 1) {
+        try {
+          await ctx.api.editMessageText(ctx.chat.id, statusMessageId, chunks[0]!);
+          return;
+        } catch {
+          // Fall back to sending a fresh reply below
+        }
+      }
+      if (statusMessageId !== undefined) {
+        await ctx.api.deleteMessage(ctx.chat.id, statusMessageId).catch(() => undefined);
+      }
       await sendChunked((chunk) => ctx.reply(chunk), answer);
     } catch (error) {
+      await progressChain;
+      if (statusMessageId !== undefined) {
+        await ctx.api.deleteMessage(ctx.chat.id, statusMessageId).catch(() => undefined);
+      }
       const message = error instanceof Error ? error.message : String(error);
       await ctx.reply(`Error: ${message}`);
     } finally {
@@ -513,6 +687,22 @@ export function createTelegramBridge(
     },
     async sendOwnerMessage(text: string) {
       await sendChunked((chunk) => bot.api.sendMessage(config.allowedTelegramUserId, chunk), text);
+    },
+    async sendApprovalPrompt(request: ApprovalPromptPayload) {
+      const keyboard = new InlineKeyboard()
+        .text("✅ Approve", `ap:${request.requestId}:y`)
+        .text("❌ Deny", `ap:${request.requestId}:n`);
+      const secondsLeft = Math.max(1, Math.round((request.expiresAt - Date.now()) / 1_000));
+      await bot.api.sendMessage(
+        config.allowedTelegramUserId,
+        [
+          `🔐 Approval required for tool \`${request.toolName}\`:`,
+          request.summary,
+          "",
+          `Expires in ~${secondsLeft}s (auto-denied on timeout).`,
+        ].join("\n"),
+        { reply_markup: keyboard },
+      );
     },
   };
 }

@@ -381,6 +381,32 @@ export function renderDashboardHtml(): string {
         </article>
       </section>
 
+      <section class="grid" aria-label="Observability and backups">
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Token Usage &amp; Cost</h2>
+            <button type="button" id="btn-usage-refresh">Refresh</button>
+          </div>
+          <dl class="kv" id="kv-usage"></dl>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">SQLite Backups</h2>
+            <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
+          </div>
+          <div id="backups-list" class="muted" style="font-size: 0.85rem">Loading backups...</div>
+        </article>
+
+        <article class="card">
+          <div class="card-header">
+            <h2 class="card-title">Deploy Audit Trail</h2>
+            <button type="button" id="btn-audit-refresh">Refresh</button>
+          </div>
+          <div id="audit-list" class="muted" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
+        </article>
+      </section>
+
       <section class="card log-panel" id="opencode-section">
         <div class="card-header">
           <h2 class="card-title">OpenCode Go &amp; Model Config</h2>
@@ -708,8 +734,103 @@ export function renderDashboardHtml(): string {
         }
       });
 
+      async function loadUsage() {
+        const kvUsage = document.getElementById("kv-usage");
+        const res = await fetch("/api/usage");
+        if (!res.ok) return;
+        const data = await res.json();
+        const u = data.usage;
+        if (!u || !u.totals) {
+          kvUsage.innerHTML = "<dt>Status</dt><dd>No usage recorded yet</dd>";
+          return;
+        }
+        const t = u.totals;
+        kvUsage.innerHTML = [
+          ["Total tokens", Number(t.totalTokens || 0).toLocaleString()],
+          ["Input / Output", Number(t.input || 0).toLocaleString() + " / " + Number(t.output || 0).toLocaleString()],
+          ["Cache read", Number(t.cacheRead || 0).toLocaleString()],
+          ["Est. cost", "$" + Number(t.costUsd || 0).toFixed(4)],
+          ["Active tasks", String(u.activeTasks ?? 0)],
+        ]
+          .map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>")
+          .join("");
+      }
+
+      async function loadBackups() {
+        const listEl = document.getElementById("backups-list");
+        const res = await fetch("/api/backups");
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.backups || [];
+        if (items.length === 0) {
+          listEl.textContent = "No snapshots yet.";
+          return;
+        }
+        listEl.innerHTML = items
+          .slice(0, 6)
+          .map(
+            (b) =>
+              '<div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.2rem 0">' +
+              '<a href="/api/backups/' +
+              encodeURIComponent(b.name) +
+              '">' +
+              b.name +
+              "</a><span>" +
+              Math.round((b.sizeBytes || 0) / 1024) +
+              " KiB</span></div>",
+          )
+          .join("");
+      }
+
+      async function loadAudit() {
+        const listEl = document.getElementById("audit-list");
+        const res = await fetch("/api/audit?limit=15");
+        if (!res.ok) return;
+        const data = await res.json();
+        const events = data.events || [];
+        if (events.length === 0) {
+          listEl.textContent = "No audit events recorded yet.";
+          return;
+        }
+        listEl.innerHTML = events
+          .map(
+            (ev) =>
+              '<div style="padding:0.2rem 0;border-bottom:1px solid var(--border)">' +
+              "<strong>[" +
+              (ev.type || "event") +
+              "]</strong> " +
+              (ev.summary || "").replace(/</g, "&lt;") +
+              "</div>",
+          )
+          .join("");
+      }
+
+      document.getElementById("btn-usage-refresh").addEventListener("click", () => void loadUsage());
+      document.getElementById("btn-audit-refresh").addEventListener("click", () => void loadAudit());
+      document.getElementById("btn-backup-now").addEventListener("click", async () => {
+        const listEl = document.getElementById("backups-list");
+        listEl.textContent = "Creating online SQLite snapshot...";
+        const res = await fetch("/api/actions/backup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          listEl.textContent = "Backup failed: " + (data.error || res.statusText);
+          return;
+        }
+        await Promise.all([loadBackups(), loadAudit()]);
+      });
+
       async function bootstrap() {
-        await Promise.all([loadOpenCodeAuth(), loadBehaviorConfig()]);
+        await Promise.all([
+          loadOpenCodeAuth(),
+          loadBehaviorConfig(),
+          loadUsage(),
+          loadBackups(),
+          loadAudit(),
+        ]);
         const res = await fetch("/api/status");
         if (res.ok) renderSnapshot(await res.json());
 
