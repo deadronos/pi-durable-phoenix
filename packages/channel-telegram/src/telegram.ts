@@ -3,6 +3,8 @@ import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
   type BackupEntry,
+  type DeployReport,
+  formatDeployReport,
   type MemoryManager,
   oppositeSlot,
   type PersonaManager,
@@ -79,6 +81,7 @@ export interface PhoenixChannelRuntime {
     reason?: string,
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   getUsage?(): Promise<UsageSummaryPayload>;
+  deployReport?(): Promise<DeployReport>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
@@ -204,6 +207,19 @@ export function createTelegramBridge(
           : []),
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
       ].join("\n"),
+    );
+  });
+
+  bot.command("deploy", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (!runtime.deployReport) {
+      await ctx.reply("Deploy report is not available in this build.");
+      return;
+    }
+    const report = await runtime.deployReport();
+    await sendChunked(
+      (chunk) => ctx.reply(chunk),
+      formatDeployReport(report, { timeZone: "Europe/Berlin" }),
     );
   });
 

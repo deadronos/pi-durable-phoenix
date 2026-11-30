@@ -16,6 +16,7 @@ import {
   ConversationPersonaDoc,
   ConversationRoleDoc,
   type DeployState,
+  buildDeployReport,
   evaluateToolPermission,
   getIpcPaths,
   isValidGitRef,
@@ -164,11 +165,20 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const phoenixStatus = defineTool({
     name: "phoenix_status",
     description:
-      "Inspect the current pi-phoenix runtime: active slot, staging slot, deployment generation, and last known good slot.",
+      "Inspect the current pi-phoenix runtime: active slot, staging slot, deployment generation, last known good slot, and code drift between the live slot, the image template and origin/main.",
     parameters: obj({}),
     replay: "safe",
     execute: async () => {
       const deployState = readJsonIfExists<DeployState>(ipc.deployStatePath);
+      const report = await buildDeployReport({
+        dataDir: options.dataDir,
+        slot: options.slot,
+        generation: options.generation,
+        liveDir: options.liveDir,
+        stagingDir: options.stagingDir,
+        ...(options.workspaceDir !== undefined ? { workspaceDir: options.workspaceDir } : {}),
+        historyLimit: 3,
+      });
       const status = {
         activeSlot: options.slot,
         stagingSlot: targetSlot,
@@ -178,6 +188,14 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         personasDir: options.personaManager.getPersonasDir(),
         personas: options.personaManager.listPersonas(),
         deployState: deployState ?? null,
+        deploy: {
+          imageRoot: report.imageRoot,
+          originMain: report.originMain.commit,
+          slotVsImage: report.slotVsImage?.equal ?? null,
+          imageVsOrigin: report.imageVsOrigin?.equal ?? null,
+          warnings: report.warnings,
+          recentEvents: report.history,
+        },
       };
       return {
         output: [{ type: "text", text: JSON.stringify(status, null, 2) }],
