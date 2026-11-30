@@ -44,6 +44,17 @@ function fakeModels() {
   return { faux, models };
 }
 
+function qualifyingSkillResponses() {
+  return [
+    fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+    fauxAssistantMessage(fauxToolCall("memory_search", { query: "probe" }), {
+      stopReason: "toolUse",
+    }),
+    fauxAssistantMessage("Verified: checks passed."),
+  ];
+}
+
 describe("Phoenix skills", () => {
   it("discovers, searches, renders prose, invokes typed entrypoints, and persists usage", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-skills-"));
@@ -184,15 +195,7 @@ describe("Phoenix skills", () => {
     try {
       const config = makeTempConfig(dir);
       const { faux, models } = fakeModels();
-      const qualifyingResponses = () => [
-        fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
-        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
-        fauxAssistantMessage(fauxToolCall("memory_search", { query: "probe" }), {
-          stopReason: "toolUse",
-        }),
-        fauxAssistantMessage("Verified: checks passed."),
-      ];
-      faux.setResponses([...qualifyingResponses(), ...qualifyingResponses()]);
+      faux.setResponses([...qualifyingSkillResponses(), ...qualifyingSkillResponses()]);
 
       const runtime = await createPhoenixRuntime({
         config,
