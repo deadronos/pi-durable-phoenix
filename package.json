@@ -1,0 +1,29 @@
+{
+  "name": "pi-phoenix",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "start": "pnpm --filter @pi-phoenix/watchdog start",
+    "dev:agent": "pnpm --filter @pi-phoenix/agent start",
+    "bootstrap:slots": "pnpm --filter @pi-phoenix/watchdog bootstrap",
+    "typecheck": "pnpm -r typecheck",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxfmt --write .",
+    "fmt:check": "oxfmt --check .",
+    "check": "pnpm typecheck && pnpm lint && pnpm fmt:check",
+    "test": "node --test packages/*/test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0",
+    "typescript": "^7.0.2"
+  },
+  "engines": {
+    "node": ">=22.19.0",
+    "pnpm": ">=10.0.0"
+  }
+}
