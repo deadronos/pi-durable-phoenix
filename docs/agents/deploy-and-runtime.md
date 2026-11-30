@@ -52,6 +52,28 @@ Check the reported slot and generation against the activation output. Watchdog c
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`), `phoenix_home` (`/home/phoenix`), `phoenix_opt` (`/opt/phoenix`), `phoenix_pnpm_store` (`/pnpm-store`). Rebuilding the image leaves the persistent slots in place. Use the staged redeploy above to update agent code and toolchain while preserving the previous slot. `bootstrap.ts --force` replaces both slots and is reserved for an intentional reset.
 - **Custom system packages:** Persist container `apt` installs in `/app/runtime/data/init.sh` (replayed by `deploy/entrypoint.sh` on boot) or add to `deploy/apt-packages.txt`. Prefer the image file for anything you want on every boot; `init.sh` costs boot time and hides the dependency.
 
+### Privilege model (decided, do not "fix" it accidentally)
+
+The container **starts as root** and drops to `phoenix` (uid 1001) in `deploy/entrypoint.sh`:
+root is needed to replay `/app/runtime/data/init.sh` (apt installs, `/etc` tweaks, locale) on every
+boot before `exec su -s /bin/bash phoenix`. The `phoenix` user has passwordless `sudo`, and
+`docker-compose.yml` sets **no** `cap_drop`, **no** `security_opt`, and no `no-new-privileges`
+(verified in-container: `NoNewPrivs: 0`, default `CapBnd`, `sudo -n id -u` → `0`).
+
+This is **intentional**: the owner grants the agent the ability to modify the container OS hot, so
+diagnostics can be installed mid-session and persisted through `init.sh`. Consequences to keep in
+mind:
+
+- `sudo` in `deploy/apt-packages.txt` is load-bearing, not dead weight. Removing it would not harden
+  anything while the root start remains — it would only break hot package installs.
+- A rootless variant (`USER phoenix` + no `init.sh` root replay) was considered and rejected for
+  now: it trades a real capability (hot OS repair) for a smaller threat model that the trusted
+  single-tenant host does not currently require. Revisit only together with the container-escape
+  surface as a whole, and then move package installs to build time.
+- Because capabilities are default-on, `strace -p <pid>` works today. If you ever add
+  `cap_drop: [ALL]`/`no-new-privileges`, attach breaks with EPERM (trace a child, or add
+  `SYS_PTRACE`) — noted in `apt-packages.txt` next to the packages it affects.
+
 ### Baked diagnostics tooling (#55)
 
 `deploy/apt-packages.txt` ships the build/run essentials (`git curl wget jq rg gh sudo procps less btop`) plus a diagnostics tier that exists purely so failures are _observable_:

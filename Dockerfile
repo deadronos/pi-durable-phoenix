@@ -25,6 +25,10 @@ RUN set -eux; \
   corepack enable; \
   corepack prepare pnpm@12.25.1 --activate
 
+# Debian's fd-find ships the binary as `fdfind` (name clash with fdclone); expose the upstream
+# name the agent expects at the image level. runtime/data/init.sh mirrors this for older images.
+RUN ln -sf /usr/bin/fdfind /usr/local/bin/fd
+
 COPY deploy/npm-packages.txt /tmp/npm-packages.txt
 RUN set -eux; \
   NPM_PKGS="$(grep -vE '^[[:space:]]*(#|$)' /tmp/npm-packages.txt | tr '\n' ' ') ${EXTRA_NPM_PACKAGES}"; \
