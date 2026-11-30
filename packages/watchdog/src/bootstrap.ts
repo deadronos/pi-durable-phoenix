@@ -36,10 +36,14 @@ function seedSlot(
 
   if (options.installDeps && !existsSync(join(targetDir, "node_modules"))) {
     console.log(`[bootstrap] Installing dependencies in ${targetDir}...`);
-    execFileSync("pnpm", ["install", "--ignore-workspace"], {
-      cwd: targetDir,
-      stdio: "inherit",
-    });
+    execFileSync(
+      "pnpm",
+      ["install", "--ignore-workspace", "--config.allow-builds.protobufjs=false"],
+      {
+        cwd: targetDir,
+        stdio: "inherit",
+      },
+    );
   }
 }
 
