@@ -98,7 +98,7 @@ Skills are distinct from both tools and plugins:
 
 `skill_list`, `skill_search`, `skill_show`, `skill_invoke`, and `skill_drafts` expose the registry to the agent; `/skill` provides the corresponding Telegram surface. Skill files are discovered without importing executable code. Prose skills substitute `{{parameter}}` placeholders; typed entrypoints export a function or an object with `invoke()`.
 
-Use counts and last-used timestamps, plus pending draft metadata, live in the Pi Durable session-scoped `SkillsDoc`. Published invocation is owner-only when it can execute a `skill.ts`; list/search/show remain readable. Captured workflows are written atomically under `skills/.drafts/<id>/` and are never published automatically. A qualifying owner turn needs at least three distinct tools, a failure followed by later success, and an explicit verification in the final answer. Draft content is secret/PII-redacted before persistence and `/skill approve` is the only promotion path.
+Use counts and last-used timestamps, plus pending draft metadata, live in the Pi Durable session-scoped `SkillsDoc`. Published invocation is owner-only when it can execute a `skill.ts`; list/search/show remain readable. Captured workflows are written atomically under `skills/.drafts/<id>/` and are never published automatically. A qualifying owner turn needs at least three distinct tools, a failure followed by later success, and an explicit verification in the final answer. Drafts persist only tool names, argument structure, and recovery evidence: raw argument values and tool-result text are omitted before filesystem writes. `/skill approve` is the only promotion path.
 
 ## Important Naming Distinction: Two `AGENTS.md` Files
 

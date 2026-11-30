@@ -21,7 +21,7 @@ import {
   type Harness,
 } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { redactText, textOf } from "@pi-phoenix/core";
+import { redactText } from "@pi-phoenix/core";
 
 export type SkillUsageRecord = {
   useCount: number;
@@ -104,8 +104,6 @@ const DEFAULT_MINIMUM_DISTINCT_TOOLS = 3;
 const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const VERIFICATION_PATTERN =
   /\b(?:verified|verification complete|checks?\s+(?:pass|passed)|tests?\s+(?:pass|passed)|successfully\s+verified)\b/i;
-const SENSITIVE_FIELD_PATTERN =
-  /(?:authorization|cookie|credential|email|phone|private.?key|secret|session|ssn|token|username|password|passwd|api.?key|address|full.?name)/i;
 
 function validateSkillName(name: string): string {
   const normalized = name.trim();
@@ -137,21 +135,13 @@ function redactDraftText(input: string): string {
     .replaceAll(/(?:\/home\/|\/Users\/)[^\s"'`]+/g, "[redacted-path]");
 }
 
-function sanitizeDraftValue(value: unknown, key?: string): unknown {
-  if (key !== undefined && SENSITIVE_FIELD_PATTERN.test(key)) {
-    return "[redacted-field]";
+function summarizeDraftValue(value: unknown): unknown {
+  if (value === null) return { type: "null" };
+  if (Array.isArray(value)) return { type: "array", length: value.length };
+  if (typeof value === "object") {
+    return { type: "object", fieldCount: Object.keys(value).length };
   }
-  if (typeof value === "string") return redactDraftText(value);
-  if (Array.isArray(value)) return value.map((item) => sanitizeDraftValue(item));
-  if (value !== null && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value).map(([childKey, childValue]) => [
-        childKey,
-        sanitizeDraftValue(childValue, childKey),
-      ]),
-    );
-  }
-  return value;
+  return { type: typeof value };
 }
 
 function parseMarkdownSkill(
@@ -398,7 +388,7 @@ export class SkillManager {
               const call = {
                 id: block.id,
                 name: block.name,
-                arguments: JSON.stringify(sanitizeDraftValue(block.arguments), null, 2),
+                arguments: JSON.stringify(summarizeDraftValue(block.arguments), null, 2),
                 failed: false,
                 failure: null,
               } satisfies CapturedToolCall & { id: string };
@@ -414,11 +404,7 @@ export class SkillManager {
             const call = byId.get(message.toolCallId);
             if (call !== undefined) {
               call.failed = true;
-              call.failure =
-                redactDraftText(textOf(message as { content?: readonly unknown[] })).slice(
-                  0,
-                  500,
-                ) || "Tool call failed.";
+              call.failure = "Raw tool output omitted before draft persistence.";
             }
           }
         }

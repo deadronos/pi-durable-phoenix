@@ -129,6 +129,7 @@ describe("Phoenix skills", () => {
       const secret = "ghp_abcdefghijklmnop";
       const email = "alice@example.test";
       const ssn = "123-45-6789";
+      const arbitraryPii = "Alice Example lives at 123 Main Street";
       const { faux, models } = fakeModels();
       faux.setResponses([
         fauxAssistantMessage(
@@ -138,6 +139,7 @@ describe("Phoenix skills", () => {
             cookie: "session=private",
             ssn,
             fullName: "Alice Example",
+            context: arbitraryPii,
           }),
           { stopReason: "toolUse" },
         ),
@@ -169,11 +171,13 @@ describe("Phoenix skills", () => {
         assert.match(content, /unavailable_deploy_probe/);
         assert.match(content, /current_time/);
         assert.match(content, /memory_search/);
-        assert.match(content, /\[redacted-field\]/);
+        assert.match(content, /"fieldCount": 6/);
+        assert.match(content, /Raw tool output omitted before draft persistence/);
         assert.doesNotMatch(content, new RegExp(secret));
         assert.doesNotMatch(content, /alice@example\.test/);
         assert.doesNotMatch(content, /123-45-6789/);
         assert.doesNotMatch(content, /Alice Example/);
+        assert.doesNotMatch(content, /123 Main Street/);
 
         const approved = await runtime.approveSkillDraft(draft.id, "deploy-recovery");
         assert.equal(approved.name, "deploy-recovery");
