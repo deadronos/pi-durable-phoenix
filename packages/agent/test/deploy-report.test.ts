@@ -193,6 +193,50 @@ describe("deploy report", () => {
     }
   });
 
+  it("finds the clone when PHOENIX_WORKSPACE_DIR is the parent directory", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "phoenix-workspace-"));
+    try {
+      const cloneRoot = join(workspace, "pi-durable-phoenix");
+      mkdirSync(cloneRoot, { recursive: true });
+      createRepoFixture(cloneRoot);
+
+      // Stand-in for /app: an image tree without .git, with slots beneath it.
+      const imageRoot = join(workspace, "image");
+      const slotDir = join(imageRoot, "runtime", "slots", "blue");
+      for (const pkg of PACKAGES) {
+        cpSync(join(cloneRoot, "packages", pkg, "src"), join(imageRoot, "packages", pkg, "src"), {
+          recursive: true,
+        });
+        cpSync(join(cloneRoot, "packages", pkg, "src"), join(slotDir, "packages", pkg, "src"), {
+          recursive: true,
+        });
+      }
+
+      const dataDir = join(imageRoot, "runtime", "data");
+      writeHistory(dataDir);
+
+      const report = await buildDeployReport({
+        dataDir,
+        slot: "blue",
+        generation: 3,
+        liveDir: slotDir,
+        stagingDir: join(imageRoot, "runtime", "slots", "green"),
+        workspaceDir: workspace,
+      });
+
+      assert.equal(report.imageRoot, imageRoot);
+      assert.ok(
+        report.originMain.commit !== null,
+        `expected origin/main from the nested clone, got: ${report.originMain.error ?? "none"}`,
+      );
+      assert.equal(report.slotVsImage?.equal, true);
+      assert.equal(report.imageVsOrigin?.equal, true);
+      assert.deepEqual(report.warnings, []);
+    } finally {
+      rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+
   it("degrades to history-only when no image template is reachable", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-deploydegraded-"));
     try {
