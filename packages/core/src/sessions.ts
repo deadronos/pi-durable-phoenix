@@ -29,12 +29,26 @@ export type SessionRecord = {
   kind: SessionKind;
   state: SessionState;
   title: string;
+  /** The original task text, so a resumed task can re-submit it. */
+  task: string;
   persona: string;
   model: SessionModelRef | null;
   createdAt: number;
   updatedAt: number;
   lastSummary: string | null;
   lastError: string | null;
+  /** Hard stops; null = only the global defaults apply. */
+  budgetTokens: number | null;
+  usdBudget: number | null;
+  maxTurns: number | null;
+  /** Durable task that drives this session (null for `main`). */
+  taskId: string | null;
+  /** Accounting written after each settled run. */
+  usedTokens: number;
+  costUsd: number;
+  /** False when the provider reports no pricing (cost stays 0) — budgets must not fail then. */
+  costKnown: boolean;
+  turns: number;
 };
 
 export const SessionsDoc = defineDoc<{
@@ -107,3 +121,23 @@ export function summarizeSession(record: SessionRecord): string {
     .filter((line): line is string => line !== null)
     .join("\n");
 }
+
+export type SubagentReportStatus = "done" | "failed";
+
+/** One finished subagent run, queued for delivery into the main session. */
+export type SubagentReport = {
+  id: string;
+  key: string;
+  status: SubagentReportStatus;
+  summary: string;
+  createdAt: number;
+  deliveredAt: number | null;
+};
+
+export const SubagentReportsDoc = defineDoc<{ reports: Record<string, SubagentReport> }>({
+  kind: "phoenix.subagent_reports",
+  version: 1,
+  scope: "session",
+  initial: () => ({ reports: {} }),
+  checkpointWhen: () => false,
+});

@@ -11,7 +11,7 @@ import {
   section,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, num, obj, opt, str } from "@earendil-works/pi-schema";
 import type { SessionRecord } from "@pi-phoenix/core";
 import {
   ConversationPersonaDoc,
@@ -43,6 +43,9 @@ export interface PhoenixSessionsApi {
     title?: string;
     slug?: string;
     persona?: string;
+    budgetTokens?: number;
+    usdBudget?: number;
+    maxTurns?: number;
   }): Promise<SessionRecord>;
   steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
@@ -413,6 +416,14 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       persona: opt(
         str({ description: "Persona name for the subagent (defaults to the main persona)." }),
       ),
+      budgetTokens: opt(int({ description: "Hard token budget for this session.", minimum: 0 })),
+      usdBudget: opt(
+        num({
+          description: "Hard USD budget (ignored when the provider reports no cost).",
+          minimum: 0,
+        }),
+      ),
+      maxTurns: opt(int({ description: "Maximum runs for this session.", minimum: 1 })),
     }),
     execute: async (args) => {
       if (sessionsApi === undefined) {
@@ -435,6 +446,9 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           ...(args.persona !== undefined && args.persona.trim() !== ""
             ? { persona: args.persona.trim() }
             : {}),
+          ...(args.budgetTokens !== undefined ? { budgetTokens: args.budgetTokens } : {}),
+          ...(args.usdBudget !== undefined ? { usdBudget: args.usdBudget } : {}),
+          ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
         });
         return {
           output: [

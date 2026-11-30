@@ -89,3 +89,85 @@ describe("SessionManager (P1)", () => {
     }
   });
 });
+
+describe("Durable subagents (P2)", () => {
+  it("runs a subagent through its durable task and reports back to main", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-p2-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage("worker: done, found the flaky assertion"),
+        fauxAssistantMessage("main: thanks for the report"),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+
+      const spawned = await runtime.spawnSubagent({ task: "Find the flaky assertion" });
+      assert.equal(spawned.state, "running");
+
+      // Wait for the durable task to settle the run and write the result back.
+      const deadline = Date.now() + 8_000;
+      let finished = false;
+      while (Date.now() < deadline) {
+        const sessions = await runtime.sessions();
+        const current = sessions.find((session) => session.key === spawned.key);
+        if (current !== undefined && (current.state === "done" || current.state === "failed")) {
+          finished = true;
+          assert.equal(current.state, "done", current.lastError ?? "subagent failed");
+          assert.match(current.lastSummary ?? "", /flaky assertion/);
+          assert.equal(current.turns, 1);
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(finished, "subagent session did not settle");
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops a subagent that exceeds its token budget instead of running it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-budget-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage("should never run")]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+
+      const spawned = await runtime.spawnSubagent({ task: "Doomed task", budgetTokens: 0 });
+      const deadline = Date.now() + 8_000;
+      let record = (await runtime.sessions()).find((session) => session.key === spawned.key);
+      while (Date.now() < deadline && record?.state !== "failed") {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        record = (await runtime.sessions()).find((session) => session.key === spawned.key);
+      }
+      assert.equal(record?.state, "failed");
+      assert.match(record?.lastError ?? "", /token budget exhausted/);
+      assert.equal(
+        record?.turns,
+        0,
+        "the worker must not run a turn when the budget is already spent",
+      );
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

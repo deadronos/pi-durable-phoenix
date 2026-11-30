@@ -19,12 +19,21 @@ function record(key: string): SessionRecord {
     kind: "task",
     state: "idle",
     title: key,
+    task: "noop",
     persona: "main",
     model: null,
     createdAt: 0,
     updatedAt: 0,
     lastSummary: null,
     lastError: null,
+    budgetTokens: null,
+    usdBudget: null,
+    maxTurns: null,
+    taskId: null,
+    usedTokens: 0,
+    costUsd: 0,
+    costKnown: true,
+    turns: 0,
   };
 }
 

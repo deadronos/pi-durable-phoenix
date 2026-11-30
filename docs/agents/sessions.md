@@ -55,11 +55,32 @@ code) and a tool filter that removes `phoenix_request_swap` / `phoenix_request_r
 4. **Workers are slim but share the same persona files** so personality does not drift —
    workers read `AGENTS.md`/`SOUL.md`/`USER.md`/`MEMORY.md`; only `main` writes them.
 
-## Not in P1 (later phases of the milestone)
+## Durable execution (P2)
 
-- Durable task execution, token/USD budgets, `maxTurns`, concurrency cap, report delivery (P2).
+Each spawned session is driven by a durable task (`phoenix.subagent`, registered through
+`defineExtension({ tasks: [...] })` so the scheduler can resolve it):
+
+- `run` — budget gate first (`budgetTokens` / `usdBudget` / `maxTurns`, falling back to the
+  runtime defaults). Over budget → the session is marked `failed` with the reason, a report is
+  queued, and **the model is never called**. Otherwise the task text is submitted with
+  `notify: { taskId, key }` and the task sleeps on `SubmissionSettled`.
+- `afterRun` — reads the settled answer, sums the conversation's `pi.usage` (`UsageDoc`) into
+  `usedTokens` / `costUsd` / `turns`, marks the session `done` or `failed`, and writes a
+  `SubagentReportsDoc` entry.
+- `abort` — terminal (`aborted`).
+
+**Reports** are delivered into `agent:main:main` as a `followUp` turn
+(`🤖 Subagent <key> done: <summary>`), so the main session reacts in-band instead of a
+separate notification stream. Delivery failures are logged, never fatal.
+
+**Cost honesty:** a provider that reports tokens but no pricing leaves cost at `0`; the store
+records `costKnown: false` and USD budgets are skipped rather than failing a healthy run.
+
+**Concurrency:** at most `maxConcurrent` (default 3) subagents may be `running`/`waiting`;
+further spawns are refused with a message telling the caller to close one first.
+
+## Not yet (later phases)
+
 - Warm worker pool, compaction policy, staging write lease (P3).
 - Retention/archival/pruning (P4).
-
-Until P2 lands, a subagent's `state` is only advanced by `spawn`/`close` — it is not observed
-from the run lifecycle, and reports do not come back automatically.
+- Report batching window (currently one delivery per finished run).
