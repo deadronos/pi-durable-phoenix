@@ -13,6 +13,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[pi-phoenix] Shutting down (exitCode=${exitCode})...`);
+    // Stop heartbeating immediately so Watchdog never mistakes a shutting-down process for healthy.
+    runtime?.stopHeartbeat();
+    // Hard deadline so an in-flight Telegram handler cannot wedge shutdown indefinitely.
+    const forceExitTimer = setTimeout(() => {
+      console.warn(`[pi-phoenix] Graceful shutdown timed out; forcing exit(${exitCode}).`);
+      process.exit(exitCode);
+    }, 4_000);
+    forceExitTimer.unref();
     try {
       if (telegram !== undefined) {
         await telegram.stop();
@@ -21,6 +29,7 @@ async function main(): Promise<void> {
         await runtime.close();
       }
     } finally {
+      clearTimeout(forceExitTimer);
       process.exit(exitCode);
     }
   };

@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -54,13 +54,23 @@ export function extractOpenCodeKeyFromFile(authFilePath: string): string | null 
   }
 }
 
+let cachedCliAvailable: { value: boolean; checkedAt: number } | undefined;
+const CLI_CACHE_TTL_MS = 60_000;
+
 export function isOpenCodeCliAvailable(): boolean {
+  const now = Date.now();
+  if (cachedCliAvailable !== undefined && now - cachedCliAvailable.checkedAt < CLI_CACHE_TTL_MS) {
+    return cachedCliAvailable.value;
+  }
+  let available = false;
   try {
     execFileSync("opencode", ["--version"], { stdio: "ignore", timeout: 2_000 });
-    return true;
+    available = true;
   } catch {
-    return false;
+    available = false;
   }
+  cachedCliAvailable = { value: available, checkedAt: now };
+  return available;
 }
 
 export function getOpenCodeAuthStatus(
@@ -170,13 +180,24 @@ export function clearOpenCodeAuth(
   return getOpenCodeAuthStatus(dataDir, env);
 }
 
+let activeCliChild: ChildProcess | undefined;
+
 export function startOpenCodeAuthCli(
   subcommand: "login" | "list",
   onLine: (line: string) => void,
-): { started: boolean; error?: string } {
+): { started: boolean; statusCode?: number; error?: string } {
+  if (activeCliChild !== undefined && activeCliChild.exitCode === null) {
+    return {
+      started: false,
+      statusCode: 409,
+      error: "An `opencode auth` process is already running.",
+    };
+  }
+
   if (!isOpenCodeCliAvailable()) {
     return {
       started: false,
+      statusCode: 400,
       error:
         "The `opencode` CLI is not installed in this container. Either paste your OpenCode API key above, or install it via `curl -fsSL https://opencode.ai/install | bash`.",
     };
@@ -186,6 +207,15 @@ export function startOpenCodeAuthCli(
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,
   });
+  activeCliChild = child;
+
+  const timeout = setTimeout(() => {
+    if (activeCliChild === child && child.exitCode === null) {
+      onLine("[opencode-auth] Timed out after 120s; terminating process.");
+      child.kill("SIGKILL");
+    }
+  }, 120_000);
+  timeout.unref();
 
   onLine(`[opencode-auth] Running: opencode auth ${subcommand}`);
 
@@ -198,6 +228,10 @@ export function startOpenCodeAuthCli(
   child.stdout?.on("data", forward);
   child.stderr?.on("data", forward);
   child.once("exit", (code) => {
+    clearTimeout(timeout);
+    if (activeCliChild === child) {
+      activeCliChild = undefined;
+    }
     onLine(`[opencode-auth] Process exited with code ${String(code)}.`);
   });
 

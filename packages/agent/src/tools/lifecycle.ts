@@ -263,10 +263,16 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           if (options.workspaceDir !== undefined) {
             allowedDirs.push(options.workspaceDir);
           }
-          const isAllowed = allowedDirs.some((dir) => isWithinDir(rawPath, dir));
+          const resolvedInitScript = resolve(join(options.dataDir, "init.sh"));
+          const resolvedTarget = isAbsolute(rawPath)
+            ? resolve(rawPath)
+            : resolve(options.stagingDir, rawPath);
+          const isAllowed =
+            resolvedTarget === resolvedInitScript ||
+            allowedDirs.some((dir) => isWithinDir(rawPath, dir));
           if (!isAllowed) {
             return {
-              block: `Writes are restricted to ${allowedDirs.join(" or ")}. Refused path: ${rawPath}`,
+              block: `Writes are restricted to ${allowedDirs.join(" or ")} (plus ${resolvedInitScript}). Refused path: ${rawPath}`,
             };
           }
           return undefined;

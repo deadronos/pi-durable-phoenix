@@ -162,4 +162,66 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       rmSync(runtimeDir, { recursive: true, force: true });
     }
   });
+
+  it("enforces dashboard bearer token, content-type, and same-origin mutation guards", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-auth-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    writeHealthyAgent(paths.blueDir);
+    writeHealthyAgent(paths.greenDir);
+
+    const supervisor = new WatchdogSupervisor({
+      runtimeDir,
+      bootGraceMs: 1_500,
+      heartbeatPollMs: 40,
+      heartbeatStaleMs: 1_500,
+      silent: true,
+    });
+
+    const dashboard = createDashboardServer(supervisor, {
+      host: "127.0.0.1",
+      port: 0,
+      authToken: "secret-token-123",
+    });
+
+    try {
+      const { host, port } = await dashboard.start();
+      const baseUrl = `http://${host}:${port}`;
+
+      // /healthz stays unauthenticated for Docker HEALTHCHECK
+      const healthRes = await fetch(`${baseUrl}/healthz`);
+      assert.equal(healthRes.status, 200);
+
+      // /api/status requires token
+      const unauthRes = await fetch(`${baseUrl}/api/status`);
+      assert.equal(unauthRes.status, 401);
+
+      const authRes = await fetch(`${baseUrl}/api/status`, {
+        headers: { authorization: "Bearer secret-token-123" },
+      });
+      assert.equal(authRes.status, 200);
+
+      // POST without application/json is rejected with 415
+      const badTypeRes = await fetch(`${baseUrl}/api/actions/restart`, {
+        method: "POST",
+        headers: { authorization: "Bearer secret-token-123" },
+      });
+      assert.equal(badTypeRes.status, 415);
+
+      // Cross-origin POST is rejected with 403
+      const crossOriginRes = await fetch(`${baseUrl}/api/actions/restart`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer secret-token-123",
+          "content-type": "application/json",
+          origin: "https://evil.example",
+        },
+        body: "{}",
+      });
+      assert.equal(crossOriginRes.status, 403);
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
 });

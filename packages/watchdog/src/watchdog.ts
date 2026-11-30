@@ -175,13 +175,28 @@ export class WatchdogSupervisor {
     this.pushLogLines(line);
   }
 
+  private terminateChildWithEscalation(child: ChildProcess, timeoutMs = 5_000): void {
+    child.kill("SIGTERM");
+    const killTimer = setTimeout(() => {
+      if (this.child === child && child.exitCode === null) {
+        this.log(
+          `Child pid=${String(child.pid)} did not exit within ${timeoutMs}ms of SIGTERM; sending SIGKILL.`,
+        );
+        child.kill("SIGKILL");
+      }
+    }, timeoutMs);
+    killTimer.unref();
+    child.once("exit", () => clearTimeout(killTimer));
+  }
+
   triggerManualSwap(reason = "Manual swap from dashboard"): { targetSlot: SlotName } {
     const targetSlot = oppositeSlot(this.state.activeSlot);
     this.log(`Manual swap requested -> "${targetSlot}" (${reason}).`);
     this.manualAction = { kind: "swap", targetSlot, reason };
     if (this.child !== undefined && this.child.exitCode === null) {
-      this.child.kill("SIGTERM");
+      this.terminateChildWithEscalation(this.child);
     } else {
+      this.manualAction = undefined;
       this.executeSwap(this.state.activeSlot, targetSlot, reason);
     }
     return { targetSlot };
@@ -191,8 +206,9 @@ export class WatchdogSupervisor {
     this.log(`Manual restart requested for slot "${this.state.activeSlot}".`);
     this.manualAction = { kind: "restart" };
     if (this.child !== undefined && this.child.exitCode === null) {
-      this.child.kill("SIGTERM");
+      this.terminateChildWithEscalation(this.child);
     } else {
+      this.manualAction = undefined;
       this.state = {
         ...this.state,
         generation: this.state.generation + 1,
@@ -211,8 +227,9 @@ export class WatchdogSupervisor {
     this.log(`Manual rollback requested -> "${targetSlot}" (${reason}).`);
     this.manualAction = { kind: "rollback", reason };
     if (this.child !== undefined && this.child.exitCode === null) {
-      this.child.kill("SIGTERM");
+      this.terminateChildWithEscalation(this.child);
     } else {
+      this.manualAction = undefined;
       this.executeSwap(this.state.activeSlot, targetSlot, reason);
     }
     return { targetSlot };

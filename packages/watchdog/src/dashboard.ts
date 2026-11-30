@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
@@ -12,12 +13,63 @@ import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 export interface DashboardOptions {
   host?: string;
   port?: number;
+  authToken?: string;
+  allowedHosts?: string[];
+  maxSseClients?: number;
 }
 
 export interface DashboardServer {
   readonly server: Server;
   start(): Promise<{ host: string; port: number }>;
   stop(): Promise<void>;
+}
+
+function isAllowedHost(hostHeader: string | undefined, extraAllowed: readonly string[]): boolean {
+  if (!hostHeader) return true;
+  const hostname = hostHeader.replace(/:\d+$/, "").toLowerCase();
+  if (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "[::1]" ||
+    hostname.endsWith(".ts.net")
+  ) {
+    return true;
+  }
+  return extraAllowed.some((allowed) => allowed.toLowerCase() === hostname);
+}
+
+function tokensEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return timingSafeEqual(bufA, bufB);
+}
+
+function isAuthorized(req: IncomingMessage, url: URL, expectedToken: string | undefined): boolean {
+  if (!expectedToken) return true;
+  const authHeader = req.headers.authorization;
+  if (authHeader?.startsWith("Bearer ")) {
+    const provided = authHeader.slice("Bearer ".length).trim();
+    if (tokensEqual(provided, expectedToken)) return true;
+  }
+  const queryToken = url.searchParams.get("token");
+  if (queryToken !== null && tokensEqual(queryToken, expectedToken)) {
+    return true;
+  }
+  return false;
+}
+
+function isSameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  const host = req.headers.host;
+  if (!host) return false;
+  try {
+    const originUrl = new URL(origin);
+    return originUrl.host.toLowerCase() === host.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
@@ -55,6 +107,17 @@ export function createDashboardServer(
 ): DashboardServer {
   const host = options.host ?? "127.0.0.1";
   const port = options.port ?? 3030;
+  const authToken =
+    options.authToken !== undefined
+      ? options.authToken.trim() || undefined
+      : process.env.PHOENIX_DASHBOARD_TOKEN?.trim() || undefined;
+  const allowedHosts =
+    options.allowedHosts ??
+    process.env.PHOENIX_DASHBOARD_ALLOWED_HOSTS?.split(",")
+      .map((h) => h.trim())
+      .filter(Boolean) ??
+    [];
+  const maxSseClients = options.maxSseClients ?? 25;
   const html = renderDashboardHtml();
   const sseClients = new Set<ServerResponse>();
 
@@ -63,8 +126,18 @@ export function createDashboardServer(
   });
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!isAllowedHost(req.headers.host, allowedHosts)) {
+      sendJson(res, 403, { error: "Forbidden host" });
+      return;
+    }
+
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
     const method = req.method ?? "GET";
+
+    if (method === "GET" && url.pathname === "/healthz") {
+      sendJson(res, 200, { ok: true });
+      return;
+    }
 
     if (method === "GET" && url.pathname === "/") {
       res.writeHead(200, {
@@ -75,9 +148,22 @@ export function createDashboardServer(
       return;
     }
 
-    if (method === "GET" && url.pathname === "/healthz") {
-      sendJson(res, 200, { ok: true });
+    if (!isAuthorized(req, url, authToken)) {
+      sendJson(res, 401, { error: "Unauthorized" });
       return;
+    }
+
+    if ((method === "POST" || method === "DELETE") && !isSameOrigin(req)) {
+      sendJson(res, 403, { error: "Cross-origin mutation rejected" });
+      return;
+    }
+
+    if (method === "POST") {
+      const contentType = req.headers["content-type"] ?? "";
+      if (!contentType.toLowerCase().includes("application/json")) {
+        sendJson(res, 415, { error: "Content-Type must be application/json" });
+        return;
+      }
     }
 
     if (method === "GET" && url.pathname === "/api/status") {
@@ -86,6 +172,10 @@ export function createDashboardServer(
     }
 
     if (method === "GET" && url.pathname === "/api/events") {
+      if (sseClients.size >= maxSseClients) {
+        sendJson(res, 503, { error: "Too many SSE connections" });
+        return;
+      }
       res.writeHead(200, {
         "content-type": "text/event-stream; charset=utf-8",
         "cache-control": "no-cache, no-transform",
@@ -199,7 +289,7 @@ export function createDashboardServer(
       const result = startOpenCodeAuthCli(subcommand, (line) => {
         supervisor.appendExternalLog(line);
       });
-      sendJson(res, result.started ? 202 : 400, result);
+      sendJson(res, result.started ? 202 : (result.statusCode ?? 400), result);
       return;
     }
 
