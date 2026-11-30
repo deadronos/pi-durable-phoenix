@@ -116,6 +116,7 @@ export function syncLiveToStaging(liveDir: string, stagingDir: string): { copied
 
   if (existsSync(join(resolvedLive, "packages"))) {
     for (const rootEntry of [
+      "package.json",
       "pnpm-workspace.yaml",
       "tsconfig.base.json",
       ".oxlintrc.json",
