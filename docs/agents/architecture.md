@@ -72,6 +72,16 @@ registry predates the harness), and `without` overrides `defer`. `classifyToolEx
 `packages/core/src/tool-policy.ts` is the single matcher, so `/status` reports exactly what the
 registry did (`Tools: N offered, M deferred · code mode on|off`) instead of re-deriving it.
 
+Defer selectively: deferring a prefix that covers _discovery_ tools (`skill_*`) makes listing cost
+a search hop for no benefit — defer the execution/approval surface (`skill_invoke`, `skill_drafts`)
+and leave `skill_list`/`skill_search`/`skill_show` offered.
+
+Tool-call metrics (`phoenix-tool-usage`, `ToolUsageDoc`): one `beforeTool` hook counts calls in
+memory, split by `ToolHookCall.parent` — model-issued vs nested (a call a running tool made through
+`executeTool()`). Counters flush on the 60 s heartbeat pass, never per call, and `/status` renders
+`Tool calls: N (code mode C → M nested)`. That ratio is the code-mode adoption signal: one
+`codemode` call with many nested calls is fan-out; ≈1:1 means the script just wrapped a single tool.
+
 Anything registered with `deferred: true` is invisible to the model until searched for — the
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.

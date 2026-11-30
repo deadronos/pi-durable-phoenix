@@ -19,6 +19,20 @@ const extension = defineExtension({
 });
 
 describe("registry tool policy (#64)", () => {
+  it("counts a nested call in the nested bucket, not the model bucket", () => {
+    // Mirrors the beforeTool classification: `parent` is set only for a call a tool made.
+    const counters = { calls: {} as Record<string, number>, nested: {} as Record<string, number> };
+    const beforeTool = (call: { name: string; parent?: { taskId: number; callId: string } }) => {
+      const bucket = call.parent === undefined ? counters.calls : counters.nested;
+      bucket[call.name] = (bucket[call.name] ?? 0) + 1;
+    };
+    beforeTool({ name: "codemode" });
+    beforeTool({ name: "read", parent: { taskId: 1, callId: "c1" } });
+    beforeTool({ name: "read", parent: { taskId: 1, callId: "c2" } });
+    assert.deepEqual(counters.calls, { codemode: 1 });
+    assert.deepEqual(counters.nested, { read: 2 });
+  });
+
   it("marks deferred tools without touching the originals", () => {
     const [applied] = applyToolPolicy([extension], { defer: ["subagent_*"] });
     assert.ok(applied?.tools);
