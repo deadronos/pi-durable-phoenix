@@ -25,7 +25,7 @@ import {
 
 export interface WatchdogConfig {
   runtimeDir: string;
-  templateAgentDir?: string;
+  repoRoot?: string;
   entrypoint?: string;
   bootGraceMs?: number;
   heartbeatPollMs?: number;
@@ -118,12 +118,12 @@ export class WatchdogSupervisor {
     };
 
     if (
-      options.templateAgentDir !== undefined &&
+      options.repoRoot !== undefined &&
       (!existsSync(this.paths.blueDir) || !existsSync(this.paths.greenDir))
     ) {
       bootstrapSlots({
         runtimeDir: this.paths.runtimeDir,
-        templateAgentDir: options.templateAgentDir,
+        repoRoot: options.repoRoot,
       });
     }
 
@@ -373,11 +373,17 @@ export class WatchdogSupervisor {
     this.childStartedAt = Date.now();
     this.logBuffer = "";
 
+    const resolvedEntry = existsSync(join(liveDir, this.config.entrypoint))
+      ? this.config.entrypoint
+      : existsSync(join(liveDir, "packages/agent/src/index.ts"))
+        ? "packages/agent/src/index.ts"
+        : "src/index.ts";
+
     this.log(
-      `Spawning slot="${activeSlot}" (gen ${generation}) cwd=${this.paths.currentLink} entry=${this.config.entrypoint}`,
+      `Spawning slot="${activeSlot}" (gen ${generation}) cwd=${this.paths.currentLink} entry=${resolvedEntry}`,
     );
 
-    const child = spawn(process.execPath, [this.config.entrypoint], {
+    const child = spawn(process.execPath, [resolvedEntry], {
       cwd: this.paths.currentLink,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
@@ -588,11 +594,10 @@ if (isMain) {
   const thisDir = dirname(fileURLToPath(import.meta.url));
   const repoRoot = resolve(thisDir, "../../..");
   const runtimeDir = resolve(process.env.PHOENIX_RUNTIME_DIR ?? join(repoRoot, "runtime"));
-  const templateAgentDir = resolve(join(repoRoot, "packages/agent"));
-
   const supervisor = new WatchdogSupervisor({
     runtimeDir,
-    templateAgentDir,
+    repoRoot,
+    entrypoint: "packages/agent/src/index.ts",
     bootGraceMs: parseNonNegativeInt(process.env.PHOENIX_BOOT_GRACE_MS, 15_000) || 15_000,
     heartbeatStaleMs: parseNonNegativeInt(process.env.PHOENIX_HEARTBEAT_STALE_MS, 15_000) || 15_000,
   });

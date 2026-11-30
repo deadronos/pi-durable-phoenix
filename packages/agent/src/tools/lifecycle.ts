@@ -12,17 +12,20 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import {
+  ConversationPersonaDoc,
+  ConversationRoleDoc,
   type DeployState,
+  evaluateToolPermission,
   getIpcPaths,
   oppositeSlot,
+  type PersonaFileName,
+  type PersonaManager,
+  type PhoenixConfigStore,
   readJsonIfExists,
   type RestartFlagPayload,
   type SlotName,
   writeJsonAtomic,
-} from "../ipc.ts";
-import { ConversationPersonaDoc, type PersonaFileName, type PersonaManager } from "../personas.ts";
-import type { PhoenixConfigStore } from "../phoenix-config.ts";
-import { ConversationRoleDoc, evaluateToolPermission } from "../roles.ts";
+} from "@pi-phoenix/core";
 
 const execFileAsync = promisify(execFile);
 
@@ -74,12 +77,21 @@ export async function runStagingPreflight(stagingDir: string): Promise<{
   checks: CommandCheckResult[];
 }> {
   const checks: CommandCheckResult[] = [];
+  const isWorkspaceSlot = existsSync(join(stagingDir, "pnpm-workspace.yaml"));
 
-  checks.push(
-    await runCheck("tsc (TypeScript 7)", "pnpm", ["exec", "tsc", "--noEmit"], stagingDir),
-  );
-  checks.push(await runCheck("oxlint", "pnpm", ["exec", "oxlint", "src"], stagingDir));
-  checks.push(await runCheck("oxfmt", "pnpm", ["exec", "oxfmt", "--check", "src"], stagingDir));
+  if (isWorkspaceSlot) {
+    checks.push(await runCheck("tsc (TypeScript 7)", "pnpm", ["-r", "typecheck"], stagingDir));
+    checks.push(await runCheck("oxlint", "pnpm", ["exec", "oxlint", "packages"], stagingDir));
+    checks.push(
+      await runCheck("oxfmt", "pnpm", ["exec", "oxfmt", "--check", "packages"], stagingDir),
+    );
+  } else {
+    checks.push(
+      await runCheck("tsc (TypeScript 7)", "pnpm", ["exec", "tsc", "--noEmit"], stagingDir),
+    );
+    checks.push(await runCheck("oxlint", "pnpm", ["exec", "oxlint", "src"], stagingDir));
+    checks.push(await runCheck("oxfmt", "pnpm", ["exec", "oxfmt", "--check", "src"], stagingDir));
+  }
 
   return {
     ok: checks.every((check) => check.ok),
@@ -96,6 +108,37 @@ export function syncLiveToStaging(liveDir: string, stagingDir: string): { copied
 
   mkdirSync(resolvedStaging, { recursive: true });
   const copied: string[] = [];
+
+  if (existsSync(join(resolvedLive, "packages"))) {
+    for (const rootEntry of [
+      "pnpm-workspace.yaml",
+      "tsconfig.base.json",
+      ".oxlintrc.json",
+      ".oxfmtrc.json",
+    ]) {
+      const from = join(resolvedLive, rootEntry);
+      const to = join(resolvedStaging, rootEntry);
+      if (!existsSync(from)) continue;
+      cpSync(from, to);
+      copied.push(rootEntry);
+    }
+
+    for (const pkg of ["core", "channel-telegram", "agent"]) {
+      const srcPkg = join(resolvedLive, "packages", pkg);
+      const dstPkg = join(resolvedStaging, "packages", pkg);
+      if (!existsSync(srcPkg)) continue;
+      mkdirSync(dstPkg, { recursive: true });
+      for (const entry of ["src", "package.json", "tsconfig.json"]) {
+        const from = join(srcPkg, entry);
+        const to = join(dstPkg, entry);
+        if (!existsSync(from)) continue;
+        rmSync(to, { recursive: true, force: true });
+        cpSync(from, to, { recursive: true });
+        copied.push(`packages/${pkg}/${entry}`);
+      }
+    }
+    return { copied };
+  }
 
   const entriesToSync = ["src", "package.json", "tsconfig.json"];
   for (const entry of entriesToSync) {

@@ -1,11 +1,63 @@
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
+import {
+  type AgentConfig,
+  type MemoryManager,
+  oppositeSlot,
+  type PersonaManager,
+  type PhoenixConfigStore,
+  type ResolvedUserAccess,
+  sanitizePersonaName,
+  type UserRole,
+} from "@pi-phoenix/core";
 import { Bot, type Context as GrammyContext } from "grammy";
-import type { AgentConfig } from "./config.ts";
-import { oppositeSlot } from "./ipc.ts";
-import { sanitizePersonaName } from "./personas.ts";
-import type { UserRole } from "./phoenix-config.ts";
-import type { ResolvedUserAccess } from "./roles.ts";
-import type { PhoenixRuntime } from "./runtime.ts";
+
+export interface CronJobSummary {
+  id: string;
+  name: string;
+  schedule: string;
+  lastStatus: string | null;
+  lastSummary: string | null;
+}
+
+export interface PhoenixChannelRuntime {
+  readonly configStore: PhoenixConfigStore;
+  readonly personaManager: PersonaManager;
+  readonly memoryManager: MemoryManager;
+  readonly cronManager: {
+    listJobs(context: Context): Promise<CronJobSummary[]>;
+    addJob(
+      input: { name: string; schedule: string; prompt: string; deliverToTelegram?: boolean },
+      context: Context,
+    ): Promise<CronJobSummary>;
+    removeJob(id: string, context: Context): Promise<boolean>;
+    syncHeartbeatJob(
+      heartbeatConfig:
+        | { enabled: boolean; intervalMs: number; deliverToTelegram: boolean }
+        | undefined,
+      context: Context,
+    ): Promise<void>;
+  };
+  reloadPlugins?(): Promise<{ loaded: string[]; errors: string[] }>;
+  listPlugins?(): { loaded: string[]; errors: string[] };
+  mcpStatus?(): { name: string; connected: boolean; tools: number; error?: string }[];
+  reloadMcp?(): Promise<{ name: string; connected: boolean; tools: number; error?: string }[]>;
+  resolveTelegramUser(userId: number): ResolvedUserAccess;
+  conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
+  setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
+  getConversationPersona(conversationId: ConversationId): Promise<string>;
+  prompt(
+    content: string,
+    options?: {
+      requestId?: string;
+      whenBusy?: "followUp" | "steer" | "reject";
+      conversationId?: ConversationId;
+    },
+  ): Promise<string>;
+  abort(conversationId?: ConversationId): Promise<void>;
+  reset(handoff?: string, conversationId?: ConversationId): Promise<void>;
+  compact(instructions?: string, conversationId?: ConversationId): Promise<string>;
+}
 
 const TELEGRAM_MAX_MESSAGE_LEN = 4_000;
 
@@ -49,7 +101,10 @@ interface PhoenixContext extends GrammyContext {
   phoenixAccess?: ResolvedUserAccess;
 }
 
-export function createTelegramBridge(config: AgentConfig, runtime: PhoenixRuntime): TelegramBridge {
+export function createTelegramBridge(
+  config: AgentConfig,
+  runtime: PhoenixChannelRuntime,
+): TelegramBridge {
   const bot = new Bot<PhoenixContext>(config.telegramBotToken);
 
   // RBAC lookup middleware
@@ -227,6 +282,41 @@ export function createTelegramBridge(config: AgentConfig, runtime: PhoenixRuntim
         ? `✅ Switched persona to "${assigned}".`
         : `✅ Created & switched to new persona "${assigned}" at ${runtime.personaManager.getPersonasDir()}/${assigned}/`,
     );
+  });
+
+  bot.command("plugins", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const arg = (ctx.match ?? "").trim().toLowerCase();
+    const res = arg === "reload" ? await runtime.reloadPlugins?.() : runtime.listPlugins?.();
+    if (!res) {
+      await ctx.reply("Plugin loader is not enabled.");
+      return;
+    }
+    const lines = [
+      arg === "reload" ? "🔄 Reloaded plugins:" : "🔌 Loaded plugins:",
+      res.loaded.length > 0 ? res.loaded.map((p) => `• ${p}`).join("\n") : "(none)",
+      ...(res.errors.length > 0 ? ["", "Errors:", ...res.errors.map((e) => `⚠️ ${e}`)] : []),
+      "",
+      "Reload live with: /plugins reload",
+    ];
+    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
+  });
+
+  bot.command("mcp", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const arg = (ctx.match ?? "").trim().toLowerCase();
+    const servers = arg === "reload" ? await runtime.reloadMcp?.() : runtime.mcpStatus?.();
+    if (!servers || servers.length === 0) {
+      await ctx.reply(
+        "No MCP servers configured in phoenix.config.json (`mcp.servers`).\nReload after editing with: /mcp reload",
+      );
+      return;
+    }
+    const lines = servers.map(
+      (s) =>
+        `• ${s.name}: ${s.connected ? `connected (${s.tools} tools)` : `disconnected${s.error ? ` — ${s.error}` : ""}`}`,
+    );
+    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
   });
 
   bot.command("cron", async (ctx) => {

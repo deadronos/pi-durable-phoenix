@@ -9,8 +9,7 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentConfig } from "../src/config.ts";
-import { PhoenixConfigStore } from "../src/phoenix-config.ts";
+import { type AgentConfig, PhoenixConfigStore } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {

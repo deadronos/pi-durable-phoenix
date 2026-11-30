@@ -3,43 +3,48 @@ import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
   type AgentChange,
   AssistantEntry,
   type Conversation,
   type ConversationId,
+  type Extension,
   Harness,
   ROOT_CONVERSATION_ID,
   type Storage,
 } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import type { AgentConfig } from "./config.ts";
-import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
+import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
+  type AgentConfig,
+  ConversationPersonaDoc,
+  ConversationRoleDoc,
+  createMemoryExtension,
   getIpcPaths,
+  getOrCreateUserConversationId,
   type HeartbeatPayload,
-  readJsonIfExists,
-  removeFileIfExists,
-  type RestartFlagPayload,
-  type RollbackNotice,
-  type SwapSuccessNotice,
-  writeJsonAtomic,
-} from "./ipc.ts";
-import { createMemoryExtension, MemoryManager } from "./memory.ts";
-import { ConversationPersonaDoc, PersonaManager, sanitizePersonaName } from "./personas.ts";
-import {
+  MemoryManager,
+  PersonaManager,
   type PhoenixBehaviorConfig,
   PhoenixConfigStore,
-  resolvePersonasDir,
-  type UserRole,
-} from "./phoenix-config.ts";
-import {
-  ConversationRoleDoc,
-  getOrCreateUserConversationId,
+  readJsonIfExists,
+  removeFileIfExists,
   type ResolvedUserAccess,
+  resolvePersonasDir,
   resolveUserAccess,
-} from "./roles.ts";
+  type RestartFlagPayload,
+  type RollbackNotice,
+  sanitizePersonaName,
+  type SwapSuccessNotice,
+  type UserRole,
+  writeJsonAtomic,
+} from "@pi-phoenix/core";
+import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
+import { McpManager, type McpServerStatus } from "./mcp.ts";
+import { type PluginLoadResult, PluginManager } from "./plugins.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 
 export interface PhoenixRuntimeOptions {
@@ -65,6 +70,12 @@ export interface PhoenixRuntime {
   readonly personaManager: PersonaManager;
   readonly memoryManager: MemoryManager;
   readonly cronManager: CronManager;
+  readonly pluginManager: PluginManager;
+  readonly mcpManager: McpManager;
+  reloadPlugins(): Promise<PluginLoadResult>;
+  listPlugins(): PluginLoadResult;
+  mcpStatus(): McpServerStatus[];
+  reloadMcp(): Promise<McpServerStatus[]>;
   setProactiveHandler(handler: (text: string) => Promise<void>): void;
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
@@ -167,6 +178,15 @@ export async function createPhoenixRuntime(
     () => cronManager,
   );
   const memoryExt = createMemoryExtension(memoryManager);
+  const toolSearchExt = createToolSearchExtension();
+
+  let codemodeSandbox: CodemodeSandbox | undefined;
+  const extraExtensions: Extension[] = [cronBundle.extension, memoryExt, toolSearchExt];
+  if (initialBehavior.codemode?.enabled) {
+    const mb = initialBehavior.codemode.memoryLimitMb ?? 256;
+    codemodeSandbox = new CodemodeSandbox({ memoryLimitBytes: mb * 1024 * 1024 });
+    extraExtensions.push(createCodemodeExtension({ sandbox: codemodeSandbox }));
+  }
 
   const storage = options.storage ?? (await openNodeSqliteStorage(ipc.sqlitePath));
   const models = options.models ?? builtinModels();
@@ -182,8 +202,21 @@ export async function createPhoenixRuntime(
       personaManager,
       onSwapRequested: options.onSwapRequested,
     },
-    [cronBundle.extension, memoryExt],
+    extraExtensions,
   );
+
+  const defaultPluginsDir = config.workspaceDir
+    ? join(config.workspaceDir, "plugins")
+    : join(config.dataDir, "plugins");
+  const pluginManager = new PluginManager({
+    registry,
+    configStore,
+    defaultPluginsDir,
+  });
+  await pluginManager.reload();
+
+  const mcpManager = new McpManager(registry, configStore);
+  await mcpManager.reload();
 
   harness = await Harness.open(
     storage,
@@ -323,6 +356,24 @@ export async function createPhoenixRuntime(
     personaManager,
     memoryManager,
     cronManager,
+    pluginManager,
+    mcpManager,
+
+    reloadPlugins() {
+      return pluginManager.reload();
+    },
+
+    listPlugins() {
+      return pluginManager.status();
+    },
+
+    mcpStatus() {
+      return mcpManager.status();
+    },
+
+    reloadMcp() {
+      return mcpManager.reload();
+    },
 
     setProactiveHandler(handler) {
       proactiveHandler = handler;
@@ -462,7 +513,9 @@ export async function createPhoenixRuntime(
 
     async close() {
       stopHeartbeat();
+      mcpManager.close();
       await harness.close(BACKGROUND_CONTEXT);
+      await codemodeSandbox?.close();
       memoryManager.close();
     },
   };
