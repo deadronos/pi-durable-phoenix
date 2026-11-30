@@ -44,9 +44,26 @@ moreutils
 # yq: YAML (compose files, workflows). Debian's yq is the jq-syntax wrapper, not
 # mikefarah's Go yq — dot paths read the same, operators differ.
 yq
+# xxd: hex dumps with offsets (sqlite headers, binary blobs, compressed artifacts).
+# `od` exists but has no offset/ASCII gutter; 198 KB.
+xxd
 
 # Deliberately NOT installed:
 #   chromium + playwright (672 MB): dashboard/SSE auth is verifiable with curl -N -H 'Cookie: …'.
 #   shellcheck (39 MB): belongs in CI, not the image.
 #   htop (btop covers it), vim-tiny, python3-pip, git-delta (no visual diffs here).
 #   restic: backup strategy is a separate decision.
+
+# --- Container hardening notes (read before adding caps) -------------------------
+# This image currently runs with Docker's **default** capability set: docker-compose.yml
+# sets no `cap_drop`, no `security_opt`, and no `no-new-privileges`, and the container
+# starts as root on purpose (see "Privilege model" in docs/agents/deploy-and-runtime.md).
+# That is why the following both work *today*:
+#   - `strace -p <pid>`: succeeds. If you harden with `cap_drop: [ALL]` (or tighten
+#     seccomp / set `no-new-privileges`), attaching to a live PID starts failing with
+#     EPERM; trace a child (`strace -f node …`) or add `SYS_PTRACE` when you need attach.
+#   - `ping`: works because `net.ipv4.ping_group_range` covers uid 1001 on this kernel.
+#     On a hardened host without CAP_NET_RAW it can fail; fall back to `nc -zv`/`curl`.
+# socat is deliberately absent: the deploy broker is file-based (`.phoenix-broker` bind
+# mount) and there are no unix sockets in this design to relay. Add it only if that
+# changes. `file` ships with the base image; `xxd` is here for binary/blob inspection.
