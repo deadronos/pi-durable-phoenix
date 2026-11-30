@@ -3,9 +3,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import {
+  type AgentChange,
   AssistantEntry,
   type Conversation,
+  type ConversationId,
   Harness,
+  ROOT_CONVERSATION_ID,
   type Storage,
 } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
@@ -21,6 +24,19 @@ import {
   type SwapSuccessNotice,
   writeJsonAtomic,
 } from "./ipc.ts";
+import { ConversationPersonaDoc, PersonaManager, sanitizePersonaName } from "./personas.ts";
+import {
+  type PhoenixBehaviorConfig,
+  PhoenixConfigStore,
+  resolvePersonasDir,
+  type UserRole,
+} from "./phoenix-config.ts";
+import {
+  ConversationRoleDoc,
+  getOrCreateUserConversationId,
+  type ResolvedUserAccess,
+  resolveUserAccess,
+} from "./roles.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 
 export interface PhoenixRuntimeOptions {
@@ -33,16 +49,23 @@ export interface PhoenixRuntimeOptions {
 export interface PromptOptions {
   requestId?: string;
   whenBusy?: "followUp" | "steer" | "reject";
+  conversationId?: ConversationId;
 }
 
 export interface PhoenixRuntime {
   readonly harness: Harness;
   readonly root: Conversation;
   readonly config: AgentConfig;
+  readonly configStore: PhoenixConfigStore;
+  readonly personaManager: PersonaManager;
+  resolveTelegramUser(userId: number): ResolvedUserAccess;
+  conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
+  setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
+  getConversationPersona(conversationId: ConversationId): Promise<string>;
   prompt(content: string, options?: PromptOptions): Promise<string>;
-  abort(): Promise<void>;
-  reset(handoff?: string): Promise<void>;
-  compact(instructions?: string): Promise<string>;
+  abort(conversationId?: ConversationId): Promise<void>;
+  reset(handoff?: string, conversationId?: ConversationId): Promise<void>;
+  compact(instructions?: string, conversationId?: ConversationId): Promise<string>;
   startHeartbeat(): void;
   stopHeartbeat(): void;
   handlePostBootNotices(notify: (message: string) => Promise<void>): Promise<void>;
@@ -66,12 +89,33 @@ function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined)
     .trim();
 }
 
+function buildConversationAgentChange(
+  behavior: PhoenixBehaviorConfig,
+  cwd: string,
+  role: UserRole,
+  userMaxTurns?: number,
+): AgentChange {
+  const effectiveMaxTurns =
+    userMaxTurns ?? behavior.harness.maxTurns ?? (role === "guest" ? 5 : null);
+
+  return {
+    model: { provider: behavior.model.provider, modelId: behavior.model.modelId },
+    thinkingLevel: behavior.model.thinkingLevel ?? null,
+    cwd,
+    maxTurns: effectiveMaxTurns,
+  };
+}
+
 export async function createPhoenixRuntime(
   options: PhoenixRuntimeOptions,
 ): Promise<PhoenixRuntime> {
   const { config } = options;
   const ipc = getIpcPaths(config.dataDir);
   mkdirSync(config.dataDir, { recursive: true });
+
+  const configStore = new PhoenixConfigStore(config);
+  const initialBehavior = configStore.get();
+  const personaManager = new PersonaManager(resolvePersonasDir(initialBehavior, config));
 
   const storage = options.storage ?? (await openNodeSqliteStorage(ipc.sqlitePath));
   const models = options.models ?? builtinModels();
@@ -82,6 +126,8 @@ export async function createPhoenixRuntime(
     stagingDir: config.stagingDir,
     workspaceDir: config.workspaceDir,
     dataDir: config.dataDir,
+    configStore,
+    personaManager,
     onSwapRequested: options.onSwapRequested,
   });
 
@@ -90,7 +136,30 @@ export async function createPhoenixRuntime(
     {
       models,
       registry,
+      settings: () => {
+        const b = configStore.get();
+        return {
+          steeringMode: b.harness.steeringMode,
+          followUpMode: b.harness.followUpMode,
+          retry: b.harness.retry,
+          compaction: b.harness.compaction,
+        };
+      },
       env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? config.stagingDir }),
+      conversationCreated: async (tx, conversation) => {
+        // Propagate parent conversation role & persona into subagents and forks
+        const parentId = conversation.owner?.conversationId ?? conversation.parent?.conversationId;
+        if (parentId !== undefined) {
+          const parentRole = await tx.doc(ConversationRoleDoc, parentId);
+          const childRole = await tx.doc(ConversationRoleDoc, conversation.id);
+          childRole.role = parentRole.role;
+          childRole.userId = parentRole.userId;
+
+          const parentPersona = await tx.doc(ConversationPersonaDoc, parentId);
+          const childPersona = await tx.doc(ConversationPersonaDoc, conversation.id);
+          childPersona.name = parentPersona.name;
+        }
+      },
       onReport: (report) => {
         console.error("[pi-phoenix] harness report:", report.kind, report.error);
       },
@@ -99,20 +168,24 @@ export async function createPhoenixRuntime(
   );
 
   const root = await harness.root(BACKGROUND_CONTEXT, {
-    agent: {
-      model: { provider: config.provider, modelId: config.modelId },
-      cwd: config.stagingDir,
-    },
+    agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
   });
 
-  // Ensure cwd tracks the active staging slot after a blue/green swap.
   await root.configure(
-    {
-      model: { provider: config.provider, modelId: config.modelId },
-      cwd: config.stagingDir,
-    },
+    buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
     BACKGROUND_CONTEXT,
   );
+
+  await harness.commit(async (tx) => {
+    const roleDoc = await tx.doc(ConversationRoleDoc, ROOT_CONVERSATION_ID);
+    roleDoc.role = "owner";
+    roleDoc.userId = config.allowedTelegramUserId;
+
+    const personaDoc = await tx.doc(ConversationPersonaDoc, ROOT_CONVERSATION_ID);
+    if (!personaDoc.name) {
+      personaDoc.name = initialBehavior.personas.defaultPersona;
+    }
+  }, BACKGROUND_CONTEXT);
 
   harness.resume();
 
@@ -129,8 +202,37 @@ export async function createPhoenixRuntime(
     writeJsonAtomic(ipc.heartbeatPath, payload);
   };
 
+  const stopHeartbeat = () => {
+    if (heartbeatTimer !== undefined) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = undefined;
+    }
+  };
+
+  const resolveConversation = async (conversationId?: ConversationId): Promise<Conversation> => {
+    if (conversationId === undefined || conversationId === ROOT_CONVERSATION_ID) {
+      return root;
+    }
+    return (await harness.conversation(conversationId, BACKGROUND_CONTEXT)) ?? root;
+  };
+
   const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
-    const submission = await root.submit(
+    const target = await resolveConversation(promptOptions?.conversationId);
+    const behavior = configStore.get();
+    personaManager.setPersonasDir(resolvePersonasDir(behavior, config));
+
+    // Sync model/thinkingLevel/maxTurns dynamically from hot-reloaded phoenix.config.json
+    const roleSnap = await harness.snapshot(ConversationRoleDoc, target.id, BACKGROUND_CONTEXT);
+    const role = roleSnap?.role ?? (target.id === ROOT_CONVERSATION_ID ? "owner" : "guest");
+    const userRule =
+      roleSnap?.userId !== undefined ? behavior.roles.users[String(roleSnap.userId)] : undefined;
+    const convCwd = role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+    await target.configure(
+      buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
+      BACKGROUND_CONTEXT,
+    );
+
+    const submission = await target.submit(
       {
         type: "input",
         content,
@@ -144,7 +246,7 @@ export async function createPhoenixRuntime(
       if (settled.answer === undefined) {
         return "(Completed with no text response.)";
       }
-      const answer = await root.commit(
+      const answer = await target.commit(
         (tx) => tx.entry(AssistantEntry, settled.answer!),
         BACKGROUND_CONTEXT,
       );
@@ -155,29 +257,83 @@ export async function createPhoenixRuntime(
     return `Run ended without an answer (${reason}${detail}).`;
   };
 
-  const stopHeartbeat = () => {
-    if (heartbeatTimer !== undefined) {
-      clearInterval(heartbeatTimer);
-      heartbeatTimer = undefined;
-    }
-  };
-
   return {
     harness,
     root,
     config,
+    configStore,
+    personaManager,
+
+    resolveTelegramUser(userId: number) {
+      return resolveUserAccess(userId, configStore.get());
+    },
+
+    async conversationForUser(access: ResolvedUserAccess) {
+      const behavior = configStore.get();
+      personaManager.setPersonasDir(resolvePersonasDir(behavior, config));
+
+      const convId = await getOrCreateUserConversationId(
+        harness,
+        access,
+        config.allowedTelegramUserId,
+        BACKGROUND_CONTEXT,
+      );
+      const conv = await resolveConversation(convId);
+
+      // Ensure user's conversation has a persona assigned if absent
+      await harness.commit(async (tx) => {
+        const personaDoc = await tx.doc(ConversationPersonaDoc, conv.id);
+        if (!personaDoc.name) {
+          personaDoc.name = access.persona;
+        }
+      }, BACKGROUND_CONTEXT);
+
+      const convCwd =
+        access.role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+      await conv.configure(
+        buildConversationAgentChange(behavior, convCwd, access.role, access.maxTurns),
+        BACKGROUND_CONTEXT,
+      );
+      return conv;
+    },
+
+    async setConversationPersona(conversationId: ConversationId, name: string) {
+      const behavior = configStore.get();
+      personaManager.setPersonasDir(resolvePersonasDir(behavior, config));
+      const safeName = sanitizePersonaName(name);
+      personaManager.ensurePersonaSeeded(safeName);
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(ConversationPersonaDoc, conversationId);
+        doc.name = safeName;
+      }, BACKGROUND_CONTEXT);
+      return safeName;
+    },
+
+    async getConversationPersona(conversationId: ConversationId) {
+      const behavior = configStore.get();
+      const doc = await harness.snapshot(
+        ConversationPersonaDoc,
+        conversationId,
+        BACKGROUND_CONTEXT,
+      );
+      return doc?.name ?? behavior.personas.defaultPersona;
+    },
+
     prompt,
 
-    async abort() {
-      await root.abort(BACKGROUND_CONTEXT);
+    async abort(conversationId?: ConversationId) {
+      const target = await resolveConversation(conversationId);
+      await target.abort(BACKGROUND_CONTEXT);
     },
 
-    async reset(handoff?: string) {
-      await root.reset(handoff, BACKGROUND_CONTEXT);
+    async reset(handoff?: string, conversationId?: ConversationId) {
+      const target = await resolveConversation(conversationId);
+      await target.reset(handoff, BACKGROUND_CONTEXT);
     },
 
-    async compact(instructions?: string) {
-      const taskId = await root.compact(instructions, BACKGROUND_CONTEXT);
+    async compact(instructions?: string, conversationId?: ConversationId) {
+      const target = await resolveConversation(conversationId);
+      const taskId = await target.compact(instructions, BACKGROUND_CONTEXT);
       const settled = await harness.waitForTask(taskId, BACKGROUND_CONTEXT);
       if (settled.state.outcome.status === "completed") {
         return "Compaction completed.";

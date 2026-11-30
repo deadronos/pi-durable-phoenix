@@ -288,6 +288,21 @@ export function renderDashboardHtml(): string {
         color: var(--blue);
       }
 
+      textarea.config-editor {
+        width: 100%;
+        min-height: 220px;
+        margin-top: 0.65rem;
+        padding: 0.75rem 0.9rem;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.82rem;
+        line-height: 1.45;
+        resize: vertical;
+      }
+
       dialog:modal {
         overscroll-behavior: contain;
         border: 1px solid var(--border);
@@ -401,6 +416,21 @@ export function renderDashboardHtml(): string {
         <p class="muted" id="oc-feedback" style="margin: 0.6rem 0 0"></p>
       </section>
 
+      <section class="card log-panel" id="config-section">
+        <div class="card-header">
+          <h2 class="card-title">Runtime Config (<code>phoenix.config.json</code>)</h2>
+          <div style="display: flex; gap: 0.5rem">
+            <button type="button" id="btn-config-reload">Reload</button>
+            <button type="button" class="primary" id="btn-config-save">Save Config (Hot-Reload)</button>
+          </div>
+        </div>
+        <p class="muted" style="margin: 0">
+          Edit model, compaction, retry, tool toggles, user roles (<code>owner</code>/<code>trusted</code>/<code>guest</code>), and default persona without restarting.
+        </p>
+        <textarea id="config-editor" class="config-editor" spellcheck="false" aria-label="phoenix.config.json editor"></textarea>
+        <p class="muted" id="config-feedback" style="margin: 0.5rem 0 0"></p>
+      </section>
+
       <section class="card log-panel">
         <div class="card-header">
           <h2 class="card-title">Live Watchdog & Agent Logs</h2>
@@ -454,6 +484,8 @@ export function renderDashboardHtml(): string {
         ocModel: document.getElementById("oc-model"),
         ocKey: document.getElementById("oc-key"),
         ocFeedback: document.getElementById("oc-feedback"),
+        cfgEditor: document.getElementById("config-editor"),
+        cfgFeedback: document.getElementById("config-feedback"),
       };
 
       let pendingAction = null;
@@ -636,8 +668,48 @@ export function renderDashboardHtml(): string {
           : (data.error || "Unable to launch opencode CLI.");
       });
 
+      async function loadBehaviorConfig() {
+        const res = await fetch("/api/config");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.config) {
+          els.cfgEditor.value = JSON.stringify(data.config, null, 2);
+          els.cfgFeedback.textContent = "Loaded " + data.path;
+        } else {
+          els.cfgEditor.value = "";
+          els.cfgFeedback.textContent = "phoenix.config.json not initialized yet (starts on first agent boot).";
+        }
+      }
+
+      document.getElementById("btn-config-reload").addEventListener("click", () => {
+        void loadBehaviorConfig();
+      });
+
+      document.getElementById("btn-config-save").addEventListener("click", async () => {
+        let parsed;
+        try {
+          parsed = JSON.parse(els.cfgEditor.value);
+        } catch (err) {
+          els.cfgFeedback.textContent = "Invalid JSON: " + (err instanceof Error ? err.message : String(err));
+          return;
+        }
+        els.cfgFeedback.textContent = "Saving phoenix.config.json...";
+        const res = await fetch("/api/config", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ config: parsed }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+          els.cfgEditor.value = JSON.stringify(data.config, null, 2);
+          els.cfgFeedback.textContent = "Saved! Agent hot-reloads on the next turn.";
+        } else {
+          els.cfgFeedback.textContent = "Error: " + (data.error || "Failed to save config.");
+        }
+      });
+
       async function bootstrap() {
-        await loadOpenCodeAuth();
+        await Promise.all([loadOpenCodeAuth(), loadBehaviorConfig()]);
         const res = await fetch("/api/status");
         if (res.ok) renderSnapshot(await res.json());
 

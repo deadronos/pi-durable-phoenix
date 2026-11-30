@@ -158,6 +158,23 @@ export function saveOpenCodeAuth(options: {
       updatedAt: Date.now(),
     };
     writeJsonAtomic(getModelConfigPath(options.dataDir), override);
+
+    const phoenixCfgPath = join(options.dataDir, "phoenix.config.json");
+    const phoenixCfg = readJsonIfExists<Record<string, unknown>>(phoenixCfgPath);
+    if (
+      phoenixCfg !== undefined &&
+      typeof phoenixCfg.model === "object" &&
+      phoenixCfg.model !== null
+    ) {
+      writeJsonAtomic(phoenixCfgPath, {
+        ...phoenixCfg,
+        model: {
+          ...(phoenixCfg.model as Record<string, unknown>),
+          provider: override.provider,
+          modelId: override.modelId,
+        },
+      });
+    }
   }
 
   return getOpenCodeAuthStatus(options.dataDir, env);

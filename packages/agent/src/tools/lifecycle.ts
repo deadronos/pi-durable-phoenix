@@ -1,8 +1,15 @@
 import { execFile } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { defineExtension, defineTool, hook, section, ToolTask } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  defineTool,
+  hook,
+  ROOT_CONVERSATION_ID,
+  section,
+  ToolTask,
+} from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   type DeployState,
@@ -13,6 +20,9 @@ import {
   type SlotName,
   writeJsonAtomic,
 } from "../ipc.ts";
+import { ConversationPersonaDoc, type PersonaFileName, type PersonaManager } from "../personas.ts";
+import type { PhoenixConfigStore } from "../phoenix-config.ts";
+import { ConversationRoleDoc, evaluateToolPermission } from "../roles.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -23,6 +33,8 @@ export interface PhoenixExtensionOptions {
   stagingDir: string;
   workspaceDir?: string;
   dataDir: string;
+  configStore: PhoenixConfigStore;
+  personaManager: PersonaManager;
   onSwapRequested: (flag: RestartFlagPayload) => void;
 }
 
@@ -30,15 +42,6 @@ interface CommandCheckResult {
   name: string;
   ok: boolean;
   output: string;
-}
-
-function isWithinDir(targetPath: string, rootDir: string): boolean {
-  const resolvedRoot = resolve(rootDir);
-  const resolvedTarget = isAbsolute(targetPath)
-    ? resolve(targetPath)
-    : resolve(resolvedRoot, targetPath);
-  const rel = relative(resolvedRoot, resolvedTarget);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 async function runCheck(
@@ -125,7 +128,8 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         generation: options.generation,
         liveDir: options.liveDir,
         stagingDir: options.stagingDir,
-        stagingExists: existsSync(options.stagingDir),
+        personasDir: options.personaManager.getPersonasDir(),
+        personas: options.personaManager.listPersonas(),
         deployState: deployState ?? null,
       };
       return {
@@ -225,14 +229,84 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const resolvePersonasDirFromStore = () => {
+    const behavior = options.configStore.get();
+    if (behavior.personas.dir?.trim()) {
+      return resolve(behavior.personas.dir.trim());
+    }
+    return options.workspaceDir !== undefined
+      ? join(options.workspaceDir, "personas")
+      : join(options.dataDir, "personas");
+  };
+
+  const makePersonaSection = (
+    sectionKey: string,
+    fileName: PersonaFileName,
+    sectionOpts?: { ownerOrCustomPersonaOnly?: boolean },
+  ) =>
+    section(sectionKey, async (input, context) => {
+      const behavior = options.configStore.get();
+      const personasDir = resolvePersonasDirFromStore();
+      options.personaManager.setPersonasDir(personasDir);
+
+      const roleDoc = await input.read.snapshot(ConversationRoleDoc, input.conversationId, context);
+      const role =
+        roleDoc?.role ?? (input.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
+      const personaDoc = await input.read.snapshot(
+        ConversationPersonaDoc,
+        input.conversationId,
+        context,
+      );
+      const personaName = personaDoc?.name ?? behavior.personas.defaultPersona;
+
+      if (
+        sectionOpts?.ownerOrCustomPersonaOnly &&
+        role !== "owner" &&
+        personaName === behavior.personas.defaultPersona
+      ) {
+        return undefined;
+      }
+
+      return options.personaManager.readPersonaFile(personaName, fileName);
+    });
+
   return defineExtension({
     name: "phoenix-lifecycle",
     sections: [
-      section("phoenix-runtime", () =>
-        [
+      section("phoenix-runtime", async (input, context) => {
+        const behavior = options.configStore.get();
+        const personasDir = resolvePersonasDirFromStore();
+        const roleDoc = await input.read.snapshot(
+          ConversationRoleDoc,
+          input.conversationId,
+          context,
+        );
+        const role =
+          roleDoc?.role ?? (input.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
+        const personaDoc = await input.read.snapshot(
+          ConversationPersonaDoc,
+          input.conversationId,
+          context,
+        );
+        const persona = personaDoc?.name ?? behavior.personas.defaultPersona;
+
+        if (role !== "owner") {
+          return [
+            "You are pi-phoenix, a helpful personal AI assistant.",
+            `Active persona: ${persona}`,
+            `Caller role: ${role}`,
+            ...(role === "trusted" && options.workspaceDir !== undefined
+              ? [`Readable workspace: ${options.workspaceDir}`]
+              : []),
+          ].join("\n");
+        }
+
+        return [
           "You are pi-phoenix, a self-modifying durable personal AI assistant.",
           `Active slot: ${options.slot} (generation ${options.generation})`,
           `Staging slot: ${targetSlot} at ${options.stagingDir}`,
+          `Active persona: ${persona} (personas dir: ${personasDir})`,
+          `Runtime config: ${options.configStore.configPath}`,
           ...(options.workspaceDir !== undefined
             ? [`Persistent workspace: ${options.workspaceDir}`]
             : []),
@@ -245,35 +319,45 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           "5. Call `phoenix_request_swap` with a concise reason to switch to the staging slot.",
           "6. If a swap fails at boot, the Watchdog rolls back automatically and provides the crash log so you can fix staging.",
           "7. In Docker, you have passwordless `sudo` inside the container; persist system package installs in `/app/runtime/data/init.sh` so they survive image rebuilds.",
-        ].join("\n"),
-      ),
+          "8. Runtime behavior (models, compaction, retry, roles, personas) can be edited in `phoenix.config.json` without a code swap.",
+        ].join("\n");
+      }),
+      makePersonaSection("agents", "AGENTS.md"),
+      makePersonaSection("soul", "SOUL.md"),
+      makePersonaSection("user", "USER.md", { ownerOrCustomPersonaOnly: true }),
+      makePersonaSection("memory", "MEMORY.md", { ownerOrCustomPersonaOnly: true }),
     ],
     tools: [phoenixStatus, phoenixSyncStaging, phoenixPreflight, phoenixRequestSwap],
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call) => {
-          if (call.name !== "write" && call.name !== "edit") {
-            return undefined;
-          }
-          const rawPath = (call.arguments as { path?: unknown }).path;
-          if (typeof rawPath !== "string") {
-            return undefined;
-          }
-          const allowedDirs = [options.stagingDir];
-          if (options.workspaceDir !== undefined) {
-            allowedDirs.push(options.workspaceDir);
-          }
-          const resolvedInitScript = resolve(join(options.dataDir, "init.sh"));
-          const resolvedTarget = isAbsolute(rawPath)
-            ? resolve(rawPath)
-            : resolve(options.stagingDir, rawPath);
-          const isAllowed =
-            resolvedTarget === resolvedInitScript ||
-            allowedDirs.some((dir) => isWithinDir(rawPath, dir));
-          if (!isAllowed) {
-            return {
-              block: `Writes are restricted to ${allowedDirs.join(" or ")} (plus ${resolvedInitScript}). Refused path: ${rawPath}`,
-            };
+        beforeTool: async (call, api, context) => {
+          const behavior = options.configStore.get();
+          const personasDir = resolvePersonasDirFromStore();
+          options.personaManager.setPersonasDir(personasDir);
+
+          const roleDoc = await api.snapshot(ConversationRoleDoc, api.conversationId, context);
+          const role =
+            roleDoc?.role ?? (api.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
+
+          const rawPath =
+            typeof (call.arguments as { path?: unknown }).path === "string"
+              ? ((call.arguments as { path?: string }).path as string)
+              : undefined;
+
+          const deniedReason = evaluateToolPermission({
+            role,
+            toolName: call.name,
+            rawPath,
+            cwd: options.stagingDir,
+            stagingDir: options.stagingDir,
+            workspaceDir: options.workspaceDir,
+            personasDir,
+            allowedDataFiles: [join(options.dataDir, "init.sh"), options.configStore.configPath],
+            behavior,
+          });
+
+          if (deniedReason !== undefined) {
+            return { block: deniedReason };
           }
           return undefined;
         },

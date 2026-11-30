@@ -151,6 +151,50 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         assert.equal(clearRes.status, 200);
         const cleared = (await clearRes.json()) as { status: { configured: boolean } };
         assert.equal(cleared.status.configured, false);
+
+        // 7. GET/PUT /api/config
+        const cfgPayload = {
+          version: 1,
+          model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
+          harness: {
+            steeringMode: "one-at-a-time",
+            followUpMode: "one-at-a-time",
+            retry: { enabled: true, maxRetries: 3, baseDelayMs: 1000 },
+            compaction: {
+              enabled: true,
+              reserveTokens: 16384,
+              keepRecentTokens: 20000,
+              backgroundTokens: 32768,
+            },
+          },
+          tools: {
+            enableCodingTools: true,
+            enableShell: true,
+            enableCustomTools: true,
+            bashTimeoutMs: 120000,
+          },
+          roles: {
+            allowlistOnly: true,
+            defaultRole: "guest",
+            users: { "12345": { role: "owner", persona: "main" } },
+          },
+          personas: { defaultPersona: "main" },
+        };
+
+        const putCfg = await fetch(`${baseUrl}/api/config`, {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ config: cfgPayload }),
+        });
+        assert.equal(putCfg.status, 200);
+
+        const getCfg = await fetch(`${baseUrl}/api/config`);
+        assert.equal(getCfg.status, 200);
+        const cfgResp = (await getCfg.json()) as {
+          config: { model: { modelId: string }; personas: { defaultPersona: string } };
+        };
+        assert.equal(cfgResp.config.model.modelId, "deepseek-v4.1-flash");
+        assert.equal(cfgResp.config.personas.defaultPersona, "main");
       } finally {
         if (prevAuthPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
         else process.env.PHOENIX_OPENCODE_AUTH_PATH = prevAuthPath;
