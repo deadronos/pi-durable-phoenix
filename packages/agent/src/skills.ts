@@ -390,9 +390,7 @@ export class SkillManager {
     }
 
     const now = this.now();
-    const id = validateDraftId(
-      `workflow-${now.toString(36)}-${randomBytes(4).toString("hex")}`,
-    );
+    const id = validateDraftId(`workflow-${now.toString(36)}-${randomBytes(4).toString("hex")}`);
     const draftDir = join(this.draftsDir, id);
     const record: SkillDraftRecord = {
       id,
