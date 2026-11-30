@@ -1,0 +1,9 @@
+# Debian system packages pre-installed into the pi-phoenix Docker image.
+# Edit this file (or set EXTRA_APT_PACKAGES in .env) and run `docker compose up -d --build`.
+sudo
+jq
+ripgrep
+procps
+less
+gh
+btop

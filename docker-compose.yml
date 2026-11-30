@@ -1,6 +1,10 @@
 services:
   phoenix:
-    build: .
+    build:
+      context: .
+      args:
+        EXTRA_APT_PACKAGES: ${EXTRA_APT_PACKAGES:-}
+        EXTRA_NPM_PACKAGES: ${EXTRA_NPM_PACKAGES:-}
     container_name: pi-phoenix
     restart: unless-stopped
     env_file:

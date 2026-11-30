@@ -52,6 +52,7 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full architecture, lifecycle flows,
 Running `pi-phoenix` in Docker isolates the host OS while giving the agent full control of its own container environment:
 
 - **Passwordless `sudo` inside the container:** The `phoenix` user can install system packages (`sudo apt-get install -y ...`), while `/app/packages/watchdog` stays owned by `root:root`.
+- **Configurable pre-installed packages:** Edit [deploy/apt-packages.txt](deploy/apt-packages.txt) (`gh`, `btop`, `jq`, `ripgrep`, etc.) and [deploy/npm-packages.txt](deploy/npm-packages.txt) (`@earendil-works/pi-coding-agent`, etc.) — or set `EXTRA_APT_PACKAGES` / `EXTRA_NPM_PACKAGES` in `.env` — and rebuild.
 - **Persistent volumes:**
   - `phoenix_runtime` (`/app/runtime`) — Blue/Green slots, `agent.sqlite`, and optional `/app/runtime/data/init.sh` (re-run on container start to replay custom `apt` packages across image rebuilds).
   - `phoenix_home` (`/home/phoenix`) — Persistent home dir (`~/.local/bin`, `~/.config`, `~/workspace`).

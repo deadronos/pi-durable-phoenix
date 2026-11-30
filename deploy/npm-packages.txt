@@ -1,0 +1,3 @@
+# Global Node/npm CLI packages pre-installed into the pi-phoenix Docker image.
+# Edit this file (or set EXTRA_NPM_PACKAGES in .env) and run `docker compose up -d --build`.
+@earendil-works/pi-coding-agent

@@ -1,14 +1,32 @@
 FROM node:24-trixie
 
+ARG EXTRA_APT_PACKAGES=""
+ARG EXTRA_NPM_PACKAGES=""
+
 ENV NODE_ENV=production
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
 ENV PNPM_HOME=/pnpm
 ENV PATH="/home/phoenix/.local/bin:/opt/phoenix/bin:$PNPM_HOME:$PATH"
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends sudo jq ripgrep procps less \
-  && rm -rf /var/lib/apt/lists/* \
-  && corepack enable \
-  && corepack prepare pnpm@12.25.1 --activate
+COPY deploy/apt-packages.txt /tmp/apt-packages.txt
+RUN set -eux; \
+  APT_PKGS="$(grep -vE '^[[:space:]]*(#|$)' /tmp/apt-packages.txt | tr '\n' ' ') ${EXTRA_APT_PACKAGES}"; \
+  apt-get update; \
+  if [ -n "$(printf '%s' "$APT_PKGS" | tr -d ' ')" ]; then \
+    apt-get install -y --no-install-recommends ${APT_PKGS}; \
+  fi; \
+  rm -rf /var/lib/apt/lists/* /tmp/apt-packages.txt; \
+  corepack enable; \
+  corepack prepare pnpm@12.25.1 --activate
+
+COPY deploy/npm-packages.txt /tmp/npm-packages.txt
+RUN set -eux; \
+  NPM_PKGS="$(grep -vE '^[[:space:]]*(#|$)' /tmp/npm-packages.txt | tr '\n' ' ') ${EXTRA_NPM_PACKAGES}"; \
+  if [ -n "$(printf '%s' "$NPM_PKGS" | tr -d ' ')" ]; then \
+    npm install -g --no-audit --no-fund ${NPM_PKGS}; \
+  fi; \
+  rm -f /tmp/npm-packages.txt
 
 WORKDIR /app
 
