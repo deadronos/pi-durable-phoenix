@@ -9,7 +9,7 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentConfig } from "../src/config.ts";
+import { type AgentConfig, loadAgentConfig } from "../src/config.ts";
 import {
   getIpcPaths,
   readJsonIfExists,
@@ -198,6 +198,35 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
       assert.equal(existsSync(ipc.rollbackNoticePath), false);
 
       await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("hydrates OPENCODE_API_KEY from opencode auth.json and reads model-config.json override", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-oc-config-"));
+    try {
+      const dataDir = join(dir, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const authPath = join(dir, "auth.json");
+      writeFileSync(
+        authPath,
+        JSON.stringify({ "opencode-go": { type: "api", key: "sk-test-opencode-1234" } }),
+      );
+      writeFileSync(
+        join(dataDir, "model-config.json"),
+        JSON.stringify({ provider: "opencode-go", modelId: "deepseek-v4.1-flash" }),
+      );
+
+      const env: NodeJS.ProcessEnv = {
+        PHOENIX_HEADLESS: "1",
+        PHOENIX_DATA_DIR: dataDir,
+        PHOENIX_OPENCODE_AUTH_PATH: authPath,
+      };
+      const cfg = loadAgentConfig(env);
+      assert.equal(env.OPENCODE_API_KEY, "sk-test-opencode-1234");
+      assert.equal(cfg.provider, "opencode-go");
+      assert.equal(cfg.modelId, "deepseek-v4.1-flash");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

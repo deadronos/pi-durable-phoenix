@@ -129,3 +129,23 @@ pi-durable-phoenix/
 - **TypeScript 7 (`typescript@7.0.2`):** Native Go-based `tsc --noEmit` makes agent pre-flight typechecking near-instant.
 - **`oxlint` + `oxfmt`:** Rust-based linting and formatting gates run in milliseconds inside `phoenix_preflight`.
 - **`pnpm`:** Strict workspace dependency isolation plus a content-addressable store so installing packages in a staging slot is fast and disk-cheap.
+
+---
+
+## 6. Watchdog Dashboard, Docker & Tailscale
+
+### Immutable Watchdog Dashboard
+
+The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**, not the agent:
+
+- Stays online across Blue/Green swaps, boot failures, and rollbacks.
+- Uses zero external npm dependencies (`node:http` + SSE) and binds to `127.0.0.1:3030` by default.
+- Enforces `Host` allowlisting (localhost + `*.ts.net`), same-origin checks + `application/json` on mutations, bounded SSE connections, and optional `PHOENIX_DASHBOARD_TOKEN` bearer authentication.
+- **Root-owned in Docker:** `/app/packages/watchdog` is owned by `root:root` inside the container image; only `packages/agent` is bootstrapped into the Blue/Green slots. Changes to the Watchdog/Dashboard therefore require an image rebuild rather than an agent self-swap.
+
+### Docker & Tailscale Sidecar
+
+- **Container isolation + `sudo`:** Runs as non-root `phoenix` with passwordless `sudo` inside the container so the agent can install system packages without touching the host OS.
+- **Persistent volumes:** `phoenix_runtime` (`/app/runtime`, including optional `data/init.sh` replayed on boot), `phoenix_home` (`/home/phoenix`, including pre-cloned `~/workspace/pi-durable-phoenix`), `phoenix_opt` (`/opt/phoenix`), and `phoenix_pnpm_store` (`/pnpm-store`).
+- **Private Tailnet HTTPS:** `docker-compose.tailscale.yml` attaches `phoenix` to a `tailscale/tailscale` sidecar (`network_mode: service:tailscale`) with `deploy/tailscale-serve.json`, exposing the Dashboard privately over HTTPS with zero host ports published.
+- **OpenCode Go Auth:** The Dashboard can save an `opencode-go` API key to `~/.local/share/opencode/auth.json` (`0600`) and write `runtime/data/model-config.json`, which `packages/agent/src/config.ts` loads automatically on boot.

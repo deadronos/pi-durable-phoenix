@@ -1,0 +1,32 @@
+services:
+  phoenix:
+    build: .
+    container_name: pi-phoenix
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PHOENIX_RUNTIME_DIR: /app/runtime
+      PHOENIX_WORKSPACE_DIR: /home/phoenix/workspace
+      PHOENIX_REPO_URL: ${PHOENIX_REPO_URL:-https://github.com/deadronos/pi-durable-phoenix.git}
+      PHOENIX_REPO_BRANCH: ${PHOENIX_REPO_BRANCH:-}
+      PHOENIX_DASHBOARD_HOST: 0.0.0.0
+      PHOENIX_DASHBOARD_PORT: 3030
+    ports:
+      # Bound to localhost only by default; use docker-compose.tailscale.yml for private Tailnet HTTPS.
+      - "127.0.0.1:3030:3030"
+    volumes:
+      # Blue/Green agent slots, SQLite state, and optional data/init.sh
+      - phoenix_runtime:/app/runtime
+      # Persistent home directory (~/.local/bin, ~/.config, ~/workspace, caches)
+      - phoenix_home:/home/phoenix
+      # Persistent /opt/phoenix for agent-installed tools/binaries
+      - phoenix_opt:/opt/phoenix
+      # Shared pnpm store so staging-slot installs are instant across rebuilds
+      - phoenix_pnpm_store:/pnpm-store
+
+volumes:
+  phoenix_runtime:
+  phoenix_home:
+  phoenix_opt:
+  phoenix_pnpm_store:
