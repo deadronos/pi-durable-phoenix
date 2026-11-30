@@ -93,7 +93,7 @@ export interface PhoenixRuntimeOptions {
   storage?: Storage;
   models?: Models;
   onSwapRequested: (flag: RestartFlagPayload) => void;
-  onProactiveMessage?: (text: string) => Promise<void>;
+  onProactiveMessage?: (text: string, id: string) => Promise<void>;
   onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
   /** Default token budget for subagents (null = unlimited). */
   defaultBudgetTokens?: number | null;
@@ -129,7 +129,6 @@ export interface PhoenixRuntime {
   listPlugins(): PluginLoadResult;
   mcpStatus(): McpServerStatus[];
   reloadMcp(): Promise<McpServerStatus[]>;
-  setProactiveHandler(handler: (text: string) => Promise<void>): void;
   setApprovalHandler(handler: (request: ApprovalRequest) => Promise<void>): void;
   resolveApproval(
     requestId: string,
@@ -344,7 +343,7 @@ export async function createPhoenixRuntime(
     },
   });
 
-  let proactiveHandler: (text: string) => Promise<void> =
+  const proactiveHandler: (text: string, id: string) => Promise<void> =
     options.onProactiveMessage ??
     (async (text) => {
       console.log(`[pi-phoenix] Proactive message:\n${text}`);
@@ -374,9 +373,7 @@ export async function createPhoenixRuntime(
         );
         return extractTextFromEntryRecord(page.items[0]);
       },
-      onProactiveMessage: async (text) => {
-        await proactiveHandler(text);
-      },
+      onProactiveMessage: proactiveHandler,
     },
     () => cronManager,
   );
@@ -590,8 +587,8 @@ export async function createPhoenixRuntime(
     }
   }, BACKGROUND_CONTEXT);
 
-  harness.resume();
   cronManager = new CronManager(harness, cronBundle.cronTask);
+  harness.resume();
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
   const backupsDir = resolve(config.dataDir, "../backups");
@@ -788,10 +785,6 @@ export async function createPhoenixRuntime(
       return mcpManager.reload();
     },
 
-    setProactiveHandler(handler) {
-      proactiveHandler = handler;
-    },
-
     setApprovalHandler(handler) {
       approvalManager.setHandler(handler);
     },
@@ -942,7 +935,6 @@ export async function createPhoenixRuntime(
       void writeUsageSnapshot();
       stopHeartbeat();
       heartbeatTimer = setInterval(writeHeartbeat, config.heartbeatIntervalMs);
-      heartbeatTimer.unref();
       backupTimer = setInterval(() => {
         maybeRunScheduledBackup();
         void writeUsageSnapshot();

@@ -141,7 +141,7 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
 - Stays online across Blue/Green swaps, boot failures, and rollbacks.
 - Uses zero external npm dependencies (`node:http` + SSE) and binds to `127.0.0.1:3030` by default.
 - Enforces `Host` allowlisting (localhost + `*.ts.net`), same-origin checks + `application/json` on mutations, bounded SSE connections, and optional `PHOENIX_DASHBOARD_TOKEN` bearer authentication.
-- **Root-owned in Docker:** `/app/packages/watchdog` is owned by `root:root` inside the container image; only `packages/agent` is bootstrapped into the Blue/Green slots. Changes to the Watchdog/Dashboard therefore require an image rebuild rather than an agent self-swap.
+- **Watchdog in Docker:** The image includes root-owned Watchdog code outside the Blue/Green slots. The container user has passwordless sudo, so the Watchdog is a crash supervisor within the same privilege boundary. Host rebuilds require independent approval in the [deploy broker](agents/deploy-and-runtime.md#host-deploy-broker-deployhost-deploy-brokerts).
 
 ### Docker & Tailscale Sidecar
 
@@ -169,7 +169,7 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
 - **Durable Cron & Proactive Heartbeat (`packages/agent/src/cron.ts`):**
   - `PhoenixCronTask` (`defineTask`, `background: true`) persists schedules in `CronJobsDoc` inside `agent.sqlite` and sleeps cleanly between runs via `runtime.sleepUntil()`.
   - Supports 5-field cron (`0 9 * * *`), `@hourly`/`@daily`/`@weekly`, and `@every <N><s|m|h|d>` intervals.
-  - Submits prompts to an isolated job conversation with `notify: { taskId, key }` and parks on `SubmissionSettled`, forwarding non-`HEARTBEAT_OK` outputs to Telegram idempotently (`runtime.memo`).
+  - Submits prompts to an isolated job conversation with `notify: { taskId, key }` and parks on `SubmissionSettled`, persisting non-`HEARTBEAT_OK` output in the Telegram delivery queue under a stable cron run ID.
   - `HEARTBEAT.md` checks respect `heartbeat.quietHours` and skip empty checklists automatically.
 - **FTS5 Structured Memory (`packages/agent/src/memory.ts`):**
   - Indexes `MEMORY.md` and `memory/YYYY-MM-DD.md` into `runtime/data/memory.sqlite` using Node's native `node:sqlite` FTS5 (`porter unicode61` tokenizer), re-indexing incrementally by `mtimeMs`.

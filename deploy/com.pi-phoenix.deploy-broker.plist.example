@@ -7,7 +7,8 @@
 
     <key>ProgramArguments</key>
     <array>
-      <!-- Adjust node path (e.g. /opt/homebrew/bin/node) and repo path for your Mac -->
+      <!-- This watcher previews requests. Deploys require explicit approval in a host terminal. -->
+      <!-- Adjust the Node and repository paths for your Mac. -->
       <string>/opt/homebrew/bin/node</string>
       <string>/Users/YOUR_USER/Github/pi-durable-phoenix/deploy/host-deploy-broker.ts</string>
     </array>

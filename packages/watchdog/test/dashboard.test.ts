@@ -22,7 +22,7 @@ function writeHealthyAgent(slotDir: string): void {
   writeFileSync(
     join(slotDir, "src/index.ts"),
     `
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dataDir = process.env.PHOENIX_DATA_DIR!;
@@ -30,10 +30,9 @@ const slot = process.env.PHOENIX_SLOT!;
 const generation = Number(process.env.PHOENIX_GENERATION!);
 
 const beat = () => {
-  writeFileSync(
-    join(dataDir, "heartbeat.json"),
-    JSON.stringify({ pid: process.pid, slot, generation, ts: Date.now(), status: "ready" }),
-  );
+  const temp = join(dataDir, "heartbeat.tmp");
+  writeFileSync(temp, JSON.stringify({ pid: process.pid, slot, generation, ts: Date.now(), status: "ready" }));
+  renameSync(temp, join(dataDir, "heartbeat.json"));
 };
 
 beat();
@@ -81,7 +80,7 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       // 2. /healthz
       const healthRes = await fetch(`${baseUrl}/healthz`);
       assert.equal(healthRes.status, 200);
-      assert.deepEqual(await healthRes.json(), { ok: true });
+      assert.deepEqual(await healthRes.json(), { ok: true, slot: "blue", generation: 1 });
 
       // 3. /api/status
       const statusRes = await fetch(`${baseUrl}/api/status`);
@@ -274,9 +273,10 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       const { host, port } = await dashboard.start();
       const baseUrl = `http://${host}:${port}`;
 
-      // /healthz stays unauthenticated for Docker HEALTHCHECK
+      // The dashboard answers even when no agent is running.
       const healthRes = await fetch(`${baseUrl}/healthz`);
-      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.status, 503);
+      assert.equal((await fetch(baseUrl)).status, 200);
 
       // /api/status requires token
       const unauthRes = await fetch(`${baseUrl}/api/status`);

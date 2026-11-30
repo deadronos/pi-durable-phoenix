@@ -334,7 +334,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const phoenixRequestRebuild = defineTool({
     name: "phoenix_request_rebuild",
     description:
-      "Request a host-side Docker image rebuild and container redeploy from a pushed git ref/SHA (always requires owner Telegram approval). Use only for changes outside packages/agent (such as watchdog, Dockerfile, or deploy scripts).",
+      "Request a host-side Docker image rebuild and container redeploy from a pushed git ref/SHA (requires owner Telegram approval and separate host authorization). Use only for changes outside packages/agent (such as watchdog, Dockerfile, or deploy scripts).",
     parameters: obj({
       ref: str({
         description:
@@ -344,7 +344,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       resyncSlots: opt(
         bool({
           description:
-            "Run bootstrap.ts --force after rebuilding so Blue/Green slots match the new image (default true).",
+            "Stage and try an agent slot from the new image while preserving the previous slot (default true).",
         }),
       ),
     }),
@@ -380,7 +380,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         output: [
           {
             type: "text",
-            text: `Rebuild request "${request.id}" queued at ${requestPath} (ref=${request.ref}, resyncSlots=${String(request.resyncSlots)}). The host deploy broker will validate, rebuild, verify /healthz, and report the result on boot.`,
+            text: `Rebuild request "${request.id}" queued at ${requestPath} (ref=${request.ref}, resyncSlots=${String(request.resyncSlots)}). The request stays pending until the owner authorizes it on the host. The broker then validates it, rebuilds, verifies agent readiness, and reports the result on boot.`,
           },
         ],
       };

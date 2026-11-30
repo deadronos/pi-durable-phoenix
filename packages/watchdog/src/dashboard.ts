@@ -212,7 +212,8 @@ export function createDashboardServer(
     const method = req.method ?? "GET";
 
     if (method === "GET" && url.pathname === "/healthz") {
-      sendJson(res, 200, { ok: true });
+      const readiness = supervisor.getReadiness();
+      sendJson(res, readiness.ok ? 200 : 503, readiness);
       return;
     }
 
