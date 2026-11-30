@@ -16,10 +16,10 @@ import {
   type LiveState,
   ROOT_CONVERSATION_ID,
   type Storage,
+  type TaskId,
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
-import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
@@ -54,7 +54,6 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
-  type SubagentReport,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -65,7 +64,9 @@ import {
   createApprovalExtension,
   type PendingApproval,
 } from "./approvals.ts";
+import { createBootNoticeTask, importBootNotice, type BootNotice } from "./boot-notices.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
+import { createExecutionEnvironments } from "./execution-env.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
@@ -94,6 +95,7 @@ export interface PhoenixRuntimeOptions {
   models?: Models;
   onSwapRequested: (flag: RestartFlagPayload) => void;
   onProactiveMessage?: (text: string, id: string) => Promise<void>;
+  onStorageFailed?: () => void;
   onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
   /** Default token budget for subagents (null = unlimited). */
   defaultBudgetTokens?: number | null;
@@ -176,7 +178,7 @@ export interface PhoenixRuntime {
   compact(instructions?: string, conversationId?: ConversationId): Promise<string>;
   startHeartbeat(): void;
   stopHeartbeat(): void;
-  handlePostBootNotices(notify: (message: string) => Promise<void>): Promise<void>;
+  handlePostBootNotices(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -326,6 +328,7 @@ export async function createPhoenixRuntime(
 ): Promise<PhoenixRuntime> {
   const { config } = options;
   const ipc = getIpcPaths(config.dataDir);
+  const execution = createExecutionEnvironments({ defaultCwd: config.stagingDir });
   mkdirSync(config.dataDir, { recursive: true });
 
   const configStore = new PhoenixConfigStore(config);
@@ -351,7 +354,7 @@ export async function createPhoenixRuntime(
 
   let cronManager!: CronManager;
   let harness!: Harness;
-  const approvalManager = new ApprovalManager(() => harness);
+  const approvalManager = new ApprovalManager(() => harness, options.now);
   if (options.onApprovalRequested) {
     approvalManager.setHandler(options.onApprovalRequested);
   }
@@ -377,12 +380,16 @@ export async function createPhoenixRuntime(
     },
     () => cronManager,
   );
+  const bootNoticeTask = createBootNoticeTask(proactiveHandler, (entryId) =>
+    readConversationEntryText(harness, ROOT_CONVERSATION_ID, entryId),
+  );
   const memoryExt = createMemoryExtension(memoryManager);
   const toolSearchExt = createToolSearchExtension();
 
   let codemodeSandbox: CodemodeSandbox | undefined;
   const extraExtensions: Extension[] = [
     cronBundle.extension,
+    defineExtension({ name: "phoenix-boot-notices", tasks: [bootNoticeTask] }),
     memoryExt,
     toolSearchExt,
     approvalExt,
@@ -474,11 +481,12 @@ export async function createPhoenixRuntime(
         return {
           steeringMode: b.harness.steeringMode,
           followUpMode: b.harness.followUpMode,
+          afterFailedRun: "continue",
           retry: b.harness.retry,
           compaction: b.harness.compaction,
         };
       },
-      env: ({ cwd }) => new NodeExecutionEnv({ cwd: cwd ?? config.stagingDir }),
+      env: execution.resolve,
       conversationCreated: async (tx, conversation) => {
         // Propagate parent conversation role & persona into subagents and forks
         const parentId = conversation.owner?.conversationId ?? conversation.parent?.conversationId;
@@ -495,25 +503,19 @@ export async function createPhoenixRuntime(
       },
       onReport: (report) => {
         console.error("[pi-phoenix] harness report:", report.kind, report.error);
+        if (report.kind === "storage_failed" && options.onStorageFailed !== undefined) {
+          queueMicrotask(options.onStorageFailed);
+        }
       },
     },
     BACKGROUND_CONTEXT,
   );
 
-  let reportSink: ((report: SubagentReport) => Promise<void>) | undefined;
   const subagentTask = createSubagentTask({
     readAssistantText: (conversationId, entryId) =>
       readConversationEntryText(harness!, conversationId, entryId),
-    onReport: async (report) => {
-      if (reportSink !== undefined) await reportSink(report);
-    },
     defaultBudgetTokens: options.defaultBudgetTokens ?? null,
     defaultUsdBudget: options.defaultUsdBudget ?? null,
-    acquireLease: async (key) =>
-      sessionManagerRef === undefined ? { ok: true } : sessionManagerRef.acquireLease(key),
-    releaseLease: async (key) => {
-      if (sessionManagerRef !== undefined) await sessionManagerRef.releaseLease(key);
-    },
     afterSettled: async (key) => {
       if (sessionManagerRef !== undefined) await sessionManagerRef.maybeCompact(key);
     },
@@ -542,31 +544,6 @@ export async function createPhoenixRuntime(
     },
   });
   sessionManagerRef = sessionManager;
-  await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
-  // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
-  const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
-  if (
-    pruneResult !== undefined &&
-    pruneResult.plan.archive.length + pruneResult.plan.delete.length > 0
-  ) {
-    console.log(
-      `[pi-phoenix] Session retention: archived ${String(pruneResult.plan.archive.length)}, deleted ${String(pruneResult.plan.delete.length)}.`,
-    );
-  }
-
-  reportSink = async (report) => {
-    const icon = report.status === "done" ? "🤖" : "⚠️";
-    const text = `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`;
-    try {
-      await prompt(text, { requestId: `report:${report.id}`, whenBusy: "followUp" });
-    } catch (error) {
-      console.error(
-        `[pi-phoenix] Failed to deliver subagent report ${report.id}:`,
-        error instanceof Error ? error.message : error,
-      );
-    }
-  };
-
   const root = await harness.root(BACKGROUND_CONTEXT, {
     agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
   });
@@ -587,7 +564,21 @@ export async function createPhoenixRuntime(
     }
   }, BACKGROUND_CONTEXT);
 
+  await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
+  await sessionManager.recoverReports();
+  // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
+  const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
+  if (
+    pruneResult !== undefined &&
+    pruneResult.plan.archive.length + pruneResult.plan.delete.length > 0
+  ) {
+    console.log(
+      `[pi-phoenix] Session retention: archived ${String(pruneResult.plan.archive.length)}, deleted ${String(pruneResult.plan.delete.length)}.`,
+    );
+  }
+
   cronManager = new CronManager(harness, cronBundle.cronTask);
+  await approvalManager.start();
   harness.resume();
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
@@ -944,86 +935,96 @@ export async function createPhoenixRuntime(
 
     stopHeartbeat,
 
-    async handlePostBootNotices(notify) {
+    async handlePostBootNotices() {
+      const tasks: TaskId[] = [];
+      const ingest = async (path: string, notice: BootNotice, matches: () => boolean) => {
+        const id = await importBootNotice(harness, bootNoticeTask, notice);
+        if (matches()) removeFileIfExists(path);
+        if (id !== undefined) tasks.push(id);
+      };
+
       const rollback = readJsonIfExists<RollbackNotice>(ipc.rollbackNoticePath);
       if (rollback !== undefined) {
-        removeFileIfExists(ipc.rollbackNoticePath);
         const crashTail = existsSync(rollback.crashLogPath)
           ? readFileSync(rollback.crashLogPath, "utf8").slice(-3_000)
           : "(no crash log captured)";
-
-        await notify(
-          [
-            `⚠️ Rollback triggered: slot "${rollback.failedSlot}" (gen ${rollback.failedGeneration}) failed to boot.`,
-            `Restored slot: "${rollback.restoredSlot}".`,
-            `Reason: ${rollback.reason}`,
-            "",
-            "Feeding crash diagnostics back to the agent...",
-          ].join("\n"),
+        await ingest(
+          ipc.rollbackNoticePath,
+          {
+            id: `rollback:${rollback.rolledBackAt}`,
+            message: `⚠️ Rollback triggered: slot "${rollback.failedSlot}" (gen ${rollback.failedGeneration}) failed to boot. Restored slot: "${rollback.restoredSlot}". Reason: ${rollback.reason}`,
+            prompt: [
+              `[SYSTEM ROLLBACK NOTICE] Slot "${rollback.failedSlot}" (generation ${rollback.failedGeneration}) failed; the Watchdog restored "${rollback.restoredSlot}".`,
+              `Reason: ${rollback.reason}`,
+              "Captured crash log:",
+              crashTail,
+              "Summarize what went wrong and whether you can fix it in the staging slot.",
+            ].join("\n"),
+          },
+          () =>
+            readJsonIfExists<RollbackNotice>(ipc.rollbackNoticePath)?.rolledBackAt ===
+            rollback.rolledBackAt,
         );
-
-        const diagnosis = await prompt(
-          [
-            `[SYSTEM ROLLBACK NOTICE]`,
-            `Your previous swap to slot "${rollback.failedSlot}" (generation ${rollback.failedGeneration}) failed and the Watchdog rolled back to "${rollback.restoredSlot}".`,
-            `Reason: ${rollback.reason}`,
-            "",
-            "Captured crash log:",
-            "```",
-            crashTail,
-            "```",
-            "",
-            "Summarize what went wrong concisely and tell the user whether you can fix it in the staging slot.",
-          ].join("\n"),
-          { requestId: `rollback:${rollback.rolledBackAt}` },
-        );
-        await notify(diagnosis);
-        return;
       }
 
-      const swapSuccess = readJsonIfExists<SwapSuccessNotice>(ipc.swapSuccessNoticePath);
-      if (swapSuccess !== undefined) {
-        removeFileIfExists(ipc.swapSuccessNoticePath);
-        await notify(
-          `✅ Phoenix switched cleanly to slot "${swapSuccess.slot}" (gen ${swapSuccess.generation}): ${swapSuccess.reason}`,
+      const swap = readJsonIfExists<SwapSuccessNotice>(ipc.swapSuccessNoticePath);
+      if (swap !== undefined) {
+        await ingest(
+          ipc.swapSuccessNoticePath,
+          {
+            id: `swap:${swap.generation}:${swap.swappedAt}`,
+            message: `✅ Phoenix switched cleanly to slot "${swap.slot}" (gen ${swap.generation}): ${swap.reason}`,
+          },
+          () =>
+            readJsonIfExists<SwapSuccessNotice>(ipc.swapSuccessNoticePath)?.swappedAt ===
+            swap.swappedAt,
         );
       }
 
       const brokerDir = config.brokerDir ?? resolve(config.dataDir, "../broker");
-      const rebuildResultPath = join(brokerDir, "rebuild-result.json");
-      const rebuildResult = readJsonIfExists<RebuildResult>(rebuildResultPath);
-      if (rebuildResult !== undefined) {
-        removeFileIfExists(rebuildResultPath);
-        const icon = rebuildResult.status === "succeeded" ? "✅" : "⚠️";
-        await notify(
-          `${icon} Host container rebuild (${rebuildResult.status}) for ref "${rebuildResult.ref}"${rebuildResult.resolvedSha ? ` @ ${rebuildResult.resolvedSha.slice(0, 8)}` : ""}: ${rebuildResult.summary}`,
+      const rebuildPath = join(brokerDir, "rebuild-result.json");
+      const rebuild = readJsonIfExists<RebuildResult>(rebuildPath);
+      if (rebuild !== undefined) {
+        const icon = rebuild.status === "succeeded" ? "✅" : "⚠️";
+        await ingest(
+          rebuildPath,
+          {
+            id: `rebuild:${rebuild.id}:${rebuild.completedAt}`,
+            message: `${icon} Host container rebuild (${rebuild.status}) for ref "${rebuild.ref}"${rebuild.resolvedSha ? ` @ ${rebuild.resolvedSha.slice(0, 8)}` : ""}: ${rebuild.summary}`,
+          },
+          () => readJsonIfExists<RebuildResult>(rebuildPath)?.id === rebuild.id,
         );
       }
-      // Wake-ups run last so the notices above have already been delivered and the
-      // queued turn sees the post-restart state (new SHA, rollback, rebuild result).
+
       const wakeup = readJsonIfExists<WakeupNotice>(ipc.wakeupNoticePath);
       if (wakeup !== undefined) {
-        removeFileIfExists(ipc.wakeupNoticePath);
         const delayMs = Math.min(Math.max(wakeup.delaySeconds ?? 0, 0), 3_600) * 1_000;
-        if (delayMs > 0) {
-          await new Promise((resolveDelay) => {
-            const timer = setTimeout(resolveDelay, delayMs);
-            timer.unref?.();
-          });
-        }
-        const label = wakeup.reason ?? "queued wake-up";
-        await notify(
-          `⏰ Wake-up (${label}) from ${wakeup.requestedBy ?? "unknown"}: running the queued turn.`,
+        await ingest(
+          ipc.wakeupNoticePath,
+          {
+            id: `wakeup:${wakeup.requestedAt}`,
+            dueAt: (options.now?.() ?? Date.now()) + delayMs,
+            message: `⏰ Wake-up (${wakeup.reason ?? "queued wake-up"}) from ${wakeup.requestedBy ?? "unknown"}: running the queued turn.`,
+            prompt: wakeup.prompt,
+          },
+          () =>
+            readJsonIfExists<WakeupNotice>(ipc.wakeupNoticePath)?.requestedAt ===
+            wakeup.requestedAt,
         );
-        const answer = await prompt(wakeup.prompt, { requestId: `wakeup:${wakeup.requestedAt}` });
-        await notify(answer);
       }
+
+      await Promise.all(tasks.map((id) => harness.waitForTask(id, BACKGROUND_CONTEXT)));
     },
 
     async close() {
       stopHeartbeat();
-      mcpManager.close();
-      await harness.close(BACKGROUND_CONTEXT);
+      await approvalManager.stop();
+      await mcpManager.close();
+      try {
+        await harness.close(BACKGROUND_CONTEXT);
+      } finally {
+        execution.close();
+      }
       await codemodeSandbox?.close();
       memoryManager.close();
     },

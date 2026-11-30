@@ -45,6 +45,8 @@ export type SessionRecord = {
   taskId: string | null;
   /** When the conversation was last compacted (never overwrites the summary fields). */
   lastCompactedAt: number | null;
+  /** Total worker usage at the last confirmed warm-worker compaction. */
+  compactedUsageTokens?: number;
   /** Accounting written after each settled run. */
   usedTokens: number;
   costUsd: number;

@@ -51,6 +51,9 @@ async function main(): Promise<void> {
         ? undefined
         : async (text, id) =>
             enqueueTelegramMessage(delivery, id, config.allowedTelegramUserId, text),
+    onStorageFailed: () => {
+      void shutdown(1);
+    },
     onSwapRequested: (flag) => {
       console.log(
         `[pi-phoenix] Swap requested to slot "${flag.targetSlot}" (${flag.reason}). Scheduling clean exit.`,
@@ -89,13 +92,7 @@ async function main(): Promise<void> {
     `[pi-phoenix] Ready on slot="${config.slot}" generation=${config.generation} pid=${process.pid}`,
   );
 
-  await runtime.handlePostBootNotices(async (message) => {
-    if (telegram !== undefined) {
-      await telegram.sendOwnerMessage(message);
-    } else {
-      console.log(`[pi-phoenix] Post-boot notice:\n${message}`);
-    }
-  });
+  await runtime.handlePostBootNotices();
 }
 
 main().catch((error) => {

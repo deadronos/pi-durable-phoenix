@@ -11,5 +11,7 @@
 - **Testing:** Built-in `node:test` + `node:assert/strict` (`node --test packages/*/test/*.test.ts`).
 - **Core Libraries:**
   - `@earendil-works/pi-durable`, `@earendil-works/pi-ai`, `@earendil-works/pi-schema`, `@earendil-works/chord`, `@earendil-works/pi-codemode` — durable agent execution, signals/approvals, schema definitions, Code Mode sandbox.
+  - `@earendil-works/pi-mcp` supplies the stdio client. Phoenix maps configured tool registrations into the Durable registry.
+  - `@earendil-works/pi-env` supplies the optional SSH-backed execution workspace.
   - `grammy` — Telegram bot transport (`@pi-phoenix/channel-telegram`).
 - **Deployment:** Docker (`Dockerfile`, `docker-compose.yml`) with optional Tailscale HTTPS sidecar (`docker-compose.tailscale.yml`) and a host-side deploy broker (`deploy/host-deploy-broker.ts`).

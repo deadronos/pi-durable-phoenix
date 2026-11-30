@@ -346,25 +346,20 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
         }
 
         const key = `run:${runAt}`;
-        await targetConv.submit(
-          {
+        await runtime.commit(async (tx) => {
+          await targetConv.admit(tx, {
             type: "input",
             content: promptToSend,
             requestId: `cron:${job.id}:${runAt}`,
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key },
-          },
-          context,
-        );
-
-        await runtime.commit(
-          () => ({
+          });
+          return {
             status: "sleeping",
             signals: [SubmissionSettled.key(key)],
             checkpoint: { phase: "afterRun", runAt, key, conversationId: convId! },
-          }),
-          context,
-        );
+          };
+        }, context);
       },
 
       afterRun: async (task, runtime, context) => {

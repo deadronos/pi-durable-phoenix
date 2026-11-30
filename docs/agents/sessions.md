@@ -41,9 +41,10 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 | `subagent_steer`   | `/agent <key> <message>` | `whenBusy: "steer"` into the running session                                 |
 | `subagent_close`   | —                        | aborts the conversation and marks the row `done`                             |
 
-Subagents are created `ownerless`, with `cwd` = staging slot, role `owner` (so they may edit
-code) and a tool filter that removes `phoenix_request_swap` / `phoenix_request_rebuild` —
-**only `main` deploys**.
+A new task conversation is owned by a background driver attached to main. Main's normal Stop
+leaves the driver running, while Close explicitly aborts it and its owned work. The warm worker and
+existing ownerless conversations keep their identities. Subagents run in the staging workspace as
+owner-role tools with deploy tools removed. Main keeps deploy authority.
 
 ## Decisions (owner-confirmed 2026-11-30)
 
@@ -69,20 +70,17 @@ Each spawned session is driven by a durable task (`phoenix.subagent`, registered
   `SubagentReportsDoc` entry.
 - `abort` — terminal (`aborted`).
 
-**Reports** are delivered into `agent:main:main` as a `followUp` turn
-(`🤖 Subagent <key> done: <summary>`), so the main session reacts in-band instead of a
-separate notification stream. Delivery failures are logged, never fatal.
+**Reports** become `followUp` inputs in `agent:main:main`, keyed by their originating task.
+The harness stores model admission, accounting, lease release and task settlement together.
+`deliveredAt` records admission to the owner's conversation. Boot repairs pending reports written
+by older workers using the original request IDs.
 
 **Cost honesty:** a provider that reports tokens but no pricing leaves cost at `0`; the store
 records `costKnown: false` and USD budgets are skipped rather than failing a healthy run.
 
-**Budget scope (important):** the gate runs _before_ a turn, so a single run can overshoot — a
-`budgetTokens: 1500` smoke run consumed 5 140 tokens because it was already admitted. Treat budgets
-as "stop starting new turns", not as a hard cap on one turn's spend.
-
-**Delivery ordering:** the lease is released and the task settles _before_ the report is delivered,
-and delivery is fire-and-forget. Awaiting it inline parked the task and held the lease until the
-main session's report turn drained.
+**Budget scope.** The gate runs before a turn. An admitted run can exceed its configured budget.
+A budget rejection still submits a report that can trigger the main model. Tests should check the
+worker's turn count and outcome directly.
 
 **Concurrency:** at most `maxConcurrent` (default 3) subagents may be `running`/`waiting`;
 further spawns are refused with a message telling the caller to close one first.
@@ -93,15 +91,15 @@ further spawns are refused with a message telling the caller to close one first.
   successive tasks reuse via `subagent_spawn({ warm: true })`: the conversation (and its context)
   stays, only the task text and run bookkeeping reset. It is created lazily with the default model,
   the staging `cwd` and the same persona files; a busy worker refuses the spawn instead of queueing.
-- **Compaction** — after a run settles, `maybeCompact()` compacts an _idle worker_ once the
-  conversation passes an **absolute token threshold** (default 20 000; `budgetTokens` is _not_ used
-  for this), never while `running`/`waiting` and never `main`. Compaction is recorded in
-  `lastCompactedAt` and must not overwrite `lastSummary`/`lastError`, which stay the run's outcome.
-  Other session kinds compact only when explicitly forced.
+- **Compaction** — Pi Durable handles automatic model-context compaction. Phoenix also requests
+  native compaction for an idle warm worker after 20 000 new usage tokens since the last recorded
+  summary. `lastCompactedAt` and the usage checkpoint advance only after a summary is placed.
+  `lastSummary` and `lastError` continue to show the worker run's outcome.
 - **Staging write lease** — `SessionLeaseDoc` holds a single lease (`holder`, `expiresAt`,
   `renewedAt`), decided by the pure `decideLease()` rule. The task's `run` phase acquires it before
   submitting; a refused session becomes `waiting`, sleeps 15 s and retries. The lease is released on
-  settle or abort, and expires on its own so a crashed holder cannot wedge the slot.
+  settle or abort. An elapsed lease stays held while the owning durable task is live, including
+  across worker restarts. A stale lease with no live task can be reclaimed.
 - **Persona discipline** — owner-role sessions other than `main` are refused `memory_*` tools and any
   `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
   report back; only `main` writes them.
@@ -136,5 +134,4 @@ further spawns are refused with a message telling the caller to close one first.
 
 ## Not yet
 
-- Report batching window (currently one delivery per finished run).
 - Cross-agent/cross-container session sync (deliberately out of scope).

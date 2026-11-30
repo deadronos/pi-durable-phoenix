@@ -1,17 +1,20 @@
-import { randomBytes } from "node:crypto";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createHash } from "node:crypto";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
+  defineDoc,
   defineExtension,
   defineSignal,
   type Extension,
   type Harness,
   hook,
   type SignalResult,
+  type TaskGraph,
+  type TaskGraphWatch,
   type TaskId,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
-import type { PhoenixBehaviorConfig, PhoenixConfigStore } from "@pi-phoenix/core";
+import { type PhoenixBehaviorConfig, type PhoenixConfigStore, redactText } from "@pi-phoenix/core";
 
 export const ApprovalSignal = defineSignal({
   name: "phoenix.approval",
@@ -23,26 +26,34 @@ export const ApprovalSignal = defineSignal({
   }),
 });
 
-export interface ApprovalRequest {
+export type ApprovalRequest = {
   requestId: string;
   taskId: TaskId;
   signalKey: string;
   toolName: string;
   summary: string;
   expiresAt: number;
-}
+};
 
-export interface PendingApproval extends ApprovalRequest {
-  createdAt: number;
-}
+export type PendingApproval = ApprovalRequest & { createdAt: number };
+
+type ApprovalRecord = PendingApproval & { notified: boolean };
+
+const ApprovalsDoc = defineDoc<{ pending: Record<string, ApprovalRecord> }>({
+  kind: "phoenix.pending_approvals",
+  version: 1,
+  scope: "session",
+  initial: () => ({ pending: {} }),
+  checkpointWhen: () => false,
+});
 
 function summarizeToolCall(toolName: string, args: Record<string, unknown>): string {
   if (toolName === "bash" && typeof args.command === "string") {
-    const cmd = args.command.trim();
+    const cmd = redactText(args.command.trim());
     return `bash: ${cmd.length > 200 ? `${cmd.slice(0, 197)}...` : cmd}`;
   }
   try {
-    const serialized = JSON.stringify(args);
+    const serialized = redactText(JSON.stringify(args));
     const preview = serialized.length > 200 ? `${serialized.slice(0, 197)}...` : serialized;
     return `${toolName}(${preview})`;
   } catch {
@@ -89,77 +100,131 @@ export function checkApprovalRequired(
 }
 
 export class ApprovalManager {
-  private readonly pending = new Map<string, PendingApproval>();
-  private readonly byTaskAndKey = new Map<string, string>();
-  private handler: (request: ApprovalRequest) => Promise<void> = async (req) => {
-    console.log(`[pi-phoenix] Approval requested (${req.requestId}): ${req.summary}`);
-  };
-  private readonly getHarness: () => Harness;
+  private handler?: (request: ApprovalRequest) => Promise<void>;
+  private watch?: TaskGraphWatch;
+  private graph?: TaskGraph;
+  private pending: PendingApproval[] = [];
+  private readonly inFlight = new Set<string>();
+  private readonly retry = new Map<string, NodeJS.Timeout>();
 
-  constructor(getHarness: () => Harness) {
+  private readonly getHarness: () => Harness;
+  private readonly now: () => number;
+
+  constructor(getHarness: () => Harness, now: () => number = Date.now) {
     this.getHarness = getHarness;
+    this.now = now;
+  }
+
+  async register(record: PendingApproval, context: Context): Promise<void> {
+    await this.getHarness().commit(async (tx) => {
+      const doc = await tx.doc(ApprovalsDoc);
+      doc.pending[record.requestId] ??= { ...record, notified: false };
+    }, context);
+  }
+
+  async start(): Promise<void> {
+    const watch = await this.getHarness().watchTaskGraph(BACKGROUND_CONTEXT);
+    this.watch = watch;
+    watch.start(async (call) => {
+      if (call.kind === "value") this.update(call.value);
+    });
+    this.update(watch.value);
+  }
+
+  async stop(): Promise<void> {
+    const watch = this.watch;
+    this.watch = undefined;
+    this.graph = undefined;
+    this.pending = [];
+    for (const timer of this.retry.values()) clearTimeout(timer);
+    this.retry.clear();
+    await watch?.stop();
   }
 
   setHandler(handler: (request: ApprovalRequest) => Promise<void>): void {
     this.handler = handler;
-    // Replay any approvals that woke up during harness.resume() before Telegram attached
-    for (const pending of this.listPending()) {
-      void this.handler(pending).catch((err) => {
-        console.error("[pi-phoenix] Failed to replay pending approval notification:", err);
-      });
-    }
+    this.refresh();
   }
 
   listPending(): PendingApproval[] {
-    const now = Date.now();
-    for (const [id, item] of this.pending.entries()) {
-      if (item.expiresAt <= now) {
-        this.pending.delete(id);
-        this.byTaskAndKey.delete(`${item.taskId}:${item.signalKey}`);
-      }
-    }
-    return [...this.pending.values()];
+    return this.pending.filter((item) => item.expiresAt > this.now());
   }
 
-  async registerAndNotify(
-    taskId: TaskId,
-    signalKey: string,
-    toolName: string,
-    summary: string,
-    expiresAt: number,
-  ): Promise<ApprovalRequest> {
-    const lookupKey = `${taskId}:${signalKey}`;
-    const existingId = this.byTaskAndKey.get(lookupKey);
-    if (existingId) {
-      const existing = this.pending.get(existingId);
-      if (existing) {
-        return existing;
+  private update(graph: TaskGraph): void {
+    if (this.watch === undefined) return;
+    this.graph = graph;
+    this.refresh();
+  }
+
+  private refresh(): void {
+    if (this.watch === undefined) return;
+    void this.reconcile(this.watch).catch((error: unknown) => {
+      if (this.watch !== undefined) {
+        console.error("[pi-phoenix] Failed to reconcile approval notifications:", error);
       }
+    });
+  }
+
+  private async reconcile(watch: TaskGraphWatch): Promise<void> {
+    const harness = this.getHarness();
+    const document = await harness.snapshot(ApprovalsDoc, BACKGROUND_CONTEXT);
+    const graph = this.graph;
+    if (this.watch !== watch || graph === undefined || document === undefined) return;
+
+    const pending: PendingApproval[] = [];
+    const stale: string[] = [];
+    for (const record of Object.values(document.pending)) {
+      const task = graph.tasks[String(record.taskId)];
+      if (task === undefined || task.abortRequested || record.expiresAt <= this.now()) {
+        stale.push(record.requestId);
+        continue;
+      }
+      if (
+        task.state.status !== "sleeping" ||
+        !task.state.signals?.some(
+          ({ signal, key }) => signal === ApprovalSignal.name && key === record.signalKey,
+        )
+      )
+        continue;
+      pending.push(record);
+      if (!record.notified) this.notify(watch, record);
     }
+    this.pending = pending;
+    if (stale.length > 0) {
+      await harness.commit(async (tx) => {
+        const doc = await tx.doc(ApprovalsDoc);
+        for (const requestId of stale) delete doc.pending[requestId];
+      }, BACKGROUND_CONTEXT);
+    }
+  }
 
-    const requestId = randomBytes(6).toString("hex");
-    const entry: PendingApproval = {
-      requestId,
-      taskId,
-      signalKey,
-      toolName,
-      summary,
-      expiresAt,
-      createdAt: Date.now(),
-    };
-    this.pending.set(requestId, entry);
-    this.byTaskAndKey.set(lookupKey, requestId);
-
-    // Notify after the current turn yields so Pi Durable commits the task's
-    // sleeping state before any immediate/test approval handler calls harness.signal().
-    const notifyTimer = setTimeout(() => {
-      void this.handler(entry).catch((err) => {
-        console.error("[pi-phoenix] Failed to deliver approval notification:", err);
-      });
-    }, 25);
-    notifyTimer.unref();
-
-    return entry;
+  private notify(watch: TaskGraphWatch, record: ApprovalRecord): void {
+    const handler = this.handler;
+    const { requestId } = record;
+    if (handler === undefined || this.inFlight.has(requestId) || this.retry.has(requestId)) return;
+    this.inFlight.add(requestId);
+    void (async () => {
+      try {
+        await handler(record);
+        if (this.watch !== watch) return;
+        await this.getHarness().commit(async (tx) => {
+          const doc = await tx.doc(ApprovalsDoc);
+          const stored = doc.pending[requestId];
+          if (stored !== undefined) stored.notified = true;
+        }, BACKGROUND_CONTEXT);
+      } catch (error) {
+        if (this.watch !== watch) return;
+        console.error("[pi-phoenix] Failed to deliver approval notification:", error);
+        const timer = setTimeout(() => {
+          this.retry.delete(requestId);
+          this.refresh();
+        }, 1_000);
+        timer.unref();
+        this.retry.set(requestId, timer);
+      } finally {
+        this.inFlight.delete(requestId);
+      }
+    })();
   }
 
   async resolve(
@@ -167,29 +232,26 @@ export class ApprovalManager {
     allow: boolean,
     decidedBy?: string,
     reason?: string,
-  ): Promise<{ ok: boolean; status: SignalResult | "not_found"; summary?: string }> {
-    const entry = this.pending.get(requestId);
-    if (!entry) {
-      return { ok: false, status: "not_found" };
-    }
+  ): Promise<{ ok: boolean; status: SignalResult; summary?: string }> {
     const harness = this.getHarness();
-    const payload: { allow: boolean; decidedBy?: string; reason?: string } = { allow };
-    if (decidedBy !== undefined) payload.decidedBy = decidedBy;
-    if (reason !== undefined) payload.reason = reason;
-    const status = await harness.signal(
-      entry.taskId,
-      ApprovalSignal,
-      entry.signalKey,
-      payload,
-      BACKGROUND_CONTEXT,
-    );
-    this.pending.delete(requestId);
-    this.byTaskAndKey.delete(`${entry.taskId}:${entry.signalKey}`);
-    return {
-      ok: status === "delivered",
-      status,
-      summary: entry.summary,
+    const doc = await harness.snapshot(ApprovalsDoc, BACKGROUND_CONTEXT);
+    const entry = doc?.pending[requestId];
+    if (entry === undefined) return { ok: false, status: "not_found" };
+    if (entry.expiresAt <= this.now()) return { ok: false, status: "closed" };
+
+    const payload = {
+      allow,
+      ...(reason === undefined ? {} : { reason }),
+      ...(decidedBy === undefined ? {} : { decidedBy }),
     };
+    return harness.commit(async (tx) => {
+      const status = await tx.signal(entry.taskId, ApprovalSignal, entry.signalKey, payload);
+      if (status !== "invalid") {
+        const current = await tx.doc(ApprovalsDoc);
+        delete current.pending[requestId];
+      }
+      return { ok: status === "delivered", status, summary: entry.summary };
+    }, BACKGROUND_CONTEXT);
   }
 }
 
@@ -212,7 +274,11 @@ export function createApprovalExtension(
             return undefined;
           }
 
-          const signalKey = call.id || "approval";
+          const requestId = createHash("sha256")
+            .update(JSON.stringify([api.taskId, call.id, call.name, args]))
+            .digest("hex")
+            .slice(0, 32);
+          const signalKey = requestId;
           const signalState = await api.readSignal(ApprovalSignal, signalKey, context);
           if (signalState?.kind === "value") {
             if (signalState.value.allow) {
@@ -242,12 +308,17 @@ export function createApprovalExtension(
             };
           }
 
-          await approvalManager.registerAndNotify(
-            api.taskId,
-            signalKey,
-            call.name,
-            check.summary,
-            expiresAt,
+          await approvalManager.register(
+            {
+              requestId,
+              taskId: api.taskId,
+              signalKey,
+              toolName: call.name,
+              summary: check.summary,
+              expiresAt,
+              createdAt: api.now(),
+            },
+            context,
           );
 
           return {

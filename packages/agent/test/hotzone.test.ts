@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { createRegistry, type Registry } from "@earendil-works/pi-durable";
@@ -115,6 +115,33 @@ describe("HotZone", () => {
     }
   });
 
+  it("replaces the old extension when a module exports a new name", async () => {
+    const dir = makeHotDir();
+    try {
+      const registry = createRegistry();
+      const zone = new HotZone({ registry, hotDir: dir });
+      const file = join(dir, "renamed.ts");
+      writeFileSync(file, moduleSource("hot-old", "hot_old"));
+      utimesSync(file, 100, 100);
+      await zone.reload();
+
+      writeFileSync(
+        file,
+        moduleSource("hot-new", "hot_new").replace(
+          "export default defineExtension(",
+          "export const createPlugin = async () => defineExtension(",
+        ),
+      );
+      utimesSync(file, 200, 200);
+      const status = await zone.reload();
+      assert.deepEqual(status.errors, []);
+      assert.deepEqual(status.installed, ["hot-new"]);
+      assert.deepEqual(toolNames(registry), ["hot_new"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("is a no-op when the hot directory does not exist", async () => {
     const registry = createRegistry();
     const zone = new HotZone({ registry, hotDir: join(here, "does-not-exist-hotzone") });
@@ -124,16 +151,21 @@ describe("HotZone", () => {
     assert.deepEqual(status.installed, []);
   });
 
-  it("force reload re-imports an unchanged module", async () => {
+  it("force reload re-imports a module even when its mtime is unchanged", async () => {
     const dir = makeHotDir();
     try {
       const registry = createRegistry();
       const zone = new HotZone({ registry, hotDir: dir });
-      writeFileSync(join(dir, "same.ts"), moduleSource("hot-same", "hot_same"));
+      const file = join(dir, "same.ts");
+      writeFileSync(file, moduleSource("hot-same", "hot_same"));
+      utimesSync(file, 100, 100);
       await zone.reload();
+
+      writeFileSync(file, moduleSource("hot-same", "hot_reloaded"));
+      utimesSync(file, 100, 100);
       const forced = await zone.reload(true);
       assert.deepEqual(forced.reloaded, ["same.ts"]);
-      assert.deepEqual(toolNames(registry), ["hot_same"]);
+      assert.deepEqual(toolNames(registry), ["hot_reloaded"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

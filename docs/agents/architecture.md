@@ -36,22 +36,51 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 
 ## Post-Boot Wake-Ups
 
-A turn can be queued to survive a restart instead of being lost to it:
+A turn can be queued to run after the next boot. `phoenix_queue_wakeup` writes the
+compatibility file `runtime/data/wake-up.json`. On boot the worker imports wake-ups, rollback,
+swap and broker notices by stable event ID. The import receipt and a background
+`phoenix.boot_notice` task commit together before the matching file is acknowledged.
 
-- `phoenix_queue_wakeup({ prompt, reason?, delaySeconds? })` writes `runtime/data/wake-up.json` (`WakeupNotice` in `packages/core/src/ipc.ts`).
-- On boot, `handlePostBootNotices()` consumes it **after** the rollback / swap / rebuild notices, deletes the file, notifies `⏰ Wake-up (…)`, and runs `prompt(notice.prompt, { requestId: "wakeup:<requestedAt>" })` as the owner conversation, then posts the answer.
-- This is the same hook the rollback path uses to feed crash diagnostics back into a turn; it is deterministic (no polling) and durable (the file survives swaps, restarts and container rebuilds).
-- Recurring work still belongs in durable cron (`/cron`, `@every 30s`+) — a wake-up fires once per boot.
+The task checkpoints its deadline and admits any owner prompt together with a
+`SubmissionSettled` wait. On restart the task continues from its checkpoint. Telegram notices and
+answers use the existing delivery queue with stable IDs for each notice and answer. Recurring
+work uses durable cron.
 
 ## Sessions & Subagents
 
-Sessions are conversations plus a durable store (`SessionsDoc`), keyed `agent:<agent>:<session>` — `agent:main:main` for the owner conversation, `agent:main:subagent-<slug>` for delegated work. `SessionManager` (`packages/agent/src/sessions.ts`) creates/lists/steers/closes them; the tools (`phoenix_sessions`, `subagent_spawn`, `subagent_steer`, `subagent_close`) and `/agents`, `/agent <key> <message>` are the surfaces. Subagents are created with `cwd` = staging slot and a tool filter that strips swap/rebuild — only `main` deploys. Each session is driven by a durable `phoenix.subagent` task (budget gate → staging lease → submit → settle → usage accounting → report delivered to `main` as a follow-up turn), so work survives swaps and rebuilds. A reusable warm worker (`agent:main:subagent-worker`) is compacted when idle above an absolute token threshold (`lastCompactedAt` records it; the run summary is preserved); `SessionLeaseDoc` keeps exactly one writer on the staging slot; retention (`sessions.retention`, `planSessionPrune`) archives then deletes idle sessions by age and size while protecting `main`, the warm worker and any `keep` glob; owner-role sessions other than `main` cannot write persona files or memory. Details and owner decisions: [sessions.md](sessions.md).
+A Phoenix session is a conversation plus operator metadata in `SessionsDoc`, keyed by names such
+as `agent:main:main` and `agent:main:subagent-<slug>`. The `phoenix.subagent` background task
+owns newly spawned delegated conversations. It submits with a task-scoped ID, waits on
+`SubmissionSettled`, then records accounting and admits the owner's report in a harness
+transaction. The owner can close a detached worker explicitly. A boot repair admits pending
+reports stored by the earlier worker. See [sessions.md](sessions.md) for role, quota, cancellation,
+warm-worker and retention policy.
+
+## Approval and Harness Recovery
+
+Tool approvals park through Pi Durable's `beforeTool` signal gate. Phoenix stores each question's
+stable ID, tool identity and deadline in the harness, then dispatches the prompt after the task
+parks. Reopening rebuilds the pending projection so an unexpired Telegram button can resolve the
+same question. Host-side deploy approval remains separate.
+
+When Pi Durable reports `storage_failed`, the worker stops readiness and exits through normal
+shutdown so the watchdog can reopen the harness in a new worker. Phoenix uses
+`afterFailedRun: "continue"` so queued follow-ups can proceed after a failed turn.
+
+## MCP Tool Bridge
+
+Pi MCP handles stdio startup, request handling, and paginated tool discovery. A missing executable
+appears as a disconnected server in `/mcp` status. Phoenix owns server configuration and maps
+discovered tools into the Durable registry.
 
 ## Hot Zone (In-Place Tool Modules)
 
 `packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:
 
-- `HotZone` (`packages/agent/src/hotzone.ts`) scans the directory, skips files whose `mtimeMs` is unchanged, imports the rest with `?v=<mtime>` cache-busting, and installs the exported `Extension` (`Registry.install` replaces an extension by name, so no duplicates).
+- Normal scans skip unchanged file timestamps. The shared extension loader uses a fresh ESM import
+  revision for every reload, including a forced reload with the same timestamp.
+- The registry replaces extensions under the same name. When an extension is renamed successfully,
+  the loader retires the previous registration.
 - Failures are isolated: a module that throws or exports no `Extension` keeps the **previous version serving** and is reported in `phoenix_status` → `hotZone.errors`. Deleted files are uninstalled.
 - Reload points: boot, before every prompt (a `stat` scan of a tiny dir), and `/plugins reload`.
 - Write-scope exception: the file tools may write `<liveDir>/packages/agent/src/hot/**` (`ToolAccessContext.hotDirs`). This is the one sanctioned mutation of the live slot — validated on import, previous version kept on failure.

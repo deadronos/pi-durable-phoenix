@@ -31,7 +31,11 @@ Check the reported slot and generation against the activation output. Watchdog c
 - The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in the host Git metadata directory. A commit SHA must be reachable from `origin/main` and match the actual checkout after the fast-forward. Restart any existing host broker watcher when upgrading so it uses the host approval workflow.
 - Host approvals run one deploy at a time. If the broker was forcibly terminated, inspect the current container and slot before removing the empty `phoenix-broker/deploy-active` directory under the host Git directory.
 - With slot updates enabled, the broker preserves the previous slot, stages the new agent while the service is stopped, and checks readiness for the activated slot and generation. On failure it restores the prior slot and image, then waits for the restored worker before reporting a rollback.
-- Docker health checks require a fresh heartbeat for the live worker. The dashboard remains available while the worker is down.
+- Readiness requires a fresh heartbeat from the live worker in the expected slot and generation.
+  An unreadable heartbeat fails readiness immediately. The watchdog gives an established worker
+  until the stale deadline before killing it. The dashboard can still serve during recovery.
+- Keep the worker heartbeat timer referenced in headless mode so the process stays alive without
+  Telegram polling. Write heartbeat files atomically, including in test fixtures.
 
 ## Agent Docs in the Image and in Slots
 
@@ -47,3 +51,42 @@ Check the reported slot and generation against the activation output. Watchdog c
 - **No `.git` in `/app`:** The Docker image copies source files without `.git`. `deploy-report.ts` resolves git metadata from the workspace clone under `PHOENIX_WORKSPACE_DIR` (`/home/phoenix/workspace/pi-durable-phoenix`), probing one directory level down.
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`), `phoenix_home` (`/home/phoenix`), `phoenix_opt` (`/opt/phoenix`), `phoenix_pnpm_store` (`/pnpm-store`). Rebuilding the image leaves the persistent slots in place. Use the staged redeploy above to update agent code and toolchain while preserving the previous slot. `bootstrap.ts --force` replaces both slots and is reserved for an intentional reset.
 - **Custom system packages:** Persist container `apt` installs in `/app/runtime/data/init.sh` (replayed by `deploy/entrypoint.sh` on boot) or add to `deploy/apt-packages.txt`.
+
+## Optional Pi Env Workspace Pilot
+
+The [Compose overlay](../../docker-compose.pi-env.yml) adds an SSH execution service on a private
+network with no published port. Use the base Compose file with this overlay. The Tailscale overlay
+uses shared network mode and requires separate network wiring. The runner mounts its workspace,
+host keys, and an authorized public key. Keep provider and Telegram credentials and the harness
+database on the Phoenix side.
+
+1. Generate a dedicated SSH keypair. Set `PHOENIX_PI_ENV_PUBLIC_KEY_FILE` to the host's public key
+   path and start `phoenix-pi-exec` with the overlay. Keep the private key in the controller only,
+   readable by the `phoenix` OS user with mode 0600.
+2. Read the host public key from the runner at
+   `/var/lib/pi-env-host-keys/ssh_host_ed25519_key.pub` through the trusted Docker control plane.
+   Put its key type and public key in a controller-side known-hosts file prefixed with
+   `phoenix-pi-env`. Preserve the runner's host-key volume across recreates.
+3. Stage and activate this worker version using the normal release procedure. Configure the
+   controller with these variables. The two key paths are paths inside the controller container.
+
+   | Variable                          | Pilot value                                                                                             |
+   | --------------------------------- | ------------------------------------------------------------------------------------------------------- |
+   | `PHOENIX_PI_ENV_HOST`             | `phoenix-pi-exec`                                                                                       |
+   | `PHOENIX_PI_ENV_USER`             | `worker`                                                                                                |
+   | `PHOENIX_PI_ENV_CONVERSATION_ID`  | `root` or the explicit positive conversation ID under test                                              |
+   | `PHOENIX_PI_ENV_LOCAL_CWD`        | The selected conversation's exact current cwd, such as `/app/runtime/slots/green` when green is staging |
+   | `PHOENIX_PI_ENV_REMOTE_CWD`       | `/workspace`                                                                                            |
+   | `PHOENIX_PI_ENV_IDENTITY_FILE`    | Absolute path to the dedicated private key                                                              |
+   | `PHOENIX_PI_ENV_KNOWN_HOSTS_FILE` | Absolute path to the pinned known-hosts file                                                            |
+   | `PHOENIX_PI_ENV_PORT`             | Optional, defaults to `22`                                                                              |
+
+4. Confirm a built-in shell or file tool reads and writes in the runner, and confirm the worker
+   remains healthy. Update the local cwd guard if a slot swap moves the selected workspace. A guard
+   mismatch or SSH failure fails the selected tool call. Remove `PHOENIX_PI_ENV_HOST` and restart
+   to return to local execution.
+
+The pilot routes built-in tools that use `ExecutionEnv`. Custom tools that call Node directly,
+trusted extension imports, the watchdog and host deployment still run on the controller. Promote
+candidate extensions through the existing trusted release path. The default deployment uses local
+execution.

@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
 import type { PhoenixConfigStore } from "@pi-phoenix/core";
+import { isExtensionModule, loadExtension, replaceExtension } from "./extension-loader.ts";
 
 export interface PluginLoadResult {
   loaded: string[];
@@ -20,17 +20,6 @@ interface PluginEntry {
   entryPath: string;
 }
 
-const VALID_EXTS = new Set([".ts", ".mts", ".js", ".mjs"]);
-
-function isValidExtension(value: unknown): value is Extension {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { name?: unknown }).name === "string" &&
-    (value as { name: string }).name.trim().length > 0
-  );
-}
-
 function discoverPlugins(pluginsDir: string): PluginEntry[] {
   if (!existsSync(pluginsDir)) return [];
   const entries: PluginEntry[] = [];
@@ -39,7 +28,7 @@ function discoverPlugins(pluginsDir: string): PluginEntry[] {
     if (dirent.name.startsWith(".") || dirent.name === "node_modules") continue;
     const full = join(pluginsDir, dirent.name);
 
-    if (dirent.isFile() && VALID_EXTS.has(extname(dirent.name))) {
+    if (dirent.isFile() && isExtensionModule(dirent.name)) {
       const id = basename(dirent.name, extname(dirent.name));
       entries.push({ id, entryPath: full });
       continue;
@@ -103,35 +92,17 @@ export class PluginManager {
     }
 
     // Load or hot-reload discovered plugins
-    const cacheBust = Date.now();
     for (const entry of discovered) {
       try {
-        const url = `${pathToFileURL(entry.entryPath).href}?v=${cacheBust}`;
-        const mod = (await import(url)) as {
-          default?: unknown;
-          extension?: unknown;
-          createPlugin?: () => unknown | Promise<unknown>;
-        };
-
-        let candidate: unknown = mod.extension ?? mod.default;
-        if (typeof mod.createPlugin === "function") {
-          candidate = await mod.createPlugin();
-        } else if (typeof candidate === "function") {
-          candidate = await (candidate as () => unknown | Promise<unknown>)();
-        }
-
-        if (!isValidExtension(candidate)) {
+        const candidate = await loadExtension(entry.entryPath);
+        if (candidate === undefined) {
           errors.push(
             `Plugin "${entry.id}" did not export a valid Pi Durable Extension (missing .name).`,
           );
           continue;
         }
 
-        const prev = this.installed.get(entry.id);
-        if (prev !== undefined && prev.name !== candidate.name) {
-          this.registry.uninstall(prev);
-        }
-        this.registry.install(candidate);
+        replaceExtension(this.registry, candidate, this.installed.get(entry.id));
         this.installed.set(entry.id, candidate);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
