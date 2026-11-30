@@ -31,7 +31,11 @@ Check the reported slot and generation against the activation output. Watchdog c
 - The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in the host Git metadata directory. A commit SHA must be reachable from `origin/main` and match the actual checkout after the fast-forward. Restart any existing host broker watcher when upgrading so it uses the host approval workflow.
 - Host approvals run one deploy at a time. If the broker was forcibly terminated, inspect the current container and slot before removing the empty `phoenix-broker/deploy-active` directory under the host Git directory.
 - With slot updates enabled, the broker preserves the previous slot, stages the new agent while the service is stopped, and checks readiness for the activated slot and generation. On failure it restores the prior slot and image, then waits for the restored worker before reporting a rollback.
-- Docker health checks require a fresh heartbeat for the live worker. The dashboard remains available while the worker is down.
+- Readiness requires a fresh heartbeat from the live worker in the expected slot and generation.
+  An unreadable heartbeat fails readiness immediately. The watchdog gives an established worker
+  until the stale deadline before killing it. The dashboard can still serve during recovery.
+- Keep the worker heartbeat timer referenced in headless mode so the process stays alive without
+  Telegram polling. Write heartbeat files atomically, including in test fixtures.
 
 ## Agent Docs in the Image and in Slots
 

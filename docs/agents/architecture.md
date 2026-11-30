@@ -67,11 +67,20 @@ When Pi Durable reports `storage_failed`, the worker stops readiness and exits t
 shutdown so the watchdog can reopen the harness in a new worker. Phoenix uses
 `afterFailedRun: "continue"` so queued follow-ups can proceed after a failed turn.
 
+## MCP Tool Bridge
+
+Pi MCP handles stdio startup, request handling, and paginated tool discovery. A missing executable
+appears as a disconnected server in `/mcp` status. Phoenix owns server configuration and maps
+discovered tools into the Durable registry.
+
 ## Hot Zone (In-Place Tool Modules)
 
 `packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:
 
-- `HotZone` (`packages/agent/src/hotzone.ts`) scans the directory, skips files whose `mtimeMs` is unchanged, imports the rest with `?v=<mtime>` cache-busting, and installs the exported `Extension` (`Registry.install` replaces an extension by name, so no duplicates).
+- Normal scans skip unchanged file timestamps. The shared extension loader uses a fresh ESM import
+  revision for every reload, including a forced reload with the same timestamp.
+- The registry replaces extensions under the same name. When an extension is renamed successfully,
+  the loader retires the previous registration.
 - Failures are isolated: a module that throws or exports no `Extension` keeps the **previous version serving** and is reported in `phoenix_status` → `hotZone.errors`. Deleted files are uninstalled.
 - Reload points: boot, before every prompt (a `stat` scan of a tiny dir), and `/plugins reload`.
 - Write-scope exception: the file tools may write `<liveDir>/packages/agent/src/hot/**` (`ToolAccessContext.hotDirs`). This is the one sanctioned mutation of the live slot — validated on import, previous version kept on failure.

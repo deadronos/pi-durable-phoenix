@@ -28,7 +28,7 @@
 - Run `pnpm check`, `pnpm docs:check`, and `pnpm test` before opening a PR.
 - Update the matching `docs/agents/*.md` file in the same PR whenever behavior, architecture, toolchain, or deployment changes.
 
-## Durable Store & Task Rules (promoted from learnings)
+## Durable Store & Task Rules
 
 - `defineDoc<T extends JsonObject>` rejects `interface` record types — declare stored records and
   their nested objects as **type aliases**, otherwise `Record<string, X>` fails the constraint.

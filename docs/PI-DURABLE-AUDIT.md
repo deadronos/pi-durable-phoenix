@@ -2,6 +2,11 @@
 
 **2026-11-30 · Phoenix `3c1ed86` · Pi Durable `1.7.0`**
 
+This audit records the checkout before the changes for
+[#48](https://github.com/deadronos/pi-durable-phoenix/issues/48). For the implemented workflows and
+pilot setup, see the [architecture guide](agents/architecture.md) and
+[deployment guide](agents/deploy-and-runtime.md).
+
 Phoenix already delegates the agent loop, conversation history, model retries, tool execution,
 compaction, and crash recovery to Pi Durable. It uses much of the core API. The clearest
 reimplementation is the MCP client. The largest architectural gap is that several Phoenix workflows
