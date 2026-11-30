@@ -1,6 +1,6 @@
 # Architecture
 
-For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md). Before adding a new mechanism, check [pi-durable-alignment.md](pi-durable-alignment.md) — most of what Phoenix needs already exists upstream.
+For the pictures — container topology, deploy lifecycle, the agent loop, tool exposure and durable state — see [architecture-map.md](architecture-map.md). For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md). Before adding a new mechanism, check [pi-durable-alignment.md](pi-durable-alignment.md) — most of what Phoenix needs already exists upstream.
 
 ## Workspace Packages
 
