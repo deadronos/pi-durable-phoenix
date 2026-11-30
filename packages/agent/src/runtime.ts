@@ -14,10 +14,12 @@ import {
   type ConversationId,
   type Extension,
   Harness,
+  hook,
   type LiveState,
   ROOT_CONVERSATION_ID,
   type Storage,
   type TaskId,
+  ToolTask,
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
@@ -64,7 +66,11 @@ import {
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
+  describeToolUsage,
+  summarizeToolUsage,
+  ToolUsageDoc,
   type ToolExposurePolicy,
+  type ToolUsageState,
 } from "@pi-phoenix/core";
 import {
   ApprovalManager,
@@ -190,6 +196,7 @@ export interface PhoenixRuntime {
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
   thinking(): ThinkingResolution;
   toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
+  toolUsage(): Promise<string | null>;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -432,6 +439,23 @@ export async function createPhoenixRuntime(
     if (skillManager === undefined) throw new Error("Skills are not ready yet.");
     return skillManager;
   };
+  // Tool-call counters (#66): memory only, flushed by the heartbeat pass. A commit per tool call
+  // would add durable writes to every single call, which is not worth a diagnostic metric.
+  const toolCounters: ToolUsageState = { calls: {}, nested: {}, updatedAt: 0 };
+  const toolUsageExtension = defineExtension({
+    name: "phoenix-tool-usage",
+    hooks: [
+      hook(ToolTask, {
+        beforeTool: (call) => {
+          const bucket = call.parent === undefined ? toolCounters.calls : toolCounters.nested;
+          bucket[call.name] = (bucket[call.name] ?? 0) + 1;
+          toolCounters.updatedAt = Date.now();
+          return undefined;
+        },
+      }),
+    ],
+  });
+
   const skillsExtension = createSkillsExtension(getSkillManager);
 
   let codemodeSandbox: CodemodeSandbox | undefined;
@@ -440,6 +464,7 @@ export async function createPhoenixRuntime(
     defineExtension({ name: "phoenix-boot-notices", tasks: [bootNoticeTask] }),
     memoryExt,
     skillsExtension,
+    toolUsageExtension,
     toolSearchExt,
     approvalExt,
   ];
@@ -661,6 +686,20 @@ export async function createPhoenixRuntime(
       harness.inspect(BACKGROUND_CONTEXT),
     ]);
     return summarizeUsage(usage, inspection.tasks.length);
+  };
+
+  const flushToolUsage = async (): Promise<void> => {
+    if (toolCounters.updatedAt === 0) return;
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(ToolUsageDoc);
+      for (const [name, count] of Object.entries(toolCounters.calls)) {
+        doc.calls[name] = count;
+      }
+      for (const [name, count] of Object.entries(toolCounters.nested)) {
+        doc.nested[name] = count;
+      }
+      doc.updatedAt = toolCounters.updatedAt;
+    }, BACKGROUND_CONTEXT);
   };
 
   const writeUsageSnapshot = async (): Promise<void> => {
@@ -970,6 +1009,23 @@ export async function createPhoenixRuntime(
       return resolveModelThinking(configStore.get());
     },
 
+    async toolUsage() {
+      // Merge the durable counters with what this process has seen since the last flush.
+      const stored = await harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
+      const merged: ToolUsageState = {
+        calls: { ...stored?.calls },
+        nested: { ...stored?.nested },
+        updatedAt: 0,
+      };
+      for (const [name, count] of Object.entries(toolCounters.calls)) {
+        merged.calls[name] = Math.max(merged.calls[name] ?? 0, count);
+      }
+      for (const [name, count] of Object.entries(toolCounters.nested)) {
+        merged.nested[name] = Math.max(merged.nested[name] ?? 0, count);
+      }
+      return describeToolUsage(summarizeToolUsage(merged));
+    },
+
     toolExposure() {
       const exposure = describeToolPolicy(registry.snapshot().installed(), toolPolicy());
       return {
@@ -1091,6 +1147,7 @@ export async function createPhoenixRuntime(
       backupTimer = setInterval(() => {
         maybeRunScheduledBackup();
         void writeUsageSnapshot();
+        void flushToolUsage().catch(() => undefined);
       }, 60_000);
       backupTimer.unref();
     },

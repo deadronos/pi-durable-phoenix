@@ -1,5 +1,12 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  describeToolUsage,
+  summarizeToolUsage,
+  ToolUsageDoc,
+  type ToolUsageState,
+  type ToolUsageSummary,
+} from "./tool-usage.ts";
+export {
   classifyToolExposure,
   describeToolExposure,
   matchesAnyToolPattern,
