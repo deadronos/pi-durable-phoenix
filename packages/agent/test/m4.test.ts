@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import {
+  type AgentConfig,
+  PhoenixConfigStore,
+  pruneBackups,
+  readAuditEvents,
+} from "@pi-phoenix/core";
+import { type ApprovalRequest, checkApprovalRequired } from "../src/approvals.ts";
+import { createPhoenixRuntime } from "../src/runtime.ts";
+
+function makeTempConfig(dir: string): AgentConfig {
+  const dataDir = join(dir, "runtime", "data");
+  const liveDir = join(dir, "live");
+  const stagingDir = join(dir, "staging");
+  const workspaceDir = join(dir, "workspace");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(stagingDir, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  return {
+    telegramBotToken: "test-token",
+    allowedTelegramUserId: 1001,
+    provider: "faux",
+    modelId: "faux-1",
+    dataDir,
+    liveDir,
+    stagingDir,
+    workspaceDir,
+    slot: "blue",
+    generation: 1,
+    heartbeatIntervalMs: 60_000,
+    headless: true,
+  };
+}
+
+describe("M4: Approval Gates, Live Progress, Usage & SQLite Backups", () => {
+  it("parks risky tool calls durably until owner approves or denies via Signal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-m4-approvals-"));
+    let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
+    try {
+      const cfg = makeTempConfig(dir);
+      const store = new PhoenixConfigStore(cfg);
+      store.update((prev) => ({
+        ...prev,
+        approvals: {
+          enabled: true,
+          timeoutSeconds: 60,
+          tools: ["current_time"],
+          bashPatterns: ["\\bgit\\s+push\\b.*--force"],
+        },
+      }));
+
+      // Verify pattern matching helper
+      const bashMatch = checkApprovalRequired(
+        "bash",
+        { command: "git push origin main --force" },
+        store.get(),
+      );
+      assert.equal(bashMatch.required, true);
+      const bashSafe = checkApprovalRequired("bash", { command: "git status" }, store.get());
+      assert.equal(bashSafe.required, false);
+
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+
+      const seenToolResults: string[] = [];
+      faux.setResponses([
+        // Run 1: approved
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        (ctx) => {
+          const last = ctx.messages[ctx.messages.length - 1] as { content?: { text?: string }[] };
+          seenToolResults.push(last?.content?.[0]?.text ?? "");
+          return fauxAssistantMessage("Time approved.");
+        },
+        // Run 2: denied
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        (ctx) => {
+          const last = ctx.messages[ctx.messages.length - 1] as { content?: { text?: string }[] };
+          seenToolResults.push(last?.content?.[0]?.text ?? "");
+          return fauxAssistantMessage("Time denied.");
+        },
+      ]);
+
+      const requests: ApprovalRequest[] = [];
+      let nextAllow = true;
+      runtime = await createPhoenixRuntime({
+        config: cfg,
+        models,
+        onSwapRequested: () => undefined,
+        onApprovalRequested: async (req) => {
+          requests.push(req);
+          await runtime!.resolveApproval(
+            req.requestId,
+            nextAllow,
+            "1001",
+            nextAllow ? undefined : "nope",
+          );
+        },
+      });
+
+      // 1. Approve flow
+      const progressEvents: string[] = [];
+      const reply1 = await runtime.prompt("Check time", {
+        requestId: "ap-1",
+        onProgress: (status) => progressEvents.push(status),
+      });
+      assert.equal(reply1, "Time approved.");
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0]?.toolName, "current_time");
+      assert.ok(seenToolResults[0] && !seenToolResults[0].includes("denied"));
+      assert.ok(progressEvents.length > 0, "Expected live progress updates during prompt");
+
+      // 2. Deny flow
+      nextAllow = false;
+      const reply2 = await runtime.prompt("Check time again", { requestId: "ap-2" });
+      assert.equal(reply2, "Time denied.");
+      assert.equal(requests.length, 2);
+      assert.match(seenToolResults[1] ?? "", /denied by owner approval gate: nope/i);
+
+      // 3. Usage snapshot written & readable
+      const usage = await runtime.getUsage();
+      assert.ok(typeof usage.totals.totalTokens === "number");
+      assert.ok(existsSync(join(cfg.dataDir, "usage-snapshot.json")));
+    } finally {
+      await runtime?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("creates online SQLite VACUUM INTO backups, prunes retention, and logs audit events", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-m4-backups-"));
+    let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
+    try {
+      const cfg = makeTempConfig(dir);
+      const store = new PhoenixConfigStore(cfg);
+      store.update((prev) => ({
+        ...prev,
+        backups: { enabled: true, intervalHours: 24, retainCount: 2 },
+      }));
+
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage("Backed up!")]);
+
+      runtime = await createPhoenixRuntime({
+        config: cfg,
+        models,
+        onSwapRequested: () => undefined,
+      });
+
+      await runtime.prompt("Hello before backup", { requestId: "bk-1" });
+
+      const b1 = runtime.createBackup();
+      assert.ok(existsSync(b1.path));
+      assert.ok(b1.sizeBytes > 0);
+
+      // Create two more with tiny delay so timestamps differ
+      await new Promise((r) => setTimeout(r, 15));
+      const b2 = runtime.createBackup();
+      await new Promise((r) => setTimeout(r, 15));
+      const b3 = runtime.createBackup();
+
+      assert.ok(existsSync(b3.path));
+      const backups = runtime.listBackups();
+      assert.equal(backups.length, 2, "Expected retainCount=2 to prune oldest backup");
+      assert.equal(backups[0]?.name, b3.name);
+      assert.equal(backups[1]?.name, b2.name);
+
+      // Extra prune call with retainCount=1
+      const pruned = pruneBackups(join(dir, "runtime", "backups"), 1);
+      assert.equal(pruned.length, 1);
+
+      const audit = readAuditEvents(join(cfg.dataDir, "deploy-history.jsonl"), 10);
+      assert.ok(audit.length >= 3);
+      assert.equal(audit[0]?.type, "backup");
+    } finally {
+      await runtime?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

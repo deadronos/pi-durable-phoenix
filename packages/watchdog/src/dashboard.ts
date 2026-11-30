@@ -1,7 +1,14 @@
 import { timingSafeEqual } from "node:crypto";
+import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import {
+  createWatchdogSqliteBackup,
+  listWatchdogBackups,
+  readWatchdogAudit,
+  resolveBackupDownloadPath,
+} from "./audit-backups.ts";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
 import {
   clearOpenCodeAuth,
@@ -352,6 +359,77 @@ export function createDashboardServer(
         supervisor.appendExternalLog(line);
       });
       sendJson(res, result.started ? 202 : (result.statusCode ?? 400), result);
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/usage") {
+      const usagePath = join(supervisor.paths.dataDir, "usage-snapshot.json");
+      const usage = readJsonIfExists<Record<string, unknown>>(usagePath) ?? null;
+      sendJson(res, 200, { usage });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/audit") {
+      const limitParam = Number.parseInt(url.searchParams.get("limit") ?? "30", 10);
+      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 200) : 30;
+      const events = readWatchdogAudit(supervisor.paths.dataDir, limit);
+      sendJson(res, 200, { events });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/backups") {
+      const backups = listWatchdogBackups(supervisor.paths.runtimeDir).map((b) => ({
+        name: b.name,
+        sizeBytes: b.sizeBytes,
+        createdAt: b.createdAt,
+      }));
+      sendJson(res, 200, { backups });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/actions/backup") {
+      try {
+        const cfg = readJsonIfExists<{ backups?: { retainCount?: number } }>(
+          join(supervisor.paths.dataDir, "phoenix.config.json"),
+        );
+        const retainCount = cfg?.backups?.retainCount ?? 7;
+        const created = createWatchdogSqliteBackup(
+          supervisor.paths.dataDir,
+          supervisor.paths.runtimeDir,
+          retainCount,
+        );
+        supervisor.appendExternalLog(
+          `[watchdog] Created SQLite backup ${created.name} (${Math.round(created.sizeBytes / 1024)} KiB).`,
+        );
+        sendJson(res, 201, {
+          ok: true,
+          backup: {
+            name: created.name,
+            sizeBytes: created.sizeBytes,
+            createdAt: created.createdAt,
+          },
+        });
+      } catch (err) {
+        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    if (method === "GET" && url.pathname.startsWith("/api/backups/")) {
+      const requested = decodeURIComponent(url.pathname.slice("/api/backups/".length));
+      const filePath = resolveBackupDownloadPath(supervisor.paths.runtimeDir, requested);
+      if (!filePath) {
+        sendJson(res, 404, { error: "Backup not found" });
+        return;
+      }
+      const stat = statSync(filePath);
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(stat.size),
+        "content-disposition": `attachment; filename="${requested}"`,
+        "cache-control": "no-store",
+      });
+      createReadStream(filePath).pipe(res);
       return;
     }
 

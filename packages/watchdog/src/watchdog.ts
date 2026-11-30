@@ -2,6 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { appendWatchdogAudit } from "./audit-backups.ts";
 import { bootstrapSlots } from "./bootstrap.ts";
 import { createDashboardServer, type DashboardServer } from "./dashboard.ts";
 import {
@@ -355,6 +356,14 @@ export class WatchdogSupervisor {
     this.log(
       `Executing atomic swap: "${fromSlot}" -> "${toSlot}" (gen ${nextGeneration}): ${reason}`,
     );
+    appendWatchdogAudit(this.paths.dataDir, {
+      timestamp: new Date().toISOString(),
+      type: "swap",
+      slot: toSlot,
+      generation: nextGeneration,
+      summary: `Swap ${fromSlot} -> ${toSlot} (gen ${nextGeneration}): ${reason}`,
+      details: { fromSlot, toSlot, reason },
+    });
     this.spawnActiveSlot();
   }
 
@@ -445,9 +454,23 @@ export class WatchdogSupervisor {
             this.log(
               `Slot "${activeSlot}" (gen ${generation}) passed health check and is now lastKnownGoodSlot.`,
             );
+            appendWatchdogAudit(this.paths.dataDir, {
+              timestamp: new Date().toISOString(),
+              type: "boot",
+              slot: activeSlot,
+              generation,
+              summary: `Slot "${activeSlot}" (gen ${generation}) promoted to lastKnownGoodSlot`,
+            });
             this.pendingSwap = undefined;
           } else {
             this.log(`Slot "${activeSlot}" (gen ${generation}) is healthy (pid=${spawnedPid}).`);
+            appendWatchdogAudit(this.paths.dataDir, {
+              timestamp: new Date().toISOString(),
+              type: "boot",
+              slot: activeSlot,
+              generation,
+              summary: `Slot "${activeSlot}" (gen ${generation}) booted healthy (pid=${spawnedPid})`,
+            });
           }
           this.emitStatus();
           return;
@@ -554,6 +577,14 @@ export class WatchdogSupervisor {
       this.log(
         `ROLLBACK: switching symlink back to "${restoreSlot}" (gen ${this.state.generation}).`,
       );
+      appendWatchdogAudit(this.paths.dataDir, {
+        timestamp: new Date().toISOString(),
+        type: "rollback",
+        slot: restoreSlot,
+        generation: this.state.generation,
+        summary: `Rollback ${exitedSlot} -> ${restoreSlot}: ${reason}`,
+        details: { failedSlot: exitedSlot, restoredSlot: restoreSlot, reason },
+      });
       this.spawnActiveSlot();
       return;
     }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { createDashboardServer } from "../src/dashboard.ts";
 import { getWatchdogPaths } from "../src/state.ts";
@@ -195,6 +196,48 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         };
         assert.equal(cfgResp.config.model.modelId, "deepseek-v4.1-flash");
         assert.equal(cfgResp.config.personas.defaultPersona, "main");
+
+        // 8. GET /api/audit contains boot and swap entries
+        const auditRes = await fetch(`${baseUrl}/api/audit?limit=20`);
+        assert.equal(auditRes.status, 200);
+        const auditData = (await auditRes.json()) as { events: { type: string }[] };
+        assert.ok(auditData.events.some((e) => e.type === "swap"));
+        assert.ok(auditData.events.some((e) => e.type === "boot"));
+
+        // 9. GET /api/usage returns snapshot
+        const usageRes = await fetch(`${baseUrl}/api/usage`);
+        assert.equal(usageRes.status, 200);
+
+        // 10. POST /api/actions/backup + GET /api/backups + download
+        const db = new DatabaseSync(join(runtimeDir, "data", "agent.sqlite"));
+        db.exec("CREATE TABLE IF NOT EXISTS test_kv (k TEXT PRIMARY KEY, v TEXT);");
+        db.exec("INSERT OR REPLACE INTO test_kv VALUES ('hello', 'phoenix');");
+        db.close();
+
+        const bkPost = await fetch(`${baseUrl}/api/actions/backup`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert.equal(bkPost.status, 201);
+        const bkCreated = (await bkPost.json()) as { ok: boolean; backup: { name: string } };
+        assert.equal(bkCreated.ok, true);
+
+        const bkList = await fetch(`${baseUrl}/api/backups`);
+        assert.equal(bkList.status, 200);
+        const bkListData = (await bkList.json()) as { backups: { name: string }[] };
+        assert.ok(bkListData.backups.some((b) => b.name === bkCreated.backup.name));
+
+        const bkDownload = await fetch(
+          `${baseUrl}/api/backups/${encodeURIComponent(bkCreated.backup.name)}`,
+        );
+        assert.equal(bkDownload.status, 200);
+        const bytes = new Uint8Array(await bkDownload.arrayBuffer());
+        assert.ok(bytes.byteLength > 0);
+
+        // Path traversal attempt is rejected
+        const badDownload = await fetch(`${baseUrl}/api/backups/..%2Fdeploy-state.json`);
+        assert.equal(badDownload.status, 404);
       } finally {
         if (prevAuthPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
         else process.env.PHOENIX_OPENCODE_AUTH_PATH = prevAuthPath;

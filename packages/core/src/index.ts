@@ -1,3 +1,12 @@
+export {
+  appendAuditEvent,
+  type AuditEvent,
+  type BackupEntry,
+  createSqliteBackup,
+  listBackups,
+  pruneBackups,
+  readAuditEvents,
+} from "./backups.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
   type DeployState,
