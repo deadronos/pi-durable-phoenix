@@ -116,16 +116,27 @@ describe("Phoenix skills", () => {
     try {
       const config = makeTempConfig(dir);
       const secret = "ghp_abcdefghijklmnop";
+      const email = "alice@example.test";
+      const ssn = "123-45-6789";
       const { faux, models } = fakeModels();
       faux.setResponses([
-        fauxAssistantMessage(fauxToolCall("unavailable_deploy_probe", { token: secret }), {
-          stopReason: "toolUse",
-        }),
+        fauxAssistantMessage(
+          fauxToolCall("unavailable_deploy_probe", {
+            token: secret,
+            email,
+            cookie: "session=private",
+            ssn,
+            fullName: "Alice Example",
+          }),
+          { stopReason: "toolUse" },
+        ),
         fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
         fauxAssistantMessage(fauxToolCall("memory_search", { query: "deploy recovery" }), {
           stopReason: "toolUse",
         }),
-        fauxAssistantMessage("Verified: the recovered deploy workflow completed successfully."),
+        fauxAssistantMessage(
+          "Verified: Alice Example completed the recovered workflow successfully.",
+        ),
       ]);
 
       const runtime = await createPhoenixRuntime({
@@ -147,8 +158,11 @@ describe("Phoenix skills", () => {
         assert.match(content, /unavailable_deploy_probe/);
         assert.match(content, /current_time/);
         assert.match(content, /memory_search/);
-        assert.match(content, /\[redacted:ghp_…mnop\]/);
+        assert.match(content, /\[redacted-field\]/);
         assert.doesNotMatch(content, new RegExp(secret));
+        assert.doesNotMatch(content, /alice@example\.test/);
+        assert.doesNotMatch(content, /123-45-6789/);
+        assert.doesNotMatch(content, /Alice Example/);
 
         const approved = await runtime.approveSkillDraft(draft.id, "deploy-recovery");
         assert.equal(approved.name, "deploy-recovery");
@@ -157,6 +171,43 @@ describe("Phoenix skills", () => {
           readFileSync(join(config.workspaceDir!, "skills", "deploy-recovery", "SKILL.md"), "utf8"),
           /Known failure modes/,
         );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps queued skill captures isolated by submission transcript range", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-concurrent-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = fakeModels();
+      const qualifyingResponses = () => [
+        fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("memory_search", { query: "probe" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("Verified: checks passed."),
+      ];
+      faux.setResponses([...qualifyingResponses(), ...qualifyingResponses()]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const first = runtime.prompt("First workflow", { requestId: "capture:first" });
+        const second = runtime.prompt("Second workflow", {
+          requestId: "capture:second",
+          whenBusy: "followUp",
+        });
+        const replies = await Promise.all([first, second]);
+        assert.ok(replies.every((reply) => reply.includes("Drafted a reusable workflow")));
+        assert.equal((await runtime.listSkillDrafts()).length, 2);
       } finally {
         await runtime.close();
       }

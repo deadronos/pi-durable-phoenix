@@ -748,9 +748,6 @@ export async function createPhoenixRuntime(
     // Sync model/thinkingLevel/maxTurns dynamically from hot-reloaded phoenix.config.json
     const roleSnap = await harness.snapshot(ConversationRoleDoc, target.id, BACKGROUND_CONTEXT);
     const role = roleSnap?.role ?? (target.id === ROOT_CONVERSATION_ID ? "owner" : "guest");
-    if (role === "owner") {
-      skills.beginCapture(target.id);
-    }
     const userRule =
       roleSnap?.userId !== undefined ? behavior.roles.users[String(roleSnap.userId)] : undefined;
     const convCwd = role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
@@ -825,7 +822,7 @@ export async function createPhoenixRuntime(
         let captureOffer = "";
         if (role === "owner") {
           const draft = await skills
-            .finishCapture(target.id, text, BACKGROUND_CONTEXT)
+            .finishCapture(target.id, settled.entry, settled.answer, text, BACKGROUND_CONTEXT)
             .catch((error: unknown) => {
               console.error(
                 "[pi-phoenix] Skill capture failed:",
@@ -849,7 +846,6 @@ export async function createPhoenixRuntime(
       const detail = "detail" in settled && settled.detail ? `: ${settled.detail}` : "";
       return `Run ended without an answer (${reason}${detail}).`;
     } finally {
-      skills.cancelCapture(target.id);
       stopProgressWatch?.();
     }
   };

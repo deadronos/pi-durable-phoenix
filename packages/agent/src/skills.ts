@@ -12,18 +12,16 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
 import {
+  type Cursor,
   type ConversationId,
   defineDoc,
   defineExtension,
   defineTool,
-  hook,
+  type EntryId,
   type Harness,
-  type ToolExecutionResult,
-  type ToolHookCall,
-  ToolTask,
 } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { redactText } from "@pi-phoenix/core";
+import { redactText, textOf } from "@pi-phoenix/core";
 
 export type SkillUsageRecord = {
   useCount: number;
@@ -94,10 +92,6 @@ interface CapturedToolCall {
   failure: string | null;
 }
 
-interface CaptureState {
-  calls: CapturedToolCall[];
-}
-
 export interface SkillManagerOptions {
   harness: Harness;
   skillsDir: string;
@@ -110,6 +104,8 @@ const DEFAULT_MINIMUM_DISTINCT_TOOLS = 3;
 const SKILL_NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 const VERIFICATION_PATTERN =
   /\b(?:verified|verification complete|checks?\s+(?:pass|passed)|tests?\s+(?:pass|passed)|successfully\s+verified)\b/i;
+const SENSITIVE_FIELD_PATTERN =
+  /(?:authorization|cookie|credential|email|phone|private.?key|secret|session|ssn|token|username|password|passwd|api.?key|address|full.?name)/i;
 
 function validateSkillName(name: string): string {
   const normalized = name.trim();
@@ -133,7 +129,29 @@ function redactDraftText(input: string): string {
   return redactText(input)
     .replaceAll(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi, "[redacted-email]")
     .replaceAll(/\b(?:\+?\d[\d ().-]{8,}\d)\b/g, "[redacted-phone]")
+    .replaceAll(/\b\d{3}-\d{2}-\d{4}\b/g, "[redacted-ssn]")
+    .replaceAll(
+      /\b(cookie|set-cookie|sessionid|authorization)(\s*[:=]\s*)([^\s;,]+)/gi,
+      "$1$2[redacted-header]",
+    )
     .replaceAll(/(?:\/home\/|\/Users\/)[^\s"'`]+/g, "[redacted-path]");
+}
+
+function sanitizeDraftValue(value: unknown, key?: string): unknown {
+  if (key !== undefined && SENSITIVE_FIELD_PATTERN.test(key)) {
+    return "[redacted-field]";
+  }
+  if (typeof value === "string") return redactDraftText(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeDraftValue(item));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([childKey, childValue]) => [
+        childKey,
+        sanitizeDraftValue(childValue, childKey),
+      ]),
+    );
+  }
+  return value;
 }
 
 function parseMarkdownSkill(
@@ -169,16 +187,6 @@ function formatInvocationResult(value: unknown): string {
   return JSON.stringify(value, null, 2) ?? "undefined";
 }
 
-function toolFailure(result: ToolExecutionResult): string | null {
-  const diagnostics = result.diagnostics?.filter((item) => item.severity === "error");
-  if (result.isError !== true && (diagnostics === undefined || diagnostics.length === 0)) {
-    return null;
-  }
-  const detail = diagnostics?.map((item) => item.message).join("; ");
-  if (detail) return redactDraftText(detail);
-  return "Tool call failed.";
-}
-
 function writeFileAtomic(path: string, content: string): void {
   const tempPath = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`;
   writeFileSync(tempPath, content, "utf8");
@@ -200,7 +208,6 @@ export class SkillManager {
   private readonly harness: Harness;
   private readonly minimumDistinctTools: number;
   private readonly now: () => number;
-  private readonly captures = new Map<ConversationId, CaptureState>();
 
   constructor(options: SkillManagerOptions) {
     this.skillsDir = resolve(options.skillsDir);
@@ -344,48 +351,86 @@ export class SkillManager {
     return invocation;
   }
 
-  beginCapture(conversationId: ConversationId): void {
-    this.captures.set(conversationId, { calls: [] });
-  }
-
-  cancelCapture(conversationId: ConversationId): void {
-    this.captures.delete(conversationId);
-  }
-
-  recordTool(
-    call: ToolHookCall,
-    result: ToolExecutionResult,
-    conversationId: ConversationId,
-  ): void {
-    const capture = this.captures.get(conversationId);
-    if (capture === undefined || call.name.startsWith("skill_")) return;
-    const failure = toolFailure(result);
-    capture.calls.push({
-      name: call.name,
-      arguments: redactDraftText(JSON.stringify(call.arguments, null, 2)),
-      failed: failure !== null,
-      failure,
-    });
-  }
-
   async finishCapture(
     conversationId: ConversationId,
+    firstEntry: EntryId,
+    lastEntry: EntryId,
     answer: string,
     context: Context,
   ): Promise<SkillDraftSummary | undefined> {
-    const capture = this.captures.get(conversationId);
-    this.captures.delete(conversationId);
-    if (capture === undefined) return undefined;
+    if (!VERIFICATION_PATTERN.test(answer)) return undefined;
+    const conversation = await this.harness.conversation(conversationId, context);
+    if (conversation === undefined) return undefined;
+    const calls: (CapturedToolCall & { id: string })[] = [];
+    const byId = new Map<string, CapturedToolCall & { id: string }>();
+    let cursor: Cursor | undefined;
+    do {
+      const page = await conversation.entries(
+        { minEntryId: firstEntry, maxEntryId: lastEntry, order: "ascending" },
+        100,
+        cursor,
+        context,
+      );
+      for (const entry of page.items) {
+        for (const rawMessage of entry.model ?? []) {
+          const message = rawMessage as {
+            role?: unknown;
+            content?: unknown;
+            toolCallId?: unknown;
+            isError?: unknown;
+          };
+          if (message.role === "assistant" && Array.isArray(message.content)) {
+            for (const rawBlock of message.content) {
+              const block = rawBlock as {
+                type?: unknown;
+                id?: unknown;
+                name?: unknown;
+                arguments?: unknown;
+              };
+              if (
+                block.type !== "toolCall" ||
+                typeof block.id !== "string" ||
+                typeof block.name !== "string" ||
+                block.name.startsWith("skill_")
+              ) {
+                continue;
+              }
+              const call = {
+                id: block.id,
+                name: block.name,
+                arguments: JSON.stringify(sanitizeDraftValue(block.arguments), null, 2),
+                failed: false,
+                failure: null,
+              } satisfies CapturedToolCall & { id: string };
+              calls.push(call);
+              byId.set(call.id, call);
+            }
+          }
+          if (
+            message.role === "toolResult" &&
+            typeof message.toolCallId === "string" &&
+            message.isError === true
+          ) {
+            const call = byId.get(message.toolCallId);
+            if (call !== undefined) {
+              call.failed = true;
+              call.failure =
+                redactDraftText(textOf(message as { content?: readonly unknown[] })).slice(
+                  0,
+                  500,
+                ) || "Tool call failed.";
+            }
+          }
+        }
+      }
+      cursor = page.next;
+    } while (cursor !== undefined);
 
-    const distinctTools = new Set(capture.calls.map((call) => call.name));
-    const firstFailure = capture.calls.findIndex((call) => call.failed);
+    const distinctTools = new Set(calls.map((call) => call.name));
+    const firstFailure = calls.findIndex((call) => call.failed);
     const recovered =
-      firstFailure >= 0 && capture.calls.slice(firstFailure + 1).some((call) => !call.failed);
-    if (
-      distinctTools.size < this.minimumDistinctTools ||
-      !recovered ||
-      !VERIFICATION_PATTERN.test(answer)
-    ) {
+      firstFailure >= 0 && calls.slice(firstFailure + 1).some((call) => !call.failed);
+    if (distinctTools.size < this.minimumDistinctTools || !recovered) {
       return undefined;
     }
 
@@ -401,13 +446,13 @@ export class SkillManager {
     };
     mkdirSync(draftDir, { recursive: true });
 
-    const steps = capture.calls
+    const steps = calls
       .map(
         (call, index) =>
           `${String(index + 1)}. Call \`${call.name}\`${call.failed ? " (failed)" : ""} with:\n\n\`\`\`json\n${call.arguments}\n\`\`\``,
       )
       .join("\n\n");
-    const failures = capture.calls
+    const failures = calls
       .filter((call) => call.failure !== null)
       .map((call) => `- \`${call.name}\`: ${call.failure}`)
       .join("\n");
@@ -435,7 +480,7 @@ export class SkillManager {
         "",
         "## Verification",
         "",
-        answer.trim(),
+        "The original turn explicitly reported successful verification. Re-run the final checks after reproducing these steps.",
         "",
         "## Known failure modes",
         "",
@@ -601,13 +646,5 @@ export function createSkillsExtension(getManager: () => SkillManager) {
   return defineExtension({
     name: "phoenix-skills",
     tools: [skillList, skillSearch, skillShow, skillInvoke, skillDrafts],
-    hooks: [
-      hook(ToolTask, {
-        afterTool: async (call, result, api) => {
-          getManager().recordTool(call, result, api.conversationId);
-          return undefined;
-        },
-      }),
-    ],
   });
 }
