@@ -102,6 +102,12 @@ export class ApprovalManager {
 
   setHandler(handler: (request: ApprovalRequest) => Promise<void>): void {
     this.handler = handler;
+    // Replay any approvals that woke up during harness.resume() before Telegram attached
+    for (const pending of this.listPending()) {
+      void this.handler(pending).catch((err) => {
+        console.error("[pi-phoenix] Failed to replay pending approval notification:", err);
+      });
+    }
   }
 
   listPending(): PendingApproval[] {
