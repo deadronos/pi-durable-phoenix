@@ -12,6 +12,7 @@ services:
     environment:
       PHOENIX_RUNTIME_DIR: /app/runtime
       PHOENIX_WORKSPACE_DIR: /home/phoenix/workspace
+      PHOENIX_BROKER_DIR: /app/runtime/broker
       PHOENIX_REPO_URL: ${PHOENIX_REPO_URL:-https://github.com/deadronos/pi-durable-phoenix.git}
       PHOENIX_REPO_BRANCH: ${PHOENIX_REPO_BRANCH:-}
       PHOENIX_DASHBOARD_HOST: 0.0.0.0
@@ -28,6 +29,8 @@ services:
       - phoenix_opt:/opt/phoenix
       # Shared pnpm store so staging-slot installs are instant across rebuilds
       - phoenix_pnpm_store:/pnpm-store
+      # Shared host-side deploy broker queue (no docker.sock in container)
+      - ./.phoenix-broker:/app/runtime/broker
 
 volumes:
   phoenix_runtime:

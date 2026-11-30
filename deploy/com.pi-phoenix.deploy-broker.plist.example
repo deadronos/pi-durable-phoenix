@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.pi-phoenix.deploy-broker</string>
+
+    <key>ProgramArguments</key>
+    <array>
+      <!-- Adjust node path (e.g. /opt/homebrew/bin/node) and repo path for your Mac -->
+      <string>/opt/homebrew/bin/node</string>
+      <string>/Users/YOUR_USER/Github/pi-durable-phoenix/deploy/host-deploy-broker.ts</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/YOUR_USER/Github/pi-durable-phoenix</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>PATH</key>
+      <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+      <key>PHOENIX_BROKER_ALLOW_REFS</key>
+      <string>main,origin/main</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/pi-phoenix-deploy-broker.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/pi-phoenix-deploy-broker.err.log</string>
+  </dict>
+</plist>

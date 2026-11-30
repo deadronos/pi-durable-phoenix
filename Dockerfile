@@ -54,7 +54,7 @@ RUN groupadd --system --gid 1001 phoenix \
   && useradd --system --uid 1001 --gid phoenix --create-home --shell /bin/bash phoenix \
   && echo "phoenix ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/phoenix \
   && chmod 0440 /etc/sudoers.d/phoenix \
-  && mkdir -p /app/runtime /home/phoenix/workspace /home/phoenix/.local/bin /opt/phoenix/bin /pnpm-store \
+  && mkdir -p /app/runtime /app/runtime/broker /home/phoenix/workspace /home/phoenix/.local/bin /opt/phoenix/bin /pnpm-store \
   && chown -R phoenix:phoenix /app/runtime /home/phoenix /opt/phoenix /pnpm-store
 
 ENV PHOENIX_RUNTIME_DIR=/app/runtime
