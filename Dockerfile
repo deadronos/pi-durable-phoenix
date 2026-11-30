@@ -9,6 +9,11 @@ ENV LC_ALL=C.UTF-8
 ENV PNPM_HOME=/pnpm
 ENV PATH="/home/phoenix/.local/bin:/opt/phoenix/bin:$PNPM_HOME:$PATH"
 
+RUN set -eux; \
+  apt-get update; \
+  apt-get install -y --no-install-recommends ca-certificates curl sudo bash; \
+  rm -rf /var/lib/apt/lists/*
+
 COPY deploy/apt-packages.txt /tmp/apt-packages.txt
 RUN set -eux; \
   APT_PKGS="$(grep -vE '^[[:space:]]*(#|$)' /tmp/apt-packages.txt | tr '\n' ' ') ${EXTRA_APT_PACKAGES}"; \
