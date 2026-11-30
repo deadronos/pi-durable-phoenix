@@ -14,9 +14,10 @@ For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md).
 The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/slots/blue` or `runtime/slots/green`).
 
 - Each seeded slot is a self-contained pnpm workspace containing:
-  - `package.json` (private root with dev toolchain: `@types/node`, `oxfmt`, `oxlint`, `typescript`)
+  - `package.json` (private root with dev toolchain `@types/node`, `oxfmt`, `oxlint`, `typescript`, plus a `docs:check` script)
   - `pnpm-workspace.yaml`, `tsconfig.base.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `.seeded`
   - `packages/{core,channel-telegram,agent}` (`src/`, `package.json`, `tsconfig.json`)
+  - `AGENTS.md`, `docs/` and `scripts/` — the progressive-disclosure docs and drift check, copied so the agent editing a slot can read the guidance it is expected to maintain and run `pnpm docs:check` there (#22)
 - Self-edits target the **inactive staging slot**; `phoenix_preflight` runs `pnpm -r typecheck`, `pnpm exec oxlint packages`, and `pnpm exec oxfmt --check packages` before `phoenix_request_swap`.
 - On boot failure or missed heartbeat, Watchdog automatically rolls back to `lastKnownGoodSlot` and writes `rollback-notice.json`.
 
