@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import { createModels } from "@earendil-works/pi-ai/models";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
+import type { AgentConfig } from "@pi-phoenix/core";
+import { createPhoenixRuntime } from "../src/runtime.ts";
+
+function makeTempConfig(rootDir: string): AgentConfig {
+  const dataDir = join(rootDir, "data");
+  const liveDir = join(rootDir, "live");
+  const stagingDir = join(rootDir, "staging");
+  const workspaceDir = join(rootDir, "workspace");
+  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(liveDir, { recursive: true });
+  mkdirSync(stagingDir, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  return {
+    telegramBotToken: "",
+    allowedTelegramUserId: 42,
+    provider: "faux",
+    modelId: "faux-1",
+    dataDir,
+    liveDir,
+    stagingDir,
+    workspaceDir,
+    slot: "blue",
+    generation: 1,
+    heartbeatIntervalMs: 60_000,
+    headless: true,
+  };
+}
+
+function fakeModels() {
+  const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+  const models = createModels();
+  models.setProvider(faux.provider);
+  return { faux, models };
+}
+
+describe("Phoenix skills", () => {
+  it("discovers, searches, renders prose, invokes typed entrypoints, and persists usage", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skills-"));
+    try {
+      const config = makeTempConfig(dir);
+      const proseDir = join(config.workspaceDir!, "skills", "release");
+      const typedDir = join(config.workspaceDir!, "skills", "deploy-service");
+      mkdirSync(proseDir, { recursive: true });
+      mkdirSync(typedDir, { recursive: true });
+      writeFileSync(
+        join(proseDir, "SKILL.md"),
+        "# Release\n\nPublish version {{version}} and verify the artifact.\n",
+      );
+      writeFileSync(
+        join(typedDir, "SKILL.md"),
+        "---\ndescription: Deploy a service safely\n---\n# Deploy Service\n\nUse the typed entrypoint.\n",
+      );
+      writeFileSync(
+        join(typedDir, "skill.ts"),
+        'export default { invoke: (input) => `deployed ${String(input.service)}` };\n',
+      );
+
+      const { models } = fakeModels();
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      const hits = await runtime.searchSkills("deploy");
+      assert.deepEqual(hits.map((hit) => hit.name), ["deploy-service"]);
+      assert.equal(hits[0]?.executable, true);
+      assert.match(await runtime.showSkill("release"), /{{version}}/);
+
+      const prose = await runtime.invokeSkill("release", { version: "v2" });
+      assert.equal(prose.mode, "prose");
+      assert.match(prose.text, /Publish version v2/);
+
+      const typed = await runtime.invokeSkill("deploy-service", { service: "api" });
+      assert.equal(typed.mode, "executable");
+      assert.equal(typed.text, "deployed api");
+      await runtime.close();
+
+      const reopened = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const skills = await reopened.listSkills();
+        assert.equal(skills.find((skill) => skill.name === "release")?.useCount, 1);
+        assert.equal(skills.find((skill) => skill.name === "deploy-service")?.useCount, 1);
+        assert.equal(
+          skills.find((skill) => skill.name === "deploy-service")?.lastUsedAt,
+          1_700_000_000_000,
+        );
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stages qualifying recovered workflows with redacted steps and owner approval", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-capture-"));
+    try {
+      const config = makeTempConfig(dir);
+      const secret = "ghp_abcdefghijklmnop";
+      const { faux, models } = fakeModels();
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("unavailable_deploy_probe", { token: secret }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(
+          fauxToolCall("memory_search", { query: "deploy recovery" }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Verified: the recovered deploy workflow completed successfully."),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        const reply = await runtime.prompt("Deploy and recover if needed", {
+          requestId: "skill-capture-1",
+        });
+        assert.match(reply, /Drafted a reusable workflow/);
+
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 1);
+        const draft = drafts[0]!;
+        const content = runtime.showSkillDraft(draft.id);
+        assert.match(content, /unavailable_deploy_probe/);
+        assert.match(content, /current_time/);
+        assert.match(content, /memory_search/);
+        assert.match(content, /\[redacted:ghp_…mnop\]/);
+        assert.doesNotMatch(content, new RegExp(secret));
+
+        const approved = await runtime.approveSkillDraft(draft.id, "deploy-recovery");
+        assert.equal(approved.name, "deploy-recovery");
+        assert.equal((await runtime.listSkillDrafts()).length, 0);
+        assert.match(
+          readFileSync(join(config.workspaceDir!, "skills", "deploy-recovery", "SKILL.md"), "utf8"),
+          /Known failure modes/,
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
