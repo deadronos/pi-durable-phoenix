@@ -1,3 +1,4 @@
+export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export { textOf, thinkingOf } from "./content.ts";
 export {
   appendAuditEvent,
