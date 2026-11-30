@@ -84,6 +84,12 @@ export interface PhoenixChannelRuntime {
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   getUsage?(): Promise<UsageSummaryPayload>;
   deployReport?(): Promise<DeployReport>;
+  hotZoneStatus?(): {
+    installed: string[];
+    reloaded: string[];
+    skipped: string[];
+    errors: string[];
+  };
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
@@ -209,7 +215,17 @@ export function createTelegramBridge(
         `Persona: ${persona}`,
         `Slot: ${config.slot} (gen ${config.generation})`,
         ...(access.role === "owner"
-          ? [`Staging: ${oppositeSlot(config.slot)} (${config.stagingDir})`, `PID: ${process.pid}`]
+          ? [
+              `Staging: ${oppositeSlot(config.slot)} (${config.stagingDir})`,
+              `PID: ${process.pid}`,
+              ...(() => {
+                const hot = runtime.hotZoneStatus?.();
+                if (hot === undefined) return [];
+                const errors =
+                  hot.errors.length > 0 ? `, ${String(hot.errors.length)} error(s)` : "";
+                return [`Hot zone: ${String(hot.installed.length)} module(s)${errors}`];
+              })(),
+            ]
           : []),
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
       ].join("\n"),

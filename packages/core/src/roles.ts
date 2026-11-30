@@ -85,6 +85,8 @@ export interface ToolAccessContext {
   stagingDir: string;
   workspaceDir?: string;
   personasDir: string;
+  /** Directories whose files hot-reload, so editing them in place is allowed (slot hot zone). */
+  hotDirs?: readonly string[];
   allowedDataFiles: readonly string[];
   behavior: PhoenixBehaviorConfig;
 }
@@ -160,6 +162,11 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
     const writeDirs = [ctx.stagingDir, ctx.personasDir];
     if (ctx.workspaceDir !== undefined) {
       writeDirs.push(ctx.workspaceDir);
+    }
+    // Deliberate, narrow exception to "never touch the live slot": hot-zone files are
+    // validated on import and the previous version keeps serving if they break.
+    for (const hotDir of ctx.hotDirs ?? []) {
+      writeDirs.push(hotDir);
     }
 
     const inAllowedDir = writeDirs.some((dir) => isWithinDir(ctx.rawPath!, dir, base));
