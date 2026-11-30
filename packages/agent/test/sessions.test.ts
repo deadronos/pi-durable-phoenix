@@ -215,6 +215,12 @@ describe("Warm worker & lease (P3)", () => {
       // The lease is released when the run settles.
       assert.equal((await runtime.leaseStatus()).holder, null);
 
+      // Compaction bookkeeping must not clobber the run outcome, and a tiny budget must
+      // never trigger it (the first run used 5140 tokens against a 1500 budget).
+      const afterFirst = (await runtime.sessions()).find((s) => s.key === first.key);
+      assert.equal(afterFirst?.lastSummary, "warm run 1");
+      assert.equal(afterFirst?.lastCompactedAt, null);
+
       const second = await runtime.spawnWarmSubagent({ task: "Second warm task" });
       assert.equal(
         second.conversationId,

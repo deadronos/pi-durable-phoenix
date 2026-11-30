@@ -43,6 +43,8 @@ export type SessionRecord = {
   maxTurns: number | null;
   /** Durable task that drives this session (null for `main`). */
   taskId: string | null;
+  /** When the conversation was last compacted (never overwrites the summary fields). */
+  lastCompactedAt: number | null;
   /** Accounting written after each settled run. */
   usedTokens: number;
   costUsd: number;
