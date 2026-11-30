@@ -1,0 +1,15 @@
+# Tech Stack
+
+- **Runtime:** Node.js `>= 22.19` (Docker image uses `node:24-trixie`). Runs TypeScript directly via Node's native type-stripping — **no build/transpile step**.
+- **Storage:** Built-in `node:sqlite` (SQLite with FTS5 and online `VACUUM INTO` backups). No native SQLite npm addons.
+- **Package Manager:** `pnpm` workspace (`pnpm-workspace.yaml`, currently `12.25.1` in CI/Docker).
+- **Typechecking:** TypeScript 7 (`typescript@^7.0.2`) with `tsc --noEmit` across all workspace packages (`pnpm -r typecheck`).
+- **Linting & Formatting:**
+  - `oxlint` (`.oxlintrc.json`) — plugins `typescript`, `unicorn`, `oxc`, `import`; `correctness: error`, `suspicious: warn`.
+  - `oxfmt` (`.oxfmtrc.json`) — double quotes, semicolons, `printWidth: 100`.
+  - Both configs **must** keep recursive ignores (`**/node_modules/**`, `**/dist/**`, `**/.git/**`) so workspace-layout slots do not lint/format nested package `node_modules`.
+- **Testing:** Built-in `node:test` + `node:assert/strict` (`node --test packages/*/test/*.test.ts`).
+- **Core Libraries:**
+  - `@earendil-works/pi-durable`, `@earendil-works/pi-ai`, `@earendil-works/pi-schema`, `@earendil-works/chord`, `@earendil-works/pi-codemode` — durable agent execution, signals/approvals, schema definitions, Code Mode sandbox.
+  - `grammy` — Telegram bot transport (`@pi-phoenix/channel-telegram`).
+- **Deployment:** Docker (`Dockerfile`, `docker-compose.yml`) with optional Tailscale HTTPS sidecar (`docker-compose.tailscale.yml`) and a host-side deploy broker (`deploy/host-deploy-broker.ts`).

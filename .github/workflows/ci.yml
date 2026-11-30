@@ -11,6 +11,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: pnpm/action-setup@v4
         with:
@@ -26,6 +28,9 @@ jobs:
 
       - name: Typecheck, lint, and format check
         run: pnpm check
+
+      - name: Check agent docs, learnings, and doc drift
+        run: pnpm docs:check
 
       - name: Run tests
         run: pnpm test
