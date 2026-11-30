@@ -64,7 +64,20 @@ In order of preference:
 - Where does the operator see it (telegram, `/status`, dashboard, `/agents`)?
 - If it invents a mechanism: why is the upstream shape insufficient — concretely?
 
-## 5. Known traps (each cost a real debugging session)
+## 5. Where presentation belongs
+
+Formatting is Phoenix policy, but keep it at the channel edge and read only intrinsic state:
+
+- Progress text comes from `pi.live` (`observeConversation`), never from polling the DB.
+- Reasoning/answer **content** is read through the shared helpers (`textOf`/`thinkingOf` in
+  `packages/core/src/content.ts`) — do not walk `content[]` by hand in a third place; the
+  `redacted` flag is a safety rule, not a detail.
+- Reasoning display is `telegram.showThinking` (off by default) because it is product policy;
+  `model.thinkingLevel` decides whether reasoning is _generated_. Do not conflate them.
+- `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
+  through durable tasks), so it is the one place allowed to append display-only text.
+
+## 6. Known traps (each cost a real debugging session)
 
 - `defineDoc` needs **type aliases**, not interfaces, for record types.
 - `tx.createTask` only records; the task kind must be installed in the registry.

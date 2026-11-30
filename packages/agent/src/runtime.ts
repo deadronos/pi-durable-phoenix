@@ -54,6 +54,8 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
+  textOf,
+  thinkingOf,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -184,20 +186,8 @@ export interface PhoenixRuntime {
 }
 
 function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined): string {
-  const message = entry?.model?.[0] as
-    | { content?: readonly { type?: string; text?: string }[] }
-    | undefined;
-  if (!message || !Array.isArray(message.content)) {
-    return "";
-  }
-  return message.content
-    .filter(
-      (block): block is { type: "text"; text: string } =>
-        block?.type === "text" && typeof block.text === "string",
-    )
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
+  const message = entry?.model?.[0] as { content?: readonly unknown[] } | undefined;
+  return textOf(message);
 }
 
 const LIVE_OUTPUT_TAIL_LINES = 8;
@@ -242,21 +232,9 @@ export function normalizeShowThinking(raw: string | undefined): ShowThinking {
   return value === "live" || value === "final" ? value : "off";
 }
 
-/** Reasoning parts of an assistant message, skipping redacted-by-provider payloads. */
+/** Reasoning parts of an assistant message (the core helper skips redacted payloads). */
 function extractThinking(message: { content?: readonly unknown[] } | undefined): string {
-  if (message === undefined || !Array.isArray(message.content)) return "";
-  return message.content
-    .filter(
-      (block): block is { type: "thinking"; thinking: string; redacted?: boolean } =>
-        typeof block === "object" &&
-        block !== null &&
-        (block as { type?: unknown }).type === "thinking" &&
-        typeof (block as { thinking?: unknown }).thinking === "string",
-    )
-    .filter((block) => block.redacted !== true)
-    .map((block) => block.thinking.trim())
-    .filter((text) => text.length > 0)
-    .join("\n\n");
+  return thinkingOf(message);
 }
 
 function thinkingTail(text: string, maxChars = 400): string {

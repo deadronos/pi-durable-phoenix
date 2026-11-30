@@ -1,3 +1,4 @@
+export { textOf, thinkingOf } from "./content.ts";
 export {
   appendAuditEvent,
   type AuditEvent,

@@ -15,6 +15,7 @@ import {
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   ConversationRoleDoc,
+  textOf,
   type PersonaManager,
   type PhoenixConfigStore,
 } from "@pi-phoenix/core";
@@ -212,17 +213,8 @@ export interface CronExtensionDeps {
 export function extractTextFromEntryRecord(
   entry: { model?: readonly unknown[] } | undefined,
 ): string {
-  const message = entry?.model?.[0] as
-    | { content?: readonly { type?: string; text?: string }[] }
-    | undefined;
-  if (!message || !Array.isArray(message.content)) return "";
-  return message.content
-    .filter(
-      (b): b is { type: "text"; text: string } => b?.type === "text" && typeof b.text === "string",
-    )
-    .map((b) => b.text)
-    .join("\n")
-    .trim();
+  const message = entry?.model?.[0] as { content?: readonly unknown[] } | undefined;
+  return textOf(message);
 }
 
 export function createPhoenixCronTask(deps: CronExtensionDeps) {
