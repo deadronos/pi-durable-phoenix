@@ -188,13 +188,13 @@ export function diffTrees(rootA: string, rootB: string): TreeDiff {
 }
 
 function prefixDiff(diff: TreeDiff, prefix: string): TreeDiff {
-  const join = (paths: string[]) => paths.map((path) => `${prefix}${path}`);
+  const withPrefix = (paths: string[]) => paths.map((path) => `${prefix}${path}`);
   const prefixed: TreeDiff = {
     equal: diff.equal,
     checked: diff.checked,
-    modified: join(diff.modified),
-    onlyA: join(diff.onlyA),
-    onlyB: join(diff.onlyB),
+    modified: withPrefix(diff.modified),
+    onlyA: withPrefix(diff.onlyA),
+    onlyB: withPrefix(diff.onlyB),
   };
   if (diff.error !== undefined) prefixed.error = diff.error;
   return prefixed;
