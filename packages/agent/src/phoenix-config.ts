@@ -1,0 +1,291 @@
+import { existsSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
+import {
+  bool,
+  compile,
+  int,
+  lit,
+  map,
+  obj,
+  oneOf,
+  opt,
+  type Static,
+  str,
+} from "@earendil-works/pi-schema";
+import type { AgentConfig } from "./config.ts";
+import { readJsonIfExists, writeJsonAtomic } from "./ipc.ts";
+
+export const UserRoleSchema = oneOf(["owner", "trusted", "guest"]);
+export type UserRole = Static<typeof UserRoleSchema>;
+
+export const ThinkingLevelSchema = oneOf([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+export type ThinkingLevel = Static<typeof ThinkingLevelSchema>;
+
+export const QueueModeSchema = oneOf(["one-at-a-time", "all"]);
+
+export const UserRuleSchema = obj({
+  role: UserRoleSchema,
+  persona: opt(str({ minLength: 1 })),
+  maxTurns: opt(int({ minimum: 1 })),
+  note: opt(str()),
+});
+export type UserRule = Static<typeof UserRuleSchema>;
+
+export const PhoenixConfigSchema = obj({
+  version: lit(1),
+  model: obj({
+    provider: str({ minLength: 1 }),
+    modelId: str({ minLength: 1 }),
+    thinkingLevel: opt(ThinkingLevelSchema),
+  }),
+  harness: obj({
+    maxTurns: opt(int({ minimum: 1 })),
+    steeringMode: QueueModeSchema,
+    followUpMode: QueueModeSchema,
+    retry: obj({
+      enabled: bool(),
+      maxRetries: int({ minimum: 0, maximum: 10 }),
+      baseDelayMs: int({ minimum: 100, maximum: 60_000 }),
+    }),
+    compaction: obj({
+      enabled: bool(),
+      reserveTokens: int({ minimum: 0 }),
+      keepRecentTokens: int({ minimum: 0 }),
+      backgroundTokens: int({ minimum: 0 }),
+    }),
+  }),
+  tools: obj({
+    enableCodingTools: bool(),
+    enableShell: bool(),
+    enableCustomTools: bool(),
+    bashTimeoutMs: int({ minimum: 1_000, maximum: 600_000 }),
+  }),
+  roles: obj({
+    allowlistOnly: bool(),
+    defaultRole: oneOf(["trusted", "guest"]),
+    users: map(UserRuleSchema),
+  }),
+  personas: obj({
+    defaultPersona: str({ minLength: 1 }),
+    dir: opt(str({ minLength: 1 })),
+  }),
+});
+
+export type PhoenixBehaviorConfig = Static<typeof PhoenixConfigSchema>;
+
+const phoenixConfigValidator = compile(PhoenixConfigSchema);
+
+export function getPhoenixConfigPath(dataDir: string): string {
+  return join(dataDir, "phoenix.config.json");
+}
+
+export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBehaviorConfig {
+  const users: Record<string, UserRule> = {};
+  if (agentConfig.allowedTelegramUserId > 0) {
+    users[String(agentConfig.allowedTelegramUserId)] = {
+      role: "owner",
+      persona: "main",
+      note: "Primary owner from ALLOWED_TELEGRAM_USER_ID",
+    };
+  }
+
+  return {
+    version: 1,
+    model: {
+      provider: agentConfig.provider,
+      modelId: agentConfig.modelId,
+    },
+    harness: {
+      steeringMode: "one-at-a-time",
+      followUpMode: "one-at-a-time",
+      retry: {
+        enabled: true,
+        maxRetries: 3,
+        baseDelayMs: 1_000,
+      },
+      compaction: {
+        enabled: true,
+        reserveTokens: 16_384,
+        keepRecentTokens: 20_000,
+        backgroundTokens: 32_768,
+      },
+    },
+    tools: {
+      enableCodingTools: true,
+      enableShell: true,
+      enableCustomTools: true,
+      bashTimeoutMs: 120_000,
+    },
+    roles: {
+      allowlistOnly: true,
+      defaultRole: "guest",
+      users,
+    },
+    personas: {
+      defaultPersona: "main",
+      dir: agentConfig.workspaceDir
+        ? join(agentConfig.workspaceDir, "personas")
+        : join(agentConfig.dataDir, "personas"),
+    },
+  };
+}
+
+export function validatePhoenixConfig(
+  raw: unknown,
+): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
+  const result = phoenixConfigValidator.validate(raw);
+  if (result.ok) {
+    return { ok: true, value: result.value };
+  }
+  return {
+    ok: false,
+    errors: result.errors.map((err) => `${err.path || "<root>"}: ${err.message}`),
+  };
+}
+
+export function resolvePersonasDir(
+  behavior: PhoenixBehaviorConfig,
+  agentConfig: AgentConfig,
+): string {
+  if (behavior.personas.dir?.trim()) {
+    return resolve(behavior.personas.dir.trim());
+  }
+  return agentConfig.workspaceDir
+    ? join(agentConfig.workspaceDir, "personas")
+    : join(agentConfig.dataDir, "personas");
+}
+
+export class PhoenixConfigStore {
+  readonly configPath: string;
+  private readonly agentConfig: AgentConfig;
+  private current: PhoenixBehaviorConfig;
+  private lastMtimeMs = 0;
+
+  constructor(agentConfig: AgentConfig) {
+    this.agentConfig = agentConfig;
+    this.configPath = getPhoenixConfigPath(agentConfig.dataDir);
+    this.current = this.loadOrInit();
+  }
+
+  private loadOrInit(): PhoenixBehaviorConfig {
+    if (!existsSync(this.configPath)) {
+      const defaults = createDefaultPhoenixConfig(this.agentConfig);
+      writeJsonAtomic(this.configPath, defaults);
+      this.lastMtimeMs = this.readMtimeMs();
+      return defaults;
+    }
+
+    const raw = readJsonIfExists<unknown>(this.configPath);
+    const parsed = validatePhoenixConfig(raw);
+    this.lastMtimeMs = this.readMtimeMs();
+
+    if (parsed.ok) {
+      const merged = this.ensureOwnerPresent(parsed.value);
+      // Keep model in sync if model-config.json override is newer than phoenix.config.json
+      const modelOverridePath = join(this.agentConfig.dataDir, "model-config.json");
+      if (existsSync(modelOverridePath)) {
+        const overrideMtime = statSync(modelOverridePath).mtimeMs;
+        if (overrideMtime > this.lastMtimeMs) {
+          const synced: PhoenixBehaviorConfig = {
+            ...merged,
+            model: {
+              ...merged.model,
+              provider: this.agentConfig.provider,
+              modelId: this.agentConfig.modelId,
+            },
+          };
+          writeJsonAtomic(this.configPath, synced);
+          this.lastMtimeMs = this.readMtimeMs();
+          return synced;
+        }
+      }
+      return merged;
+    }
+
+    console.warn(
+      `[pi-phoenix] Invalid phoenix.config.json; falling back to defaults: ${parsed.errors.join("; ")}`,
+    );
+    return createDefaultPhoenixConfig(this.agentConfig);
+  }
+
+  private ensureOwnerPresent(cfg: PhoenixBehaviorConfig): PhoenixBehaviorConfig {
+    if (this.agentConfig.allowedTelegramUserId <= 0) {
+      return cfg;
+    }
+    const ownerKey = String(this.agentConfig.allowedTelegramUserId);
+    if (cfg.roles.users[ownerKey]?.role === "owner") {
+      return cfg;
+    }
+    const updated: PhoenixBehaviorConfig = {
+      ...cfg,
+      roles: {
+        ...cfg.roles,
+        users: {
+          ...cfg.roles.users,
+          [ownerKey]: {
+            role: "owner",
+            persona: cfg.roles.users[ownerKey]?.persona ?? cfg.personas.defaultPersona,
+            note: "Primary owner from ALLOWED_TELEGRAM_USER_ID",
+          },
+        },
+      },
+    };
+    writeJsonAtomic(this.configPath, updated);
+    this.lastMtimeMs = this.readMtimeMs();
+    return updated;
+  }
+
+  private readMtimeMs(): number {
+    try {
+      return statSync(this.configPath).mtimeMs;
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Returns the latest valid behavior config, automatically reloading from disk when modified.
+   */
+  get(): PhoenixBehaviorConfig {
+    const mtime = this.readMtimeMs();
+    if (mtime > 0 && mtime !== this.lastMtimeMs) {
+      const raw = readJsonIfExists<unknown>(this.configPath);
+      const parsed = validatePhoenixConfig(raw);
+      this.lastMtimeMs = mtime;
+      if (parsed.ok) {
+        this.current = this.ensureOwnerPresent(parsed.value);
+      } else {
+        console.warn(
+          `[pi-phoenix] Ignored invalid phoenix.config.json reload: ${parsed.errors.join("; ")}`,
+        );
+      }
+    }
+    return this.current;
+  }
+
+  /**
+   * Persist a partial/full update after validating with @earendil-works/pi-schema.
+   */
+  update(
+    updater: (prev: PhoenixBehaviorConfig) => PhoenixBehaviorConfig,
+  ): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
+    const candidate = updater(this.get());
+    const parsed = validatePhoenixConfig(candidate);
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const normalized = this.ensureOwnerPresent(parsed.value);
+    writeJsonAtomic(this.configPath, normalized);
+    this.lastMtimeMs = this.readMtimeMs();
+    this.current = normalized;
+    return { ok: true, value: normalized };
+  }
+}

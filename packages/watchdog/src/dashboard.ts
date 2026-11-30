@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
 import {
   clearOpenCodeAuth,
@@ -8,6 +9,7 @@ import {
   saveOpenCodeAuth,
   startOpenCodeAuthCli,
 } from "./opencode-auth.ts";
+import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 
 export interface DashboardOptions {
@@ -87,7 +89,7 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 16 * 1024) {
+    if (total > 64 * 1024) {
       throw new Error("Request body too large");
     }
     chunks.push(buf);
@@ -99,6 +101,34 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   } catch {
     return {};
   }
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function validateDashboardConfigPayload(cfg: unknown): string | undefined {
+  if (!isPlainObject(cfg)) return "Config must be a JSON object.";
+  if (cfg.version !== 1) return "Config version must be 1.";
+  if (
+    !isPlainObject(cfg.model) ||
+    typeof cfg.model.provider !== "string" ||
+    typeof cfg.model.modelId !== "string"
+  ) {
+    return "Config must include model.provider and model.modelId strings.";
+  }
+  if (
+    !isPlainObject(cfg.harness) ||
+    !isPlainObject(cfg.tools) ||
+    !isPlainObject(cfg.roles) ||
+    !isPlainObject(cfg.personas)
+  ) {
+    return "Config must include harness, tools, roles, and personas objects.";
+  }
+  if (!isPlainObject(cfg.roles.users)) {
+    return "Config roles.users must be an object.";
+  }
+  return undefined;
 }
 
 export function createDashboardServer(
@@ -153,12 +183,12 @@ export function createDashboardServer(
       return;
     }
 
-    if ((method === "POST" || method === "DELETE") && !isSameOrigin(req)) {
+    if ((method === "POST" || method === "PUT" || method === "DELETE") && !isSameOrigin(req)) {
       sendJson(res, 403, { error: "Cross-origin mutation rejected" });
       return;
     }
 
-    if (method === "POST") {
+    if (method === "POST" || method === "PUT") {
       const contentType = req.headers["content-type"] ?? "";
       if (!contentType.toLowerCase().includes("application/json")) {
         sendJson(res, 415, { error: "Content-Type must be application/json" });
@@ -280,6 +310,38 @@ export function createDashboardServer(
       const status = clearOpenCodeAuth(supervisor.paths.dataDir);
       supervisor.appendExternalLog("[watchdog] Cleared opencode-go key from auth.json.");
       sendJson(res, 200, { ok: true, status });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/config") {
+      const configPath = join(supervisor.paths.dataDir, "phoenix.config.json");
+      const config = readJsonIfExists<Record<string, unknown>>(configPath) ?? null;
+      sendJson(res, 200, { path: configPath, config });
+      return;
+    }
+
+    if (method === "PUT" && url.pathname === "/api/config") {
+      const body = await readJsonBody(req);
+      const candidate = isPlainObject(body.config) ? body.config : body;
+      const err = validateDashboardConfigPayload(candidate);
+      if (err !== undefined) {
+        sendJson(res, 400, { error: err });
+        return;
+      }
+      const configPath = join(supervisor.paths.dataDir, "phoenix.config.json");
+      writeJsonAtomic(configPath, candidate);
+      const model = (candidate as { model?: { provider?: string; modelId?: string } }).model;
+      if (model?.provider && model?.modelId) {
+        writeJsonAtomic(join(supervisor.paths.dataDir, "model-config.json"), {
+          provider: model.provider,
+          modelId: model.modelId,
+          updatedAt: Date.now(),
+        });
+      }
+      supervisor.appendExternalLog(
+        "[watchdog] Updated phoenix.config.json (hot-reloaded by agent on next turn).",
+      );
+      sendJson(res, 200, { ok: true, path: configPath, config: candidate });
       return;
     }
 

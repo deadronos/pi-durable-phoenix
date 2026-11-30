@@ -70,7 +70,12 @@ docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --bui
 
 ## Telegram Commands
 
-- `/status` — Show active slot, staging slot, generation, model, and PID
+- `/status` — Show role, active persona, active/staging slot, generation, and model
+- `/persona [name]` — List or switch active persona (`AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`); owners can create new personas
+- `/config` — View active hot-reloaded `phoenix.config.json` (owner-only)
+- `/roles` — List user roles (`owner`, `trusted`, `guest`) (owner-only)
+- `/allow <userId> [trusted|guest|owner]` — Grant or update user role (owner-only)
+- `/revoke <userId>` — Revoke user access (owner-only)
 - `/steer <message>` — Inject a steering message into an active run
 - `/abort` — Abort the active run
 - `/compact [instructions]` — Compact conversation history

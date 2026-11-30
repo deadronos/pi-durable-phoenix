@@ -149,3 +149,15 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`, including optional `data/init.sh` replayed on boot), `phoenix_home` (`/home/phoenix`, including pre-cloned `~/workspace/pi-durable-phoenix`), `phoenix_opt` (`/opt/phoenix`), and `phoenix_pnpm_store` (`/pnpm-store`).
 - **Private Tailnet HTTPS:** `docker-compose.tailscale.yml` attaches `phoenix` to a `tailscale/tailscale` sidecar (`network_mode: service:tailscale`) with `deploy/tailscale-serve.json`, exposing the Dashboard privately over HTTPS with zero host ports published.
 - **OpenCode Go Auth:** The Dashboard can save an `opencode-go` API key to `~/.local/share/opencode/auth.json` (`0600`) and write `runtime/data/model-config.json`, which `packages/agent/src/config.ts` loads automatically on boot.
+
+---
+
+## 7. Runtime Config, RBAC Roles & Personas (M1)
+
+- **Hot-Reloaded Behavior Config (`runtime/data/phoenix.config.json`):** Validated via `@earendil-works/pi-schema` (`packages/agent/src/phoenix-config.ts`) and editable live from the Watchdog Dashboard (`GET`/`PUT /api/config`) without restarting or editing TypeScript. Controls model/thinking defaults, compaction & retry policies, tool toggles (`enableCodingTools`, `enableShell`, `enableCustomTools`), RBAC rules, and default persona.
+- **Multi-User RBAC (`packages/agent/src/roles.ts`):**
+  - `owner`: full access on `root` (and `/allow`, `/revoke`, `/roles`, `/config`, `phoenix_*` self-modification, `bash`).
+  - `trusted`: isolated per-user Pi Durable conversation (`UserConversationsDoc`), `read` scoped to `workspaceDir`/`personasDir` + safe custom tools; blocked from `bash`, `write`, `edit`, and `phoenix_*`.
+  - `guest`: isolated per-user conversation, chat + safe custom tools only, default `maxTurns: 5`.
+  - Child subagents/forks inherit the parent conversation's `ConversationRoleDoc` and `ConversationPersonaDoc` via `HarnessOptions.conversationCreated` to prevent privilege escalation.
+- **Personas (`packages/agent/src/personas.ts`):** Defaults to `main` under `~/workspace/personas/main/` with `AGENTS.md`, `SOUL.md`, `USER.md`, and `MEMORY.md`, cached by file mtime and rendered as positional Pi Durable prompt `section()`s so provider prompt caches stay warm. `USER.md` and `MEMORY.md` are withheld from non-owner roles on the shared default persona.
