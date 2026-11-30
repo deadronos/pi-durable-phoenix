@@ -11,7 +11,7 @@ import {
   section,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import { bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -28,6 +28,7 @@ import {
   type RebuildRequest,
   type RestartFlagPayload,
   type SlotName,
+  type WakeupNotice,
   writeJsonAtomic,
 } from "@pi-phoenix/core";
 
@@ -352,6 +353,57 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const phoenixQueueWakeup = defineTool({
+    name: "phoenix_queue_wakeup",
+    description:
+      "Queue a turn to run automatically after the next restart/boot (survives Blue/Green swaps, self-restarts and container redeploys). Use it to finish work that a restart interrupts, e.g. verify a deploy you just requested. The queued prompt runs as the owner conversation once the watchdog reports healthy, then the queue file is deleted.",
+    parameters: obj({
+      prompt: str({
+        description:
+          "Self-contained instruction to run on boot. It will not see the current turn's context, so name files, SHAs and expectations explicitly.",
+      }),
+      reason: opt(str({ description: "Short label shown in the boot notification." })),
+      delaySeconds: opt(
+        int({
+          description: "Optional delay after boot (0-3600) before the turn runs.",
+          minimum: 0,
+          maximum: 3600,
+        }),
+      ),
+    }),
+    execute: async (args) => {
+      const promptText = args.prompt.trim();
+      if (promptText === "") {
+        return {
+          output: [{ type: "text", text: "A non-empty prompt is required." }],
+          isError: true,
+        };
+      }
+      const notice: WakeupNotice = {
+        prompt: promptText,
+        requestedAt: Date.now(),
+        requestedBy: `${options.slot}/gen${options.generation}`,
+        ...(args.reason !== undefined && args.reason.trim() !== ""
+          ? { reason: args.reason.trim() }
+          : {}),
+        ...(args.delaySeconds !== undefined && args.delaySeconds > 0
+          ? { delaySeconds: args.delaySeconds }
+          : {}),
+      };
+      writeJsonAtomic(ipc.wakeupNoticePath, notice);
+      const delay =
+        notice.delaySeconds !== undefined ? ` after ${String(notice.delaySeconds)}s` : " on boot";
+      return {
+        output: [
+          {
+            type: "text",
+            text: `Wake-up queued at ${ipc.wakeupNoticePath}${delay}${notice.reason !== undefined ? ` (${notice.reason})` : ""}. It runs once the next boot reports healthy, then the file is deleted.`,
+          },
+        ],
+      };
+    },
+  });
+
   const resolvePersonasDirFromStore = () => {
     const behavior = options.configStore.get();
     if (behavior.personas.dir?.trim()) {
@@ -457,6 +509,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       phoenixPreflight,
       phoenixRequestSwap,
       phoenixRequestRebuild,
+      phoenixQueueWakeup,
     ],
     hooks: [
       hook(ToolTask, {

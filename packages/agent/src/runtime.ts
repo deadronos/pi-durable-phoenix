@@ -50,6 +50,7 @@ import {
   sanitizePersonaName,
   type SwapSuccessNotice,
   type UserRole,
+  type WakeupNotice,
   writeJsonAtomic,
 } from "@pi-phoenix/core";
 import {
@@ -803,6 +804,25 @@ export async function createPhoenixRuntime(
         await notify(
           `${icon} Host container rebuild (${rebuildResult.status}) for ref "${rebuildResult.ref}"${rebuildResult.resolvedSha ? ` @ ${rebuildResult.resolvedSha.slice(0, 8)}` : ""}: ${rebuildResult.summary}`,
         );
+      }
+      // Wake-ups run last so the notices above have already been delivered and the
+      // queued turn sees the post-restart state (new SHA, rollback, rebuild result).
+      const wakeup = readJsonIfExists<WakeupNotice>(ipc.wakeupNoticePath);
+      if (wakeup !== undefined) {
+        removeFileIfExists(ipc.wakeupNoticePath);
+        const delayMs = Math.min(Math.max(wakeup.delaySeconds ?? 0, 0), 3_600) * 1_000;
+        if (delayMs > 0) {
+          await new Promise((resolveDelay) => {
+            const timer = setTimeout(resolveDelay, delayMs);
+            timer.unref?.();
+          });
+        }
+        const label = wakeup.reason ?? "queued wake-up";
+        await notify(
+          `⏰ Wake-up (${label}) from ${wakeup.requestedBy ?? "unknown"}: running the queued turn.`,
+        );
+        const answer = await prompt(wakeup.prompt, { requestId: `wakeup:${wakeup.requestedAt}` });
+        await notify(answer);
       }
     },
 

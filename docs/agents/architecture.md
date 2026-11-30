@@ -6,7 +6,7 @@ For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md).
 
 - `packages/core` (`@pi-phoenix/core`) — Shared config (`phoenix.config.json`), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers, SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
 - `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter, commands (`/status`, `/deploy`, `/persona`, `/cron`, `/heartbeat`, `/memory`, `/plugins`, `/mcp`, `/config`, `/roles`, `/allow`, `/revoke`, `/steer`, `/abort`, `/compact`, `/reset`), inline approval buttons, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
-- `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
+- `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
 - `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. Stays root-owned in Docker so the agent cannot mutate its own supervisor.
 
 ## Blue/Green Slot Layout
@@ -27,6 +27,15 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 - `Telegram` progress edits are clamped to 3 500 chars; on failure or abort the live message is **finalised** (`⏹ Failed: …`) instead of being deleted, so a turn never leaves a stale "thinking" bubble.
 - Everything user-visible is redacted first (`redactText`/`redactAndClamp`) and only then split/truncated — redacting after a split can leave a secret fragment no pattern matches.
 - Reasoning is **not** displayed: `LiveState.generation.message` carries `thinking` parts, but showing them is opt-in work (issue #23) because reasoning routinely contains secrets.
+
+## Post-Boot Wake-Ups
+
+A turn can be queued to survive a restart instead of being lost to it:
+
+- `phoenix_queue_wakeup({ prompt, reason?, delaySeconds? })` writes `runtime/data/wake-up.json` (`WakeupNotice` in `packages/core/src/ipc.ts`).
+- On boot, `handlePostBootNotices()` consumes it **after** the rollback / swap / rebuild notices, deletes the file, notifies `⏰ Wake-up (…)`, and runs `prompt(notice.prompt, { requestId: "wakeup:<requestedAt>" })` as the owner conversation, then posts the answer.
+- This is the same hook the rollback path uses to feed crash diagnostics back into a turn; it is deterministic (no polling) and durable (the file survives swaps, restarts and container rebuilds).
+- Recurring work still belongs in durable cron (`/cron`, `@every 30s`+) — a wake-up fires once per boot.
 
 ## Important Naming Distinction: Two `AGENTS.md` Files
 

@@ -81,6 +81,19 @@ export function isValidGitRef(ref: string): boolean {
   return true;
 }
 
+/**
+ * A turn queued to run once the process is back up. Written by
+ * `phoenix_queue_wakeup`, consumed (and deleted) by `handlePostBootNotices`.
+ */
+export interface WakeupNotice {
+  prompt: string;
+  reason?: string;
+  requestedAt: number;
+  /** Optional delay after boot before the turn runs. */
+  delaySeconds?: number;
+  requestedBy?: string;
+}
+
 export interface IpcPaths {
   dataDir: string;
   sqlitePath: string;
@@ -90,6 +103,7 @@ export interface IpcPaths {
   lastCrashLogPath: string;
   rollbackNoticePath: string;
   swapSuccessNoticePath: string;
+  wakeupNoticePath: string;
 }
 
 export function getIpcPaths(dataDir: string): IpcPaths {
@@ -102,6 +116,7 @@ export function getIpcPaths(dataDir: string): IpcPaths {
     lastCrashLogPath: join(dataDir, "last-crash.log"),
     rollbackNoticePath: join(dataDir, "rollback-notice.json"),
     swapSuccessNoticePath: join(dataDir, "swap-success.json"),
+    wakeupNoticePath: join(dataDir, "wake-up.json"),
   };
 }
 
