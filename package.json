@@ -14,6 +14,7 @@
     "fmt": "oxfmt --write .",
     "fmt:check": "oxfmt --check .",
     "check": "pnpm typecheck && pnpm lint && pnpm fmt:check",
+    "docs:check": "node scripts/check-agent-docs.ts",
     "test": "node --test packages/*/test/*.test.ts"
   },
   "devDependencies": {
