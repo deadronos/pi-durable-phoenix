@@ -108,6 +108,7 @@ flowchart TD
   hooks -->|persona + role gate| persona["core/src/roles.ts<br/>guest / trusted / owner, write scope"]
   hooks -->|approval gate| appr["agent/src/approvals.ts<br/>bashPatterns, tool list"]
   hooks -->|counters| usage["agent/src/runtime.ts<br/>phoenix-tool-usage"]
+  hooks -->|"loop guard: nudge @3, block @6"| guard["agent/src/loop-guard.ts<br/>core/src/loop-guard.ts"]
   persona --> exec["tool.execute()"]
   appr --> exec
   usage --> exec

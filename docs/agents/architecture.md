@@ -86,6 +86,20 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## Loop guard
+
+A repetition loop is the same tool called with the same arguments and unchanged output. Two
+thresholds (`tools.loopGuard`, defaults `softAfter: 3`, `hardAfter: 6`, plus an `ignore` list):
+a **soft** nudge is appended to the tool result as its own content part, and a **hard** `block` stops
+the call before it runs. Between them sits the rule that keeps polling legitimate: if the result's
+output **changed**, the run resets — `bash date` polled ten times is not a loop.
+
+Only model-issued calls are counted; a nested call (`parent` set, from a code-mode script) belongs to
+the script. The detector is a pure class in `packages/core/src/loop-guard.ts`; the hook wiring is
+`packages/agent/src/loop-guard.ts`. Trigger counts land in `ToolUsageDoc.guards` and `/status` shows
+`loop guard: N nudge(s), M block(s)` when it fired. This is not a substitute for `maxTurns`, which
+bounds a run; the guard bounds repetition inside it.
+
 ## Code mode
 
 `codemode.enabled` (default off, boot-time read) installs one `codemode` tool that runs model-written

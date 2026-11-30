@@ -13,6 +13,8 @@ export type ToolUsageState = {
   calls: Record<string, number>;
   /** Nested calls (`parent` set), by tool name: what tools did while running inside a tool. */
   nested: Record<string, number>;
+  /** Loop-guard triggers (#70), monotonic per process. */
+  guards?: { soft: number; hard: number };
   updatedAt: number;
 };
 

@@ -1,5 +1,16 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  canonicalJson,
+  DEFAULT_LOOP_GUARD,
+  describeLoopGuard,
+  hashText,
+  LoopGuard,
+  type LoopGuardConfig,
+  type LoopVerdict,
+  resolveLoopGuardConfig,
+  toolCallSignature,
+} from "./loop-guard.ts";
+export {
   describeToolUsage,
   summarizeToolUsage,
   ToolUsageDoc,
