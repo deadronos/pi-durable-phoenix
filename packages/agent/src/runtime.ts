@@ -7,7 +7,9 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
   type AgentChange,
   AssistantEntry,
+  defineExtension,
   type Conversation,
+  type EntryId,
   type ConversationId,
   type Extension,
   Harness,
@@ -50,6 +52,7 @@ import {
   sanitizePersonaName,
   type SwapSuccessNotice,
   type SessionRecord,
+  type SubagentReport,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -62,7 +65,7 @@ import {
 } from "./approvals.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
-import { SessionManager } from "./sessions.ts";
+import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
@@ -90,6 +93,10 @@ export interface PhoenixRuntimeOptions {
   onSwapRequested: (flag: RestartFlagPayload) => void;
   onProactiveMessage?: (text: string) => Promise<void>;
   onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
+  /** Default token budget for subagents (null = unlimited). */
+  defaultBudgetTokens?: number | null;
+  /** Default USD budget for subagents (null = unlimited). */
+  defaultUsdBudget?: number | null;
   now?: () => number;
 }
 
@@ -131,6 +138,9 @@ export interface PhoenixRuntime {
     title?: string;
     slug?: string;
     persona?: string;
+    budgetTokens?: number;
+    usdBudget?: number;
+    maxTurns?: number;
   }): Promise<SessionRecord>;
   steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   closeSession(
@@ -192,6 +202,20 @@ function formatToolOutputTail(
   const prefixed = tail.map((line) => `  │ ${line}`);
   if (dropped > 0) prefixed.unshift(`  │ (+${String(dropped)} earlier lines)`);
   return prefixed;
+}
+
+export async function readConversationEntryText(
+  harness: Harness,
+  conversationId: ConversationId,
+  entryId: EntryId,
+): Promise<string> {
+  const conversation = await harness.conversation(conversationId, BACKGROUND_CONTEXT);
+  if (conversation === undefined) return "";
+  const entry = await conversation.commit(
+    (tx) => tx.entry(AssistantEntry, entryId),
+    BACKGROUND_CONTEXT,
+  );
+  return extractTextFromEntry(entry);
 }
 
 export function formatLiveStatus(live: LiveState | undefined): string | undefined {
@@ -452,9 +476,21 @@ export async function createPhoenixRuntime(
     BACKGROUND_CONTEXT,
   );
 
+  let reportSink: ((report: SubagentReport) => Promise<void>) | undefined;
+  const subagentTask = createSubagentTask({
+    readAssistantText: (conversationId, entryId) =>
+      readConversationEntryText(harness!, conversationId, entryId),
+    onReport: async (report) => {
+      if (reportSink !== undefined) await reportSink(report);
+    },
+    defaultBudgetTokens: options.defaultBudgetTokens ?? null,
+    defaultUsdBudget: options.defaultUsdBudget ?? null,
+  });
+  registry.install(defineExtension({ name: "phoenix-subagent", tasks: [subagentTask] }));
   const sessionManager = new SessionManager({
     harness,
     registry,
+    subagentTask,
     defaultPersona: initialBehavior.personas.defaultPersona,
     ownerUserId: config.allowedTelegramUserId,
     defaultModel: {
@@ -465,6 +501,19 @@ export async function createPhoenixRuntime(
   });
   sessionManagerRef = sessionManager;
   await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
+
+  reportSink = async (report) => {
+    const icon = report.status === "done" ? "🤖" : "⚠️";
+    const text = `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`;
+    try {
+      await prompt(text, { requestId: `report:${report.id}`, whenBusy: "followUp" });
+    } catch (error) {
+      console.error(
+        `[pi-phoenix] Failed to deliver subagent report ${report.id}:`,
+        error instanceof Error ? error.message : error,
+      );
+    }
+  };
 
   const root = await harness.root(BACKGROUND_CONTEXT, {
     agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),

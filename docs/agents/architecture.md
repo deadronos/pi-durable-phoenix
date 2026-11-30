@@ -39,7 +39,7 @@ A turn can be queued to survive a restart instead of being lost to it:
 
 ## Sessions & Subagents
 
-Sessions are conversations plus a durable store (`SessionsDoc`), keyed `agent:<agent>:<session>` — `agent:main:main` for the owner conversation, `agent:main:subagent-<slug>` for delegated work. `SessionManager` (`packages/agent/src/sessions.ts`) creates/lists/steers/closes them; the tools (`phoenix_sessions`, `subagent_spawn`, `subagent_steer`, `subagent_close`) and `/agents`, `/agent <key> <message>` are the surfaces. Subagents are created with `cwd` = staging slot and a tool filter that strips swap/rebuild — only `main` deploys. Details and owner decisions: [sessions.md](sessions.md).
+Sessions are conversations plus a durable store (`SessionsDoc`), keyed `agent:<agent>:<session>` — `agent:main:main` for the owner conversation, `agent:main:subagent-<slug>` for delegated work. `SessionManager` (`packages/agent/src/sessions.ts`) creates/lists/steers/closes them; the tools (`phoenix_sessions`, `subagent_spawn`, `subagent_steer`, `subagent_close`) and `/agents`, `/agent <key> <message>` are the surfaces. Subagents are created with `cwd` = staging slot and a tool filter that strips swap/rebuild — only `main` deploys. Each session is driven by a durable `phoenix.subagent` task (budget gate → submit → settle → usage accounting → report delivered to `main` as a follow-up turn), so work survives swaps and rebuilds. Details and owner decisions: [sessions.md](sessions.md).
 
 ## Hot Zone (In-Place Tool Modules)
 

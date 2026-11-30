@@ -88,6 +88,9 @@ export {
   SessionsDoc,
   type SessionState,
   slugifySessionName,
+  type SubagentReport,
+  SubagentReportsDoc,
+  type SubagentReportStatus,
   summarizeSession,
   WORKER_SESSION_KEY,
 } from "./sessions.ts";

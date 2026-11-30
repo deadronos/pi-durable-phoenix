@@ -50,7 +50,8 @@ describe("formatLiveStatus live progress", () => {
     const long = "x".repeat(500);
     const text = formatLiveStatus(liveWithTool({ name: "bash", status: "running", output: long }));
     assert.ok(text !== undefined);
-    assert.ok(Math.max(...text.split("\n").map((line) => line.length)) < 200);
+    const rendered: string = text;
+    assert.ok(Math.max(...rendered.split("\n").map((line: string) => line.length)) < 200);
   });
 
   it("prefers the approval prompt over tool output", () => {
