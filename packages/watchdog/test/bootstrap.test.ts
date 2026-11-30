@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -32,6 +32,15 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
       assert.ok(existsSync(join(blueDir, SLOT_SEEDED_MARKER)));
       assert.ok(existsSync(join(greenDir, SLOT_SEEDED_MARKER)));
       assert.ok(existsSync(join(blueDir, "pnpm-workspace.yaml")));
+      assert.ok(existsSync(join(blueDir, "package.json")));
+      const slotPkg = JSON.parse(readFileSync(join(blueDir, "package.json"), "utf8")) as {
+        private?: boolean;
+        devDependencies?: Record<string, string>;
+      };
+      assert.equal(slotPkg.private, true);
+      assert.ok(typeof slotPkg.devDependencies?.oxlint === "string");
+      assert.ok(typeof slotPkg.devDependencies?.oxfmt === "string");
+      assert.ok(typeof slotPkg.devDependencies?.typescript === "string");
       assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "channel-telegram", "src", "index.ts")));

@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -20,6 +28,7 @@ export interface BootstrapOptions {
 export const SLOT_SEEDED_MARKER = ".seeded";
 
 const SLOT_PACKAGES = ["core", "channel-telegram", "agent"] as const;
+const SLOT_TOOLCHAIN_PACKAGES = ["@types/node", "oxfmt", "oxlint", "typescript"] as const;
 
 const SLOT_WORKSPACE_YAML = `packages:
   - "packages/*"
@@ -27,6 +36,38 @@ const SLOT_WORKSPACE_YAML = `packages:
 allowBuilds:
   protobufjs: false
 `;
+
+function buildSlotPackageJson(repoRoot: string): string {
+  const devDependencies: Record<string, string> = {};
+  const repoPkgPath = join(repoRoot, "package.json");
+  if (existsSync(repoPkgPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(repoPkgPath, "utf8")) as {
+        devDependencies?: Record<string, string>;
+      };
+      for (const pkg of SLOT_TOOLCHAIN_PACKAGES) {
+        const version = parsed.devDependencies?.[pkg];
+        if (typeof version === "string" && version.length > 0) {
+          devDependencies[pkg] = version;
+        }
+      }
+    } catch {
+      // Fall back to empty devDependencies if repo package.json is unreadable
+    }
+  }
+
+  return `${JSON.stringify(
+    {
+      name: "pi-phoenix-slot",
+      version: "0.1.0",
+      private: true,
+      type: "module",
+      devDependencies,
+    },
+    null,
+    2,
+  )}\n`;
+}
 
 export function isSlotSeeded(slotDir: string): boolean {
   if (existsSync(join(slotDir, SLOT_SEEDED_MARKER))) {
@@ -54,6 +95,7 @@ function seedSlot(
   try {
     mkdirSync(join(tmpDir, "packages"), { recursive: true });
     writeFileSync(join(tmpDir, "pnpm-workspace.yaml"), SLOT_WORKSPACE_YAML, "utf8");
+    writeFileSync(join(tmpDir, "package.json"), buildSlotPackageJson(repoRoot), "utf8");
 
     for (const rootFile of ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json"]) {
       const from = join(repoRoot, rootFile);
@@ -79,9 +121,15 @@ function seedSlot(
 
     if (options.installDeps) {
       console.log(`[bootstrap] Installing workspace dependencies in ${targetDir}...`);
-      execFileSync("pnpm", ["install"], {
+      const installEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+      };
+      delete installEnv.npm_config_production;
+      execFileSync("pnpm", ["install", "--prefer-offline"], {
         cwd: tmpDir,
         stdio: "inherit",
+        env: installEnv,
       });
     }
 
