@@ -30,8 +30,8 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 
 ## Telegram Delivery
 
-- Telegram text turns and `/steer` persist the update in `runtime/data/telegram.sqlite` before the polling handler returns. A bridge worker then submits it with the original request ID, which lets Pi Durable reuse the turn after a restart.
-- Final replies and proactive cron output share the durable delivery queue. Cron can enqueue before Telegram starts. Telegram delivery records each confirmed message chunk and resumes from the remaining chunk on restart. If Telegram accepts a new message but the process dies before recording the response, a retry can duplicate that chunk.
+- Telegram text turns and `/steer` persist the update in `runtime/data/telegram.sqlite` before the polling handler returns. The bridge dispatches saved input immediately while polling and submits it with the original request ID, which lets Pi Durable reuse the turn after a restart.
+- Final replies and proactive cron output share the durable delivery queue. Cron can enqueue before Telegram starts. Telegram delivery records each confirmed message chunk and resumes from the remaining chunk on restart. Graceful shutdown lets any active Telegram sends finish and record their receipts within the worker shutdown deadline. If Telegram accepts a new message but the process dies before recording the response, a retry can duplicate that chunk.
 - Keep `telegram.sqlite` with the runtime volume. The existing `agent.sqlite` backup covers the Pi Durable harness database.
 
 ## Post-Boot Wake-Ups

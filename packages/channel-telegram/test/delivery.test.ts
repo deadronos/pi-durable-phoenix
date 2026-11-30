@@ -53,6 +53,8 @@ test("the bridge accepts inputs before returning and resumes prompts and cron ou
   let queue = new TelegramDeliveryQueue(file);
   const started = Promise.withResolvers<string>();
   const interrupted = Promise.withResolvers<string>();
+  const sendStarted = Promise.withResolvers<void>();
+  const confirmSend = Promise.withResolvers<void>();
   const sent: { chat_id: number; text: string }[] = [];
   const calls: string[] = [];
   const config = {
@@ -93,7 +95,14 @@ test("the bridge accepts inputs before returning and resumes prompts and cron ou
           signal.addEventListener("abort", () => resolve(), { once: true }),
         );
       }
-      if (method === "sendMessage") sent.push(payload as { chat_id: number; text: string });
+      if (method === "sendMessage") {
+        const message = payload as { chat_id: number; text: string };
+        sent.push(message);
+        if (message.text === "Finish during shutdown") {
+          sendStarted.resolve();
+          await confirmSend.promise;
+        }
+      }
       return { ok: true, result: [] as never };
     });
     return bridge;
@@ -127,9 +136,9 @@ test("the bridge accepts inputs before returning and resumes prompts and cron ou
     queue = new TelegramDeliveryQueue(file);
     enqueueTelegramMessage(queue, "cron:1:123", 7, "Scheduled result");
     assert.equal(sent.length, 0);
-    bridge = makeBridge(async (_text, options) => {
+    bridge = makeBridge(async (text, options) => {
       calls.push(options?.requestId ?? "");
-      return "Recovered reply";
+      return text === "shutdown" ? "Finish during shutdown" : "Recovered reply";
     });
     await bridge.bot.handleUpdate(update);
     await bridge.start();
@@ -147,8 +156,19 @@ test("the bridge accepts inputs before returning and resumes prompts and cron ou
         [10, "Recovered reply"],
       ],
     );
+    await bridge.bot.handleUpdate({
+      update_id: 2,
+      message: { ...update.message, message_id: 21, text: "shutdown" },
+    });
+    assert.equal(calls.at(-1), "tg:10:21");
+    await sendStarted.promise;
+    const stopped = bridge.stop();
+    confirmSend.resolve();
+    await stopped;
+    assert.deepEqual(queue.pending(), []);
   } finally {
     interrupted.resolve("");
+    confirmSend.resolve();
     await bridge.stop();
     queue.close();
     rmSync(dir, { recursive: true, force: true });

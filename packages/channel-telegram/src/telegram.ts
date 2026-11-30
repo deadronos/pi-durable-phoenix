@@ -711,6 +711,7 @@ export function createTelegramBridge(
   });
 
   const inFlight = new Set<string>();
+  const activeSends = new Set<Promise<void>>();
   const retryAt = new Map<string, number>();
   let deliveryTimer: NodeJS.Timeout | undefined;
   let startPromise: Promise<void> | undefined;
@@ -731,6 +732,7 @@ export function createTelegramBridge(
       // Fail polling before grammY advances its offset past an input we could not store.
       throw new TelegramInputPersistenceError("Unable to persist Telegram input", { cause: error });
     }
+    if (deliveryTimer !== undefined) drain();
   }
 
   bot.on("message:text", (ctx) => {
@@ -818,21 +820,29 @@ export function createTelegramBridge(
     for (let index = item.nextChunk; index < reply.chunks.length; index++) {
       if (stopping) return;
       const chunk = reply.chunks[index]!;
-      if (index === 0 && reply.progressId !== null) {
-        try {
-          await bot.api.editMessageText(item.chatId, reply.progressId, chunk);
-        } catch (error) {
-          if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
-          // Repeating a confirmed edit is safe. Fall back to a new message if the
-          // old progress message was removed or can no longer be edited.
-          if (!error.description.includes("message is not modified")) {
-            await bot.api.sendMessage(item.chatId, chunk);
+      const send = (async () => {
+        if (index === 0 && reply.progressId !== null) {
+          try {
+            await bot.api.editMessageText(item.chatId, reply.progressId, chunk);
+          } catch (error) {
+            if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
+            // Repeating a confirmed edit is safe. Fall back to a new message if the
+            // old progress message was removed or can no longer be edited.
+            if (!error.description.includes("message is not modified")) {
+              await bot.api.sendMessage(item.chatId, chunk);
+            }
           }
+        } else {
+          await bot.api.sendMessage(item.chatId, chunk);
         }
-      } else {
-        await bot.api.sendMessage(item.chatId, chunk);
+        queue.confirmChunk(item.id, index);
+      })();
+      activeSends.add(send);
+      try {
+        await send;
+      } finally {
+        activeSends.delete(send);
       }
-      if (!stopping) queue.confirmChunk(item.id, index);
     }
   }
 
@@ -878,8 +888,13 @@ export function createTelegramBridge(
     async stop() {
       stopping = true;
       clearInterval(deliveryTimer);
-      await bot.stop();
-      await startPromise;
+      try {
+        await bot.stop();
+        await startPromise;
+      } finally {
+        // Keep the database open for confirmed sends, without waiting on model turns.
+        await Promise.allSettled(activeSends);
+      }
     },
     async sendOwnerMessage(text: string) {
       await sendChunked((chunk) => bot.api.sendMessage(config.allowedTelegramUserId, chunk), text);
