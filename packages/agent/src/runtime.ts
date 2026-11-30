@@ -38,6 +38,7 @@ import {
   PhoenixConfigStore,
   pruneBackups,
   readJsonIfExists,
+  type RebuildResult,
   removeFileIfExists,
   type ResolvedUserAccess,
   resolvePersonasDir,
@@ -317,6 +318,7 @@ export async function createPhoenixRuntime(
       liveDir: config.liveDir,
       stagingDir: config.stagingDir,
       workspaceDir: config.workspaceDir,
+      brokerDir: config.brokerDir,
       dataDir: config.dataDir,
       configStore,
       personaManager,
@@ -748,6 +750,17 @@ export async function createPhoenixRuntime(
         removeFileIfExists(ipc.swapSuccessNoticePath);
         await notify(
           `✅ Phoenix switched cleanly to slot "${swapSuccess.slot}" (gen ${swapSuccess.generation}): ${swapSuccess.reason}`,
+        );
+      }
+
+      const brokerDir = config.brokerDir ?? resolve(config.dataDir, "../broker");
+      const rebuildResultPath = join(brokerDir, "rebuild-result.json");
+      const rebuildResult = readJsonIfExists<RebuildResult>(rebuildResultPath);
+      if (rebuildResult !== undefined) {
+        removeFileIfExists(rebuildResultPath);
+        const icon = rebuildResult.status === "succeeded" ? "✅" : "⚠️";
+        await notify(
+          `${icon} Host container rebuild (${rebuildResult.status}) for ref "${rebuildResult.ref}"${rebuildResult.resolvedSha ? ` @ ${rebuildResult.resolvedSha.slice(0, 8)}` : ""}: ${rebuildResult.summary}`,
         );
       }
     },

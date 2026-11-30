@@ -51,6 +51,36 @@ export interface SwapSuccessNotice {
   swappedAt: number;
 }
 
+export interface RebuildRequest {
+  id: string;
+  ref: string;
+  reason: string;
+  resyncSlots: boolean;
+  approvedByOwner: true;
+  requestedAt: number;
+  requestedFromSlot: SlotName;
+  requestedFromGeneration: number;
+}
+
+export interface RebuildResult {
+  id: string;
+  status: "succeeded" | "rolled_back" | "rejected" | "failed";
+  ref: string;
+  resolvedSha?: string;
+  summary: string;
+  completedAt: number;
+}
+
+const VALID_GIT_REF = /^[a-zA-Z0-9._/-]{1,80}$/;
+
+export function isValidGitRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!VALID_GIT_REF.test(trimmed)) return false;
+  if (trimmed.startsWith("-") || trimmed.startsWith("/") || trimmed.endsWith("/")) return false;
+  if (trimmed.includes("..") || trimmed.includes("//") || trimmed.endsWith(".lock")) return false;
+  return true;
+}
+
 export interface IpcPaths {
   dataDir: string;
   sqlitePath: string;

@@ -12,6 +12,7 @@ export interface AgentConfig {
   liveDir: string;
   stagingDir: string;
   workspaceDir?: string;
+  brokerDir?: string;
   slot: SlotName;
   generation: number;
   heartbeatIntervalMs: number;
@@ -89,6 +90,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
   const workspaceDir = env.PHOENIX_WORKSPACE_DIR?.trim()
     ? resolve(env.PHOENIX_WORKSPACE_DIR.trim())
     : undefined;
+  const brokerDir = env.PHOENIX_BROKER_DIR?.trim()
+    ? resolve(env.PHOENIX_BROKER_DIR.trim())
+    : resolve(dataDir, "../broker");
 
   const modelOverride = readJsonIfExists<ModelConfigOverride>(join(dataDir, "model-config.json"));
 
@@ -101,6 +105,7 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
     liveDir,
     stagingDir,
     workspaceDir,
+    brokerDir,
     slot: parseSlot(env.PHOENIX_SLOT),
     generation: parsePositiveInt(env.PHOENIX_GENERATION, 1),
     heartbeatIntervalMs: parsePositiveInt(env.PHOENIX_HEARTBEAT_INTERVAL_MS, 3_000),

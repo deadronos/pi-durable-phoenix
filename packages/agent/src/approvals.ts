@@ -50,11 +50,18 @@ function summarizeToolCall(toolName: string, args: Record<string, unknown>): str
   }
 }
 
+const ALWAYS_APPROVE_TOOLS = new Set(["phoenix_request_rebuild"]);
+
 export function checkApprovalRequired(
   toolName: string,
   args: Record<string, unknown>,
   behavior: PhoenixBehaviorConfig,
 ): { required: boolean; summary: string } {
+  // Host-boundary tools always require explicit owner approval regardless of approvals.enabled
+  if (ALWAYS_APPROVE_TOOLS.has(toolName)) {
+    return { required: true, summary: summarizeToolCall(toolName, args) };
+  }
+
   const cfg = behavior.approvals;
   if (!cfg?.enabled) {
     return { required: false, summary: "" };

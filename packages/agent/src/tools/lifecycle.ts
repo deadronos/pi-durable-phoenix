@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -17,11 +18,13 @@ import {
   type DeployState,
   evaluateToolPermission,
   getIpcPaths,
+  isValidGitRef,
   oppositeSlot,
   type PersonaFileName,
   type PersonaManager,
   type PhoenixConfigStore,
   readJsonIfExists,
+  type RebuildRequest,
   type RestartFlagPayload,
   type SlotName,
   writeJsonAtomic,
@@ -35,6 +38,7 @@ export interface PhoenixExtensionOptions {
   liveDir: string;
   stagingDir: string;
   workspaceDir?: string;
+  brokerDir?: string;
   dataDir: string;
   configStore: PhoenixConfigStore;
   personaManager: PersonaManager;
@@ -272,6 +276,63 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const brokerDir = options.brokerDir ?? resolve(options.dataDir, "../broker");
+  const phoenixRequestRebuild = defineTool({
+    name: "phoenix_request_rebuild",
+    description:
+      "Request a host-side Docker image rebuild and container redeploy from a pushed git ref/SHA (always requires owner Telegram approval). Use only for changes outside packages/agent (such as watchdog, Dockerfile, or deploy scripts).",
+    parameters: obj({
+      ref: str({
+        description:
+          'Allowlisted git ref or commit SHA on origin (e.g. "main" or a 40-char commit SHA).',
+      }),
+      reason: str({ description: "Concise explanation of why a container rebuild is needed." }),
+      resyncSlots: opt(
+        bool({
+          description:
+            "Run bootstrap.ts --force after rebuilding so Blue/Green slots match the new image (default true).",
+        }),
+      ),
+    }),
+    execute: async (args) => {
+      const ref = args.ref.trim();
+      if (!isValidGitRef(ref)) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: `Invalid git ref "${args.ref}". Must match ^[a-zA-Z0-9._/-]{1,80}$ without "..", leading "-", or ".lock".`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      mkdirSync(brokerDir, { recursive: true });
+      const request: RebuildRequest = {
+        id: `rebuild-${Date.now()}-${randomBytes(4).toString("hex")}`,
+        ref,
+        reason: args.reason.trim() || "Agent-requested container rebuild",
+        resyncSlots: args.resyncSlots ?? true,
+        approvedByOwner: true,
+        requestedAt: Date.now(),
+        requestedFromSlot: options.slot,
+        requestedFromGeneration: options.generation,
+      };
+      const requestPath = join(brokerDir, "rebuild-request.json");
+      writeJsonAtomic(requestPath, request);
+
+      return {
+        output: [
+          {
+            type: "text",
+            text: `Rebuild request "${request.id}" queued at ${requestPath} (ref=${request.ref}, resyncSlots=${String(request.resyncSlots)}). The host deploy broker will validate, rebuild, verify /healthz, and report the result on boot.`,
+          },
+        ],
+      };
+    },
+  });
+
   const resolvePersonasDirFromStore = () => {
     const behavior = options.configStore.get();
     if (behavior.personas.dir?.trim()) {
@@ -363,6 +424,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           "6. If a swap fails at boot, the Watchdog rolls back automatically and provides the crash log so you can fix staging.",
           "7. In Docker, you have passwordless `sudo` inside the container; persist system package installs in `/app/runtime/data/init.sh` so they survive image rebuilds.",
           "8. Runtime behavior (models, compaction, retry, roles, personas) can be edited in `phoenix.config.json` without a code swap.",
+          "9. For changes to `packages/watchdog`, `Dockerfile`, or `deploy/` that have been pushed to origin, call `phoenix_request_rebuild` (requires explicit owner Telegram approval) to queue a host-side Docker rebuild.",
         ].join("\n");
       }),
       makePersonaSection("agents", "AGENTS.md"),
@@ -370,7 +432,13 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       makePersonaSection("user", "USER.md", { ownerOrCustomPersonaOnly: true }),
       makePersonaSection("memory", "MEMORY.md", { ownerOrCustomPersonaOnly: true }),
     ],
-    tools: [phoenixStatus, phoenixSyncStaging, phoenixPreflight, phoenixRequestSwap],
+    tools: [
+      phoenixStatus,
+      phoenixSyncStaging,
+      phoenixPreflight,
+      phoenixRequestSwap,
+      phoenixRequestRebuild,
+    ],
     hooks: [
       hook(ToolTask, {
         beforeTool: async (call, api, context) => {

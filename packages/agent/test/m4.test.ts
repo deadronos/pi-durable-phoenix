@@ -190,4 +190,50 @@ describe("M4: Approval Gates, Live Progress, Usage & SQLite Backups", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("always requires owner approval for phoenix_request_rebuild and queues rebuild-request.json", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-m4-rebuild-"));
+    let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
+    try {
+      const cfg = makeTempConfig(dir);
+      const brokerDir = join(dir, "broker");
+      cfg.brokerDir = brokerDir;
+
+      // Note: approvals.enabled stays FALSE (default), yet phoenix_request_rebuild MUST still park for approval
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("phoenix_request_rebuild", {
+            ref: "main",
+            reason: "Apply watchdog fix",
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Rebuild queued."),
+      ]);
+
+      const requests: ApprovalRequest[] = [];
+      runtime = await createPhoenixRuntime({
+        config: cfg,
+        models,
+        onSwapRequested: () => undefined,
+        onApprovalRequested: async (req) => {
+          requests.push(req);
+          await runtime!.resolveApproval(req.requestId, true, "1001");
+        },
+      });
+
+      const reply = await runtime.prompt("Rebuild container from main", { requestId: "rb-1" });
+      assert.equal(reply, "Rebuild queued.");
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0]?.toolName, "phoenix_request_rebuild");
+      assert.ok(existsSync(join(brokerDir, "rebuild-request.json")));
+    } finally {
+      await runtime?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
