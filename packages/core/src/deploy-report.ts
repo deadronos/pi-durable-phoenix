@@ -360,11 +360,34 @@ export async function resolveOriginMain(
   }
 }
 
-function findGitRoot(imageRoot: string | null, workspaceDir?: string): string | null {
-  const candidates = [imageRoot, workspaceDir];
-  for (const candidate of candidates) {
-    if (candidate === null || candidate === undefined) continue;
-    if (existsSync(join(candidate, ".git"))) return candidate;
+function isGitRoot(dir: string | null | undefined): dir is string {
+  return dir !== null && dir !== undefined && existsSync(join(dir, ".git"));
+}
+
+/**
+ * The image tree has no `.git`. `PHOENIX_WORKSPACE_DIR` is the parent of the clone
+ * (`.../workspace/pi-durable-phoenix`), not the clone itself, so also probe one level down.
+ */
+function findGitRoot(
+  imageRoot: string | null,
+  workspaceDir?: string,
+  cloneDirName = "pi-durable-phoenix",
+): string | null {
+  if (isGitRoot(imageRoot)) return imageRoot;
+  if (workspaceDir === undefined) return null;
+  if (isGitRoot(workspaceDir)) return workspaceDir;
+
+  const nested = join(workspaceDir, cloneDirName);
+  if (isGitRoot(nested)) return nested;
+
+  try {
+    for (const entry of readdirSync(workspaceDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+      const candidate = join(workspaceDir, entry.name);
+      if (isGitRoot(candidate)) return candidate;
+    }
+  } catch {
+    return null;
   }
   return null;
 }
