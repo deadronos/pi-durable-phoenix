@@ -47,6 +47,7 @@ import {
   PhoenixConfigStore,
   pruneBackups,
   readJsonIfExists,
+  redactText,
   type RebuildResult,
   removeFileIfExists,
   type ResolvedUserAccess,
@@ -78,6 +79,13 @@ import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
+import {
+  createSkillsExtension,
+  type SkillDraftSummary,
+  SkillManager,
+  type SkillInvocation,
+  type SkillSummary,
+} from "./skills.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 
 export interface UsageSnapshot {
@@ -132,11 +140,20 @@ export interface PhoenixRuntime {
   readonly cronManager: CronManager;
   readonly pluginManager: PluginManager;
   readonly mcpManager: McpManager;
+  readonly skillManager: SkillManager;
   readonly approvalManager: ApprovalManager;
   reloadPlugins(): Promise<PluginLoadResult>;
   listPlugins(): PluginLoadResult;
   mcpStatus(): McpServerStatus[];
   reloadMcp(): Promise<McpServerStatus[]>;
+  listSkills(): Promise<SkillSummary[]>;
+  searchSkills(query: string, limit?: number): Promise<SkillSummary[]>;
+  showSkill(name: string): Promise<string>;
+  invokeSkill(name: string, parameters?: Record<string, unknown>): Promise<SkillInvocation>;
+  listSkillDrafts(): Promise<SkillDraftSummary[]>;
+  showSkillDraft(id: string): string;
+  approveSkillDraft(id: string, name?: string): Promise<SkillSummary>;
+  rejectSkillDraft(id: string): Promise<boolean>;
   setApprovalHandler(handler: (request: ApprovalRequest) => Promise<void>): void;
   resolveApproval(
     requestId: string,
@@ -408,12 +425,19 @@ export async function createPhoenixRuntime(
   );
   const memoryExt = createMemoryExtension(memoryManager);
   const toolSearchExt = createToolSearchExtension();
+  let skillManager: SkillManager | undefined;
+  const getSkillManager = () => {
+    if (skillManager === undefined) throw new Error("Skills are not ready yet.");
+    return skillManager;
+  };
+  const skillsExtension = createSkillsExtension(getSkillManager);
 
   let codemodeSandbox: CodemodeSandbox | undefined;
   const extraExtensions: Extension[] = [
     cronBundle.extension,
     defineExtension({ name: "phoenix-boot-notices", tasks: [bootNoticeTask] }),
     memoryExt,
+    skillsExtension,
     toolSearchExt,
     approvalExt,
   ];
@@ -535,6 +559,13 @@ export async function createPhoenixRuntime(
     },
     BACKGROUND_CONTEXT,
   );
+  skillManager = new SkillManager({
+    harness,
+    skillsDir: config.workspaceDir
+      ? join(config.workspaceDir, "skills")
+      : join(config.dataDir, "skills"),
+    now: options.now,
+  });
 
   const subagentTask = createSubagentTask({
     readAssistantText: (conversationId, entryId) =>
@@ -706,6 +737,7 @@ export async function createPhoenixRuntime(
 
   const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
     const target = await resolveConversation(promptOptions?.conversationId);
+    const skills = getSkillManager();
     // Hot-zone check before every turn: mtime scan only, so an edited tool module is
     // live on this turn. Never fatal — a broken module keeps the previous version.
     await hotZone.reload().catch(() => undefined);
@@ -787,13 +819,28 @@ export async function createPhoenixRuntime(
           BACKGROUND_CONTEXT,
         );
         const text = extractTextFromEntry(answer) || "(Completed with no text response.)";
+        let captureOffer = "";
+        if (role === "owner") {
+          const draft = await skills
+            .finishCapture(target.id, settled.entry, settled.answer, text, BACKGROUND_CONTEXT)
+            .catch((error: unknown) => {
+              console.error(
+                "[pi-phoenix] Skill capture failed:",
+                redactText(error instanceof Error ? error.message : String(error)),
+              );
+              return undefined;
+            });
+          if (draft !== undefined) {
+            captureOffer = `\n\n🧩 Drafted a reusable workflow as \`${draft.id}\`. Review it with \`/skill show-draft ${draft.id}\`, then approve with \`/skill approve ${draft.id}\`.`;
+          }
+        }
         if (normalizeShowThinking(configStore.get().telegram?.showThinking) === "final") {
           const thinking = extractThinking(answer as { content?: readonly unknown[] } | undefined);
           if (thinking !== "") {
-            return `${text}\n\n🧠 Reasoning\n${thinking}`;
+            return `${text}${captureOffer}\n\n🧠 Reasoning\n${thinking}`;
           }
         }
-        return text;
+        return `${text}${captureOffer}`;
       }
       const reason = "reason" in settled ? settled.reason : "unknown";
       const detail = "detail" in settled && settled.detail ? `: ${settled.detail}` : "";
@@ -813,6 +860,7 @@ export async function createPhoenixRuntime(
     cronManager,
     pluginManager,
     mcpManager,
+    skillManager: getSkillManager(),
     approvalManager,
 
     reloadPlugins() {
@@ -829,6 +877,38 @@ export async function createPhoenixRuntime(
 
     reloadMcp() {
       return mcpManager.reload();
+    },
+
+    listSkills() {
+      return getSkillManager().list(BACKGROUND_CONTEXT);
+    },
+
+    searchSkills(query, limit = 8) {
+      return getSkillManager().search(query, limit, BACKGROUND_CONTEXT);
+    },
+
+    async showSkill(name) {
+      return (await getSkillManager().show(name, BACKGROUND_CONTEXT)).content;
+    },
+
+    invokeSkill(name, parameters = {}) {
+      return getSkillManager().invoke(name, parameters, BACKGROUND_CONTEXT);
+    },
+
+    listSkillDrafts() {
+      return getSkillManager().listDrafts(BACKGROUND_CONTEXT);
+    },
+
+    showSkillDraft(id) {
+      return getSkillManager().showDraft(id);
+    },
+
+    approveSkillDraft(id, name) {
+      return getSkillManager().approveDraft(id, name, BACKGROUND_CONTEXT);
+    },
+
+    rejectSkillDraft(id) {
+      return getSkillManager().rejectDraft(id, BACKGROUND_CONTEXT);
     },
 
     setApprovalHandler(handler) {

@@ -88,6 +88,18 @@ discovered tools into the Durable registry.
 - Write-scope exception: the file tools may write `<liveDir>/packages/agent/src/hot/**` (`ToolAccessContext.hotDirs`). This is the one sanctioned mutation of the live slot — validated on import, previous version kept on failure.
 - Limits: ESM cannot unload modules, so hot modules must be stateless factories; new tools appear on the next request; only the extension surface is hot — commands, config schema, the runtime loop (swap) and the watchdog/image (rebuild) stay cold.
 
+## Skills (Reusable Workflows)
+
+Skills are distinct from both tools and plugins:
+
+- A **tool** is one typed function call installed by an extension.
+- A **plugin** is a hot-loaded module that installs extensions.
+- A **skill** is a searchable, parameterized procedure stored at `<workspace>/skills/<name>/SKILL.md`, with an optional typed `skill.ts` entrypoint loaded only when invoked.
+
+`skill_list`, `skill_search`, `skill_show`, `skill_invoke`, and `skill_drafts` expose the registry to the agent; `/skill` provides the corresponding Telegram surface. Skill files are discovered without importing executable code. Prose skills substitute `{{parameter}}` placeholders; typed entrypoints export a function or an object with `invoke()`.
+
+Use counts and last-used timestamps, plus pending draft metadata, live in the Pi Durable session-scoped `SkillsDoc`. Published invocation is owner-only when it can execute a `skill.ts`; list/search/show remain readable. Captured workflows are written atomically under `skills/.drafts/<id>/` and are never published automatically. A qualifying owner turn needs at least three distinct tools, a failure followed by later success, and an explicit verification in the final answer. Drafts persist only tool names, argument structure, and recovery evidence: raw argument values and tool-result text are omitted before filesystem writes. `/skill approve` is the only promotion path.
+
 ## Important Naming Distinction: Two `AGENTS.md` Files
 
 - **Repo root `AGENTS.md`** (this repository): Coding-agent instructions for developing `pi-durable-phoenix`.

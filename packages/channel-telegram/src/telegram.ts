@@ -125,6 +125,46 @@ export interface PhoenixChannelRuntime {
   }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
+  listSkills?(): Promise<
+    {
+      name: string;
+      title: string;
+      description: string;
+      executable: boolean;
+      useCount: number;
+      lastUsedAt: number | null;
+    }[]
+  >;
+  searchSkills?(
+    query: string,
+    limit?: number,
+  ): Promise<
+    {
+      name: string;
+      title: string;
+      description: string;
+      executable: boolean;
+      useCount: number;
+      lastUsedAt: number | null;
+    }[]
+  >;
+  showSkill?(name: string): Promise<string>;
+  invokeSkill?(
+    name: string,
+    parameters?: Record<string, unknown>,
+  ): Promise<{ mode: "prose" | "executable"; text: string }>;
+  listSkillDrafts?(): Promise<
+    {
+      id: string;
+      name: string;
+      path: string;
+      createdAt: number;
+      toolCount: number;
+    }[]
+  >;
+  showSkillDraft?(id: string): string;
+  approveSkillDraft?(id: string, name?: string): Promise<{ name: string }>;
+  rejectSkillDraft?(id: string): Promise<boolean>;
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -516,6 +556,141 @@ export function createTelegramBridge(
       "Reload live with: /plugins reload",
     ];
     await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
+  });
+
+  bot.command("skill", async (ctx) => {
+    const raw = (ctx.match ?? "").trim();
+    const [action = "list", ...parts] = raw.split(/\s+/);
+
+    if (action === "list" || action === "search") {
+      if (action === "search" && parts.length === 0) {
+        await ctx.reply("Usage: /skill search <query>");
+        return;
+      }
+      const skills =
+        action === "search"
+          ? await runtime.searchSkills?.(parts.join(" "))
+          : await runtime.listSkills?.();
+      if (skills === undefined) {
+        await ctx.reply("Skills are not available in this build.");
+        return;
+      }
+      if (skills.length === 0) {
+        await ctx.reply(
+          action === "search" ? "No skill matches found." : "No published skills yet.",
+        );
+        return;
+      }
+      const lines = skills.map((skill) => {
+        const lastUsed =
+          skill.lastUsedAt === null
+            ? "never"
+            : new Date(skill.lastUsedAt).toISOString().slice(0, 16).replace("T", " ");
+        return `• ${skill.name} — ${skill.description}\n  ${skill.executable ? "typed" : "prose"} · used ${String(skill.useCount)} · last ${lastUsed}`;
+      });
+      await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n\n"));
+      return;
+    }
+
+    if (action === "show") {
+      const name = parts[0];
+      if (!name || runtime.showSkill === undefined) {
+        await ctx.reply("Usage: /skill show <name>");
+        return;
+      }
+      await sendChunked((chunk) => ctx.reply(chunk), await runtime.showSkill(name));
+      return;
+    }
+
+    if (action === "invoke") {
+      if (!(await requireOwner(ctx))) return;
+      const name = parts.shift();
+      if (!name || runtime.invokeSkill === undefined) {
+        await ctx.reply("Usage: /skill invoke <name> [JSON parameters]");
+        return;
+      }
+      let parameters: Record<string, unknown> = {};
+      if (parts.length > 0) {
+        try {
+          const parsed: unknown = JSON.parse(parts.join(" "));
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("parameters must be a JSON object");
+          }
+          parameters = parsed as Record<string, unknown>;
+        } catch (error) {
+          await ctx.reply(
+            `Invalid skill parameters: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          return;
+        }
+      }
+      const result = await runtime.invokeSkill(name, parameters);
+      await sendChunked((chunk) => ctx.reply(chunk), result.text);
+      return;
+    }
+
+    if (action === "drafts") {
+      if (!(await requireOwner(ctx))) return;
+      const drafts = await runtime.listSkillDrafts?.();
+      if (drafts === undefined) {
+        await ctx.reply("Skill drafts are not available in this build.");
+        return;
+      }
+      await sendChunked(
+        (chunk) => ctx.reply(chunk),
+        drafts.length === 0
+          ? "No staged skill drafts."
+          : drafts
+              .map(
+                (draft) =>
+                  `• ${draft.id} — ${String(draft.toolCount)} tools · ${new Date(draft.createdAt).toISOString()}`,
+              )
+              .join("\n"),
+      );
+      return;
+    }
+
+    if (action === "show-draft") {
+      if (!(await requireOwner(ctx))) return;
+      const id = parts[0];
+      if (!id || runtime.showSkillDraft === undefined) {
+        await ctx.reply("Usage: /skill show-draft <id>");
+        return;
+      }
+      await sendChunked((chunk) => ctx.reply(chunk), runtime.showSkillDraft(id));
+      return;
+    }
+
+    if (action === "approve" || action === "reject") {
+      if (!(await requireOwner(ctx))) return;
+      const id = parts[0];
+      if (!id) {
+        await ctx.reply(
+          action === "approve" ? "Usage: /skill approve <id> [name]" : "Usage: /skill reject <id>",
+        );
+        return;
+      }
+      if (action === "approve") {
+        if (runtime.approveSkillDraft === undefined) {
+          await ctx.reply("Skill approval is not available in this build.");
+          return;
+        }
+        const approved = await runtime.approveSkillDraft(id, parts[1]);
+        await ctx.reply(`✅ Published skill "${approved.name}".`);
+      } else {
+        if (runtime.rejectSkillDraft === undefined) {
+          await ctx.reply("Skill rejection is not available in this build.");
+          return;
+        }
+        const removed = await runtime.rejectSkillDraft(id);
+        await ctx.reply(removed ? `🗑️ Rejected draft "${id}".` : `Draft "${id}" not found.`);
+      }
+      return;
+    }
+
+    await ctx.reply(
+      "Usage: /skill list | search <query> | show <name> | invoke <name> [JSON] | drafts | show-draft <id> | approve <id> [name] | reject <id>",
+    );
   });
 
   bot.command("mcp", async (ctx) => {

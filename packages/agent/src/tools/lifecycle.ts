@@ -744,6 +744,8 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
             ? [`Persistent workspace: ${options.workspaceDir}`]
             : []),
           "",
+          "Workflow reuse: search published skills with `skill_search` before improvising a recurring workflow. Use `skill_show` to review prose, or `skill_invoke` for parameterized prose or typed entrypoints. Qualifying verified turns may stage a draft for owner approval.",
+          "",
           "Self-modification rules:",
           "1. Self-edits target the staging slot. Exception: `<live slot>/packages/agent/src/hot/` is a hot zone — files there are re-imported at the next turn, so small tool modules can be written in place (keep them stateless, keep extension names stable). Structural changes still need a swap.",
           "2. Before editing, call `phoenix_sync_staging` if the staging slot may be stale.",

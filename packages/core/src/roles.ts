@@ -112,6 +112,7 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
     !toolName.startsWith("phoenix_") &&
     !toolName.startsWith("cron_") &&
     !toolName.startsWith("memory_") &&
+    !toolName.startsWith("skill_") &&
     !behavior.tools.enableCustomTools
   ) {
     return `Custom tool (\`${toolName}\`) is disabled in phoenix.config.json.`;
@@ -121,7 +122,9 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
   if (
     (toolName.startsWith("phoenix_") ||
       toolName.startsWith("cron_") ||
-      toolName.startsWith("memory_")) &&
+      toolName.startsWith("memory_") ||
+      toolName === "skill_invoke" ||
+      toolName === "skill_drafts") &&
     role !== "owner"
   ) {
     return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
