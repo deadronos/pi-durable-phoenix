@@ -12,6 +12,7 @@ import {
   ToolTask,
 } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import type { SessionRecord } from "@pi-phoenix/core";
 import {
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -34,6 +35,19 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/** Minimal session surface the lifecycle tools need (implemented by `SessionManager`). */
+export interface PhoenixSessionsApi {
+  list(): Promise<SessionRecord[]>;
+  spawn(input: {
+    task: string;
+    title?: string;
+    slug?: string;
+    persona?: string;
+  }): Promise<SessionRecord>;
+  steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
+}
+
 export interface PhoenixExtensionOptions {
   slot: SlotName;
   generation: number;
@@ -46,6 +60,8 @@ export interface PhoenixExtensionOptions {
   personaManager: PersonaManager;
   /** Live hot-zone status, surfaced by `phoenix_status`. */
   hotZoneStatus?: () => unknown;
+  /** Session store (subagents); undefined when sessions are unavailable. */
+  sessions?: PhoenixSessionsApi;
   onSwapRequested: (flag: RestartFlagPayload) => void;
 }
 
@@ -356,6 +372,142 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const sessionsApi: PhoenixSessionsApi | undefined = options.sessions;
+
+  const phoenixSessions = defineTool({
+    name: "phoenix_sessions",
+    description:
+      "List sessions (subagents) tracked in the durable session store: key, state, kind, model, last summary.",
+    parameters: obj({}),
+    replay: "safe",
+    execute: async () => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const sessions = await sessionsApi.list();
+      return {
+        output: [
+          {
+            type: "text",
+            text:
+              sessions.length === 0
+                ? "No sessions recorded yet."
+                : JSON.stringify(sessions, null, 2),
+          },
+        ],
+      };
+    },
+  });
+
+  const subagentSpawn = defineTool({
+    name: "subagent_spawn",
+    description:
+      "Spawn a background subagent session (its own conversation) with a self-contained task. Returns immediately with the session key — never blocks the current turn. Subagents cannot swap or rebuild the container; reports arrive as follow-up turns.",
+    parameters: obj({
+      task: str({
+        description:
+          "Self-contained task for the subagent. It does not see this conversation, so include paths, SHAs and the definition of done.",
+      }),
+      title: opt(str({ description: "Short human-readable title (also the key slug source)." })),
+      slug: opt(str({ description: "Explicit key slug (agent:main:subagent-<slug>)." })),
+      persona: opt(
+        str({ description: "Persona name for the subagent (defaults to the main persona)." }),
+      ),
+    }),
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const task = args.task.trim();
+      if (task === "") {
+        return {
+          output: [{ type: "text", text: "A task description is required." }],
+          isError: true,
+        };
+      }
+      try {
+        const record = await sessionsApi.spawn({
+          task,
+          ...(args.title !== undefined && args.title.trim() !== ""
+            ? { title: args.title.trim() }
+            : {}),
+          ...(args.slug !== undefined && args.slug.trim() !== "" ? { slug: args.slug.trim() } : {}),
+          ...(args.persona !== undefined && args.persona.trim() !== ""
+            ? { persona: args.persona.trim() }
+            : {}),
+        });
+        return {
+          output: [
+            {
+              type: "text",
+              text: `Spawned ${record.key} (conversation #${String(record.conversationId)}, state=${record.state}). Use phoenix_sessions to watch it or subagent_steer to correct it.`,
+            },
+          ],
+        };
+      } catch (error) {
+        return {
+          output: [{ type: "text", text: error instanceof Error ? error.message : String(error) }],
+          isError: true,
+        };
+      }
+    },
+  });
+
+  const subagentSteer = defineTool({
+    name: "subagent_steer",
+    description:
+      "Send a steering message into a running subagent session (whenBusy: steer). Fails if the session is not running or is unknown.",
+    parameters: obj({
+      key: str({ description: "Session key, e.g. agent:main:subagent-worker." }),
+      message: str({ description: "What the subagent should do differently." }),
+    }),
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const result = await sessionsApi.steer(args.key.trim(), args.message);
+      return {
+        output: [
+          {
+            type: "text",
+            text: result.ok
+              ? `Steered ${args.key.trim()}.`
+              : `Could not steer ${args.key.trim()}: ${result.error ?? "unknown error"}`,
+          },
+        ],
+        isError: !result.ok,
+      };
+    },
+  });
+
+  const subagentClose = defineTool({
+    name: "subagent_close",
+    description:
+      "Abort a subagent session and mark it done in the store. The main session cannot be closed.",
+    parameters: obj({
+      key: str({ description: "Session key to close." }),
+      reason: opt(str({ description: "Short reason recorded as the session summary." })),
+    }),
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const reason = args.reason?.trim() ?? "";
+      const result = await sessionsApi.close(args.key.trim(), reason === "" ? {} : { reason });
+      return {
+        output: [
+          {
+            type: "text",
+            text: result.ok
+              ? `Closed ${args.key.trim()}.`
+              : `Could not close ${args.key.trim()}: ${result.error ?? "unknown error"}`,
+          },
+        ],
+        isError: !result.ok,
+      };
+    },
+  });
+
   const phoenixQueueWakeup = defineTool({
     name: "phoenix_queue_wakeup",
     description:
@@ -514,6 +666,10 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       phoenixRequestSwap,
       phoenixRequestRebuild,
       phoenixQueueWakeup,
+      phoenixSessions,
+      subagentSpawn,
+      subagentSteer,
+      subagentClose,
     ],
     hooks: [
       hook(ToolTask, {
