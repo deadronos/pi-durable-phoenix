@@ -44,6 +44,56 @@ function makeTempConfig(dir: string): AgentConfig {
 }
 
 describe("M4: Approval Gates, Live Progress, Usage & SQLite Backups", () => {
+  it(
+    "accepts a previously delivered approval button after reopening SQLite",
+    { timeout: 5_000 },
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "phoenix-approval-reopen-"));
+      let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
+      try {
+        const cfg = makeTempConfig(dir);
+        new PhoenixConfigStore(cfg).update((prev) => ({
+          ...prev,
+          approvals: { enabled: true, timeoutSeconds: 60, tools: ["current_time"] },
+        }));
+        const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+        const models = createModels();
+        models.setProvider(faux.provider);
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+          fauxAssistantMessage("Time confirmed."),
+        ]);
+        const request = Promise.withResolvers<ApprovalRequest>();
+        runtime = await createPhoenixRuntime({
+          config: cfg,
+          models,
+          onSwapRequested: () => undefined,
+          onApprovalRequested: async (approval) => request.resolve(approval),
+        });
+        const pending = runtime.prompt("Check time", { requestId: "approval-reopen" });
+        void pending.catch(() => undefined);
+        const original = await request.promise;
+        await runtime.close();
+
+        runtime = await createPhoenixRuntime({
+          config: cfg,
+          models,
+          onSwapRequested: () => undefined,
+        });
+        const decision = await runtime.resolveApproval(original.requestId, true, "1001");
+        assert.equal(decision.status, "delivered");
+        assert.equal(
+          await runtime.prompt("Check time", { requestId: "approval-reopen" }),
+          "Time confirmed.",
+        );
+        assert.equal((await runtime.resolveApproval(original.requestId, false, "1001")).ok, false);
+      } finally {
+        await runtime?.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("parks risky tool calls durably until owner approves or denies via Signal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-m4-approvals-"));
     let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;

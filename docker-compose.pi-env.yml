@@ -1,0 +1,33 @@
+services:
+  phoenix:
+    build:
+      args:
+        EXTRA_APT_PACKAGES: ${EXTRA_APT_PACKAGES:-} openssh-client
+    networks:
+      - default
+      - pi_env_private
+
+  phoenix-pi-exec:
+    build:
+      context: .
+      dockerfile: deploy/pi-env-worker.Dockerfile
+    restart: unless-stopped
+    networks:
+      - pi_env_private
+    secrets:
+      - pi_env_authorized_keys
+    volumes:
+      - pi_env_workspace:/workspace
+      - pi_env_host_keys:/var/lib/pi-env-host-keys
+
+networks:
+  pi_env_private:
+    internal: true
+
+secrets:
+  pi_env_authorized_keys:
+    file: ${PHOENIX_PI_ENV_PUBLIC_KEY_FILE:?Set the path to the dedicated pilot public key}
+
+volumes:
+  pi_env_workspace:
+  pi_env_host_keys:

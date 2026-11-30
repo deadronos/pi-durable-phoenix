@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { MemoryStorage } from "@earendil-works/pi-durable";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -183,16 +185,16 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
         fauxAssistantMessage("I see the SyntaxError on line 12 and can fix it in green."),
       ]);
 
+      const notifications: string[] = [];
       const runtime = await createPhoenixRuntime({
         config,
         models,
         onSwapRequested: () => undefined,
+        onProactiveMessage: async (msg) => {
+          notifications.push(msg);
+        },
       });
-
-      const notifications: string[] = [];
-      await runtime.handlePostBootNotices(async (msg) => {
-        notifications.push(msg);
-      });
+      await runtime.handlePostBootNotices();
 
       assert.equal(notifications.length, 2);
       assert.match(notifications[0] ?? "", /Rollback triggered/);
@@ -242,15 +244,16 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
 
       // "Boot": a fresh runtime against the same data dir picks the notice up and runs it.
       faux.setResponses([fauxAssistantMessage("Deploy verified: slot≈image≈origin/main.")]);
+      const notices: string[] = [];
       const runtime2 = await createPhoenixRuntime({
         config,
         models,
         onSwapRequested: () => undefined,
+        onProactiveMessage: async (message) => {
+          notices.push(message);
+        },
       });
-      const notices: string[] = [];
-      await runtime2.handlePostBootNotices(async (message) => {
-        notices.push(message);
-      });
+      await runtime2.handlePostBootNotices();
       await runtime2.close();
 
       assert.ok(
@@ -262,6 +265,95 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
         `expected the wake-up turn's answer, got: ${JSON.stringify(notices)}`,
       );
       assert.equal(existsSync(ipc.wakeupNoticePath), false, "notice must be consumed");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes a delayed wake-up after its IPC file was acknowledged and the worker stopped", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-wakeup-reopen-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { wakeupNoticePath } = getIpcPaths(config.dataDir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      faux.setResponses([fauxAssistantMessage("Recovered delayed work.")]);
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const messages: string[] = [];
+      let now = Date.now();
+      const options = {
+        config,
+        models,
+        now: () => now,
+        onSwapRequested: () => undefined,
+        onProactiveMessage: async (message: string) => {
+          messages.push(message);
+        },
+      };
+      const notice = { prompt: "Resume me", requestedAt: now, delaySeconds: 60 };
+      writeJsonAtomic(wakeupNoticePath, notice);
+      const first = await createPhoenixRuntime(options);
+      try {
+        void first.handlePostBootNotices().catch(() => undefined);
+        for (let i = 0; i < 50 && existsSync(wakeupNoticePath); i++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.equal(existsSync(wakeupNoticePath), false);
+      } finally {
+        await first.close();
+      }
+      now += 60_001;
+      const second = await createPhoenixRuntime(options);
+      try {
+        for (let i = 0; i < 50 && messages.length < 2; i++) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        assert.match(messages[1] ?? "", /Recovered delayed work/);
+        writeJsonAtomic(wakeupNoticePath, notice);
+        await second.handlePostBootNotices();
+        assert.equal(existsSync(wakeupNoticePath), false);
+        assert.equal(messages.length, 2, "a repeated IPC event is acknowledged without a new task");
+      } finally {
+        await second.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a fatal storage failure to the worker host exactly once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-storage-failure-"));
+    const error = new Error("storage stopped");
+    class FaultingStorage extends MemoryStorage {
+      failing = false;
+
+      override async commit(...args: Parameters<MemoryStorage["commit"]>) {
+        if (this.failing) throw error;
+        return super.commit(...args);
+      }
+    }
+    const storage = new FaultingStorage();
+    try {
+      let failures = 0;
+      const runtime = await createPhoenixRuntime({
+        config: makeTempConfig(dir),
+        storage,
+        onSwapRequested: () => undefined,
+        onStorageFailed: () => {
+          failures++;
+        },
+      });
+      try {
+        storage.failing = true;
+        await assert.rejects(
+          runtime.root.submit({ type: "input", content: "Store this" }, BACKGROUND_CONTEXT),
+          error,
+        );
+        await assert.rejects(runtime.harness.inspect(BACKGROUND_CONTEXT));
+        assert.equal(failures, 1);
+      } finally {
+        await runtime.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -38,6 +38,7 @@
   `running` forever).
 - The tool registry is built before the Harness exists: reach runtime services through a lazily
   bound proxy/closure rather than capturing them at construction.
+- Commit host handoffs through `admit(tx, draft)` where admission and durable bookkeeping must succeed together. Keep transport receipts distinct from model submission IDs.
 - Request ids are deduplication keys. Anything reusing a conversation (warm worker, retries) must
   scope `requestId` and `SubmissionSettled` keys by `runtime.taskId`, never by a counter that resets.
 - A conversation created without an explicit `model` fails its first run with `no_model`.

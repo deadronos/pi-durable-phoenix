@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
-import { extname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join } from "node:path";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
+import { isExtensionModule, loadExtension, replaceExtension } from "./extension-loader.ts";
 
 export interface HotZoneStatus {
   dir: string;
@@ -23,21 +23,10 @@ interface InstalledHotModule {
   extension: Extension;
 }
 
-const HOT_EXTS = new Set([".ts", ".mts", ".js", ".mjs"]);
-
 function isHotModuleFile(fileName: string): boolean {
   if (fileName.startsWith("_") || fileName.startsWith(".")) return false;
   if (fileName.endsWith(".d.ts") || fileName.endsWith(".test.ts")) return false;
-  return HOT_EXTS.has(extname(fileName));
-}
-
-function isValidExtension(value: unknown): value is Extension {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { name?: unknown }).name === "string" &&
-    (value as { name: string }).name.trim().length > 0
-  );
+  return isExtensionModule(fileName);
 }
 
 /**
@@ -127,29 +116,15 @@ export class HotZone {
       }
 
       try {
-        const url = `${pathToFileURL(filePath).href}?v=${String(Math.round(mtimeMs))}`;
-        const mod = (await import(url)) as {
-          default?: unknown;
-          extension?: unknown;
-          createPlugin?: () => unknown | Promise<unknown>;
-        };
-
-        let candidate: unknown = mod.extension ?? mod.default;
-        if (typeof mod.createPlugin === "function") {
-          candidate = await mod.createPlugin();
-        } else if (typeof candidate === "function") {
-          candidate = await (candidate as () => unknown | Promise<unknown>)();
-        }
-
-        if (!isValidExtension(candidate)) {
+        const candidate = await loadExtension(filePath);
+        if (candidate === undefined) {
           errors.push(
             `Hot module "${fileName}" did not export a Pi Durable Extension (missing .name).`,
           );
           continue;
         }
 
-        // install() replaces an extension with the same name in place.
-        this.registry.install(candidate);
+        replaceExtension(this.registry, candidate, current?.extension);
         this.installed.set(id, { id, name: candidate.name, mtimeMs, extension: candidate });
         reloaded.push(fileName);
       } catch (error) {

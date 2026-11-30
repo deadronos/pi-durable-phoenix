@@ -9,7 +9,9 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry } from "@earendil-works/pi-durable";
 import { type AgentConfig, PhoenixConfigStore } from "@pi-phoenix/core";
+import { McpManager } from "../src/mcp.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {
@@ -134,7 +136,7 @@ describe("M3: Hot-Loadable Plugins, MCP Bridge & Code Mode", () => {
     }
   });
 
-  it("connects a stdio MCP server, registers namespaced tools, and executes tool calls", async () => {
+  it("discovers every page of stdio MCP tools and calls them under Phoenix's existing names", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-m3-mcp-"));
     let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
     try {
@@ -154,18 +156,23 @@ rl.on("line", (line) => {
       result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "mock-math", version: "1.0.0" } }
     }) + "\\n");
   } else if (msg.method === "tools/list") {
+    const secondPage = msg.params?.cursor === "math-page-2";
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
       id: msg.id,
       result: {
         tools: [{
-          name: "add",
-          description: "Add two integers",
+          name: secondPage ? "add-ints" : "unused",
+          description: secondPage ? "Add two integers" : "Unused tool",
           inputSchema: { type: "object", properties: { a: { type: "number" }, b: { type: "number" } }, required: ["a", "b"] }
-        }]
+        }],
+        ...(secondPage ? {} : { nextCursor: "math-page-2" })
       }
     }) + "\\n");
   } else if (msg.method === "tools/call") {
+    if (msg.params.name !== "add-ints" || process.env.PHOENIX_MCP_TEST !== "enabled") {
+      throw new Error("Phoenix changed the remote tool name or did not pass the configured environment");
+    }
     const sum = Number(msg.params.arguments.a) + Number(msg.params.arguments.b);
     process.stdout.write(JSON.stringify({
       jsonrpc: "2.0",
@@ -184,10 +191,11 @@ rl.on("line", (line) => {
         ...prev,
         mcp: {
           servers: {
-            math: {
+            "math-test": {
               enabled: true,
               command: process.execPath,
               args: [mockServerPath],
+              env: { PHOENIX_MCP_TEST: "enabled" },
               description: "Mock math MCP server",
               deferred: false,
             },
@@ -201,7 +209,7 @@ rl.on("line", (line) => {
 
       const seenOutputs: string[] = [];
       faux.setResponses([
-        fauxAssistantMessage(fauxToolCall("mcp__math__add", { a: 17, b: 25 }), {
+        fauxAssistantMessage(fauxToolCall("mcp__math_test__add_ints", { a: 17, b: 25 }), {
           stopReason: "toolUse",
         }),
         (ctx) => {
@@ -219,15 +227,43 @@ rl.on("line", (line) => {
 
       const status = runtime.mcpStatus();
       assert.equal(status.length, 1);
-      assert.equal(status[0]?.name, "math");
+      assert.equal(status[0]?.name, "math-test");
       assert.equal(status[0]?.connected, true);
-      assert.equal(status[0]?.tools, 1);
+      assert.equal(status[0]?.tools, 2);
 
       const reply = await runtime.prompt("Add 17 and 25", { requestId: "mcp-1" });
       assert.equal(reply, "The sum is 42.");
       assert.equal(seenOutputs[0], "42");
+
+      store.update((prev) => ({
+        ...prev,
+        mcp: { servers: { "math-test": { enabled: false, command: process.execPath } } },
+      }));
+      assert.deepEqual(await runtime.reloadMcp(), [
+        { name: "math-test", connected: false, tools: 0, error: "disabled" },
+      ]);
     } finally {
       await runtime?.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports a missing MCP executable as a connection failure", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-mcp-missing-"));
+    const store = new PhoenixConfigStore(makeTempConfig(dir));
+    const manager = new McpManager(createRegistry(), store);
+    try {
+      store.update((prev) => ({
+        ...prev,
+        mcp: { servers: { missing: { enabled: true, command: join(dir, "missing-command") } } },
+      }));
+
+      const [server] = await manager.reload();
+      assert.equal(server?.connected, false);
+      assert.equal(server.tools, 0);
+      assert.match(server.error ?? "", /ENOENT/);
+    } finally {
+      await manager.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

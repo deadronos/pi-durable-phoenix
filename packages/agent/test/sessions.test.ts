@@ -3,10 +3,19 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { type AgentConfig, MAIN_SESSION_KEY } from "@pi-phoenix/core";
+import { createRegistry, ROOT_CONVERSATION_ID, type TaskId } from "@earendil-works/pi-durable";
+import {
+  type AgentConfig,
+  MAIN_SESSION_KEY,
+  SessionLeaseDoc,
+  SessionsDoc,
+  SubagentReportsDoc,
+} from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
+import { createSubagentTask, SessionManager } from "../src/sessions.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {
   const dataDir = join(rootDir, "data");
@@ -31,6 +40,36 @@ function makeTempConfig(rootDir: string): AgentConfig {
 }
 
 describe("SessionManager (P1)", () => {
+  it("allocates unique session keys for simultaneous requests with the same slug", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-sessions-concurrent-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage("Done"), fauxAssistantMessage("Received")]);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const [first, second] = await Promise.all([
+          runtime.spawnSubagent({ task: "Same task" }),
+          runtime.spawnSubagent({ task: "Same task" }),
+        ]);
+        assert.notEqual(first.key, second.key);
+        const sessions = await runtime.sessions();
+        assert.ok(sessions.some((record) => record.key === first.key));
+        assert.ok(sessions.some((record) => record.key === second.key));
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("records main, spawns deduped subagents, steers and closes them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-sessions-test-"));
     try {
@@ -111,6 +150,14 @@ describe("Durable subagents (P2)", () => {
 
       const spawned = await runtime.spawnSubagent({ task: "Find the flaky assertion" });
       assert.equal(spawned.state, "running");
+      await runtime.harness.commit(async (tx) => {
+        assert.ok(spawned.taskId);
+        const owned = await tx.scanConversations(
+          { ownerTaskId: Number(spawned.taskId) as TaskId },
+          1,
+        );
+        assert.equal(owned.items[0]?.id, spawned.conversationId);
+      }, BACKGROUND_CONTEXT);
 
       // Wait for the durable task to settle the run and write the result back.
       const deadline = Date.now() + 8_000;
@@ -128,6 +175,17 @@ describe("Durable subagents (P2)", () => {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       assert.ok(finished, "subagent session did not settle");
+
+      await runtime.harness.commit(async (tx) => {
+        const reports = await tx.doc(SubagentReportsDoc);
+        const report = Object.values(reports.reports).find((item) => item.key === spawned.key);
+        assert.ok(report?.deliveredAt, "settlement must record durable delivery");
+        const submission = await tx.submissionByRequest(
+          ROOT_CONVERSATION_ID,
+          `report:${report.id}`,
+        );
+        assert.ok(submission, "the parent report must be admitted by settlement");
+      }, BACKGROUND_CONTEXT);
 
       await runtime.close();
     } finally {
@@ -164,8 +222,54 @@ describe("Durable subagents (P2)", () => {
         0,
         "the worker must not run a turn when the budget is already spent",
       );
+      assert.equal(
+        (await runtime.leaseStatus()).holder,
+        null,
+        "budget rejection must release the lease",
+      );
 
       await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a report written by an older runtime before it could report to main", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-recovery-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage("Received the report")]);
+      const open = () => createPhoenixRuntime({ config, models, onSwapRequested: () => undefined });
+      const original = await open();
+      const key = "agent:main:subagent-investigate";
+      const id = `${key}:1`;
+      await original.harness.commit(async (tx) => {
+        const doc = await tx.doc(SubagentReportsDoc);
+        doc.reports[id] = {
+          id,
+          key,
+          status: "done",
+          summary: "Saved before the old process stopped",
+          createdAt: Date.now(),
+          deliveredAt: null,
+        };
+      }, BACKGROUND_CONTEXT);
+      await original.close();
+
+      const reopened = await open();
+      try {
+        await reopened.harness.commit(async (tx) => {
+          const submission = await tx.submissionByRequest(ROOT_CONVERSATION_ID, `report:${id}`);
+          assert.ok(submission, "the stored report must be admitted during recovery");
+          const doc = await tx.doc(SubagentReportsDoc);
+          assert.ok(doc.reports[id]?.deliveredAt, "the recovered admission must be recorded");
+        }, BACKGROUND_CONTEXT);
+      } finally {
+        await reopened.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -173,6 +277,83 @@ describe("Durable subagents (P2)", () => {
 });
 
 describe("Warm worker & lease (P3)", () => {
+  it("records a warm-worker compaction only after a summary is placed", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-compaction-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage("First worker reply"),
+        fauxAssistantMessage("Second worker reply"),
+        fauxAssistantMessage("Compacted worker context"),
+      ]);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const sessions = new SessionManager({
+          harness: runtime.harness,
+          registry: createRegistry(),
+          defaultModel: { provider: "faux", modelId: "faux-1" },
+          defaultPersona: "phoenix",
+          ownerUserId: config.allowedTelegramUserId,
+          stagingDir: config.stagingDir,
+          compactionThresholdTokens: 10,
+          subagentTask: createSubagentTask({
+            defaultBudgetTokens: null,
+            defaultUsdBudget: null,
+            readAssistantText: async () => "",
+          }),
+        });
+        const worker = await sessions.ensureWarmWorker();
+        await runtime.harness.commit(async (tx) => {
+          const doc = await tx.doc(SessionsDoc);
+          const record = doc.sessions[worker.key];
+          assert.ok(record);
+          record.usedTokens = 100;
+          record.lastSummary = "Worker result";
+        }, BACKGROUND_CONTEXT);
+        assert.equal(
+          await sessions.maybeCompact(worker.key),
+          false,
+          "empty context has no summary",
+        );
+        assert.equal((await sessions.get(worker.key))?.lastCompactedAt, null);
+
+        const conversation = await runtime.harness.conversation(
+          worker.conversationId,
+          BACKGROUND_CONTEXT,
+        );
+        assert.ok(conversation);
+        await conversation.configure({ compaction: { keepRecentTokens: 8 } }, BACKGROUND_CONTEXT);
+        for (const content of ["First worker input".repeat(10), "Second worker input".repeat(10)]) {
+          const submission = await conversation.submit(
+            { type: "input", content },
+            BACKGROUND_CONTEXT,
+          );
+          await submission.wait(BACKGROUND_CONTEXT);
+        }
+        assert.equal(await sessions.maybeCompact(worker.key), true);
+        const compacted = await sessions.get(worker.key);
+        assert.ok(compacted?.lastCompactedAt);
+        assert.equal(compacted.lastSummary, "Worker result");
+        assert.equal(
+          await sessions.maybeCompact(worker.key),
+          false,
+          "usage must advance before retry",
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reuses one warm worker conversation across tasks and holds the staging lease", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-p3-"));
     try {
@@ -229,11 +410,67 @@ describe("Warm worker & lease (P3)", () => {
       );
       await waitDone();
 
+      const reports = await runtime.harness.snapshot(SubagentReportsDoc, BACKGROUND_CONTEXT);
+      assert.deepEqual(
+        Object.values(reports?.reports ?? {})
+          .map((report) => report.summary)
+          .toSorted(),
+        ["warm run 1", "warm run 2"],
+      );
+
       // A parallel non-warm subagent gets its own conversation.
       const parallel = await runtime.spawnSubagent({ task: "Parallel task" });
       assert.notEqual(parallel.conversationId, conversationId);
 
       await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes a waiting worker by aborting its background task", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-close-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        await runtime.harness.commit(async (tx) => {
+          const doc = await tx.doc(SessionLeaseDoc);
+          const now = Date.now();
+          doc.lease = { holder: "other", acquiredAt: now, renewedAt: now, expiresAt: now + 60_000 };
+        }, BACKGROUND_CONTEXT);
+        const worker = await runtime.spawnWarmSubagent({ task: "Wait for the lease" });
+        assert.ok(worker.taskId);
+        const deadline = Date.now() + 2_000;
+        while (Date.now() < deadline) {
+          const current = (await runtime.sessions()).find((session) => session.key === worker.key);
+          if (current?.state === "waiting") break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const waiting = (await runtime.sessions()).find((session) => session.key === worker.key);
+        assert.equal(waiting?.state, "waiting");
+        await assert.rejects(
+          runtime.spawnWarmSubagent({ task: "Replace the waiting task" }),
+          /busy/,
+        );
+        assert.equal((await runtime.closeSession(worker.key)).ok, true);
+        const task = await runtime.harness.getTask(
+          Number(worker.taskId) as TaskId,
+          BACKGROUND_CONTEXT,
+        );
+        assert.equal(task?.state.status, "terminal");
+        if (task?.state.status === "terminal") assert.equal(task.state.outcome.status, "aborted");
+        assert.equal((await runtime.leaseStatus()).holder, "other");
+      } finally {
+        await runtime.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

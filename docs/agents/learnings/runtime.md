@@ -14,3 +14,12 @@ Symptom: after a subagent finished, `SessionLeaseDoc.holder` stayed set and the 
 
 2026-11-30T18:43Z [headless, readiness]
 Symptom: a fresh idle headless container logged Ready, then repeatedly exited with code 0 while Docker reported healthy. Cause: unreferenced timers did not keep Node alive without Telegram polling, and the health endpoint only reflected dashboard availability. Fix (#26): keep the worker heartbeat referenced and require a fresh heartbeat from the live child for readiness. An unreadable heartbeat makes readiness fail immediately, but the supervisor waits until the stale deadline before killing the worker. Use atomic heartbeat writes in test fixtures too.
+
+2026-11-30T19:27Z [mcp, stdio]
+Symptom: a missing MCP executable crashed the worker, and multi-page servers exposed only the first page. The hand-written client missed the subprocess error event and protocol pagination. Pi MCP's stdio transport owns startup errors and its client walks tool-list cursors.
+
+2026-11-30T19:27Z [boot, recovery]
+A worker stopped after unlinking a delayed wake-up file had no work to recover. Persist the import receipt and task first, then acknowledge IPC. Store the deadline in the task and use a stable delivery ID per external message.
+
+2026-11-30T19:29Z [hot-reload, esm]
+A forced reload with unchanged mtime reused the same ESM URL, so Node kept serving cached code. A fresh import revision makes force effective. After a successful rename, retire the previous registry name so new calls resolve only the new extension.

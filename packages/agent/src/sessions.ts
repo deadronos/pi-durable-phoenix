@@ -1,13 +1,19 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import {
+  configure,
   type Conversation,
+  type ConversationHandle,
   type ConversationId,
   defineTask,
   type EntryId,
   type Harness,
   type Registry,
+  ROOT_CONVERSATION_ID,
+  type SubmissionDraft,
   SubmissionSettled,
+  type TaskId,
   type ToolRegistration,
+  type Tx,
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import {
@@ -15,7 +21,7 @@ import {
   decideLease,
   planSessionPrune,
   type SessionPrunePlan,
-  type LeaseResult,
+  type SessionLease,
   SessionLeaseDoc,
   type SubagentReport,
   SubagentReportsDoc,
@@ -88,13 +94,8 @@ export interface SubagentTaskDeps {
     entryId: EntryId,
     context: Context,
   ): Promise<string>;
-  /** Hand a finished run to the main session (batched by the caller). */
-  onReport(report: SubagentReport): Promise<void>;
   defaultBudgetTokens: number | null;
   defaultUsdBudget: number | null;
-  /** Single-writer staging lease; omitted in tests that do not exercise it. */
-  acquireLease?: (key: string) => Promise<LeaseResult>;
-  releaseLease?: (key: string) => Promise<void>;
   /** Called after a run settles (compaction/bookkeeping). */
   afterSettled?: (key: string) => Promise<void>;
 }
@@ -122,11 +123,62 @@ function usageTotals(
   return { tokens, costUsd, costKnown };
 }
 
-/**
- * Durable subagent run: one task per spawned session. The task submits the task text
- * to the session's conversation, waits for the submission to settle, then records
- * usage, budgets the next turn and queues a report. Survives swaps and rebuilds.
- */
+const LEASE_TTL_MS = 120_000;
+const LEASE_RECHECK_MS = 15_000;
+const COMPLETED = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+
+function isActive(state: SessionRecord["state"]): boolean {
+  return state === "running" || state === "waiting";
+}
+
+function releaseLease(lease: { lease: SessionLease }, key: string): void {
+  if (lease.lease.holder === key) {
+    lease.lease = { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 };
+  }
+}
+
+function reportSubmission(report: SubagentReport): SubmissionDraft {
+  const icon = report.status === "done" ? "🤖" : "⚠️";
+  return {
+    type: "input",
+    content: `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`,
+    requestId: `report:${report.id}`,
+    whenBusy: "followUp",
+  };
+}
+
+async function admitReport(
+  tx: Tx,
+  main: Pick<ConversationHandle, "admit"> | undefined,
+  report: SubagentReport,
+  now: number,
+): Promise<void> {
+  if (main !== undefined) {
+    await main.admit(tx, reportSubmission(report));
+    report.deliveredAt = now;
+  }
+  const reports = await tx.doc(SubagentReportsDoc);
+  reports.reports[report.id] = report;
+}
+
+async function leaseHeldByOther(
+  tx: Tx,
+  lease: SessionLease,
+  sessions: Record<string, SessionRecord>,
+  key: string,
+  now: number,
+): Promise<boolean> {
+  if (!decideLease(lease, key, now).ok) return true;
+  if (lease.holder === null || lease.holder === key) return false;
+
+  // A running task keeps the lease even if it takes longer than the stale-lease timeout.
+  const owner = sessions[lease.holder];
+  if (owner?.taskId == null) return false;
+  const task = await tx.task(Number(owner.taskId) as TaskId);
+  return task !== undefined && task.state.status !== "terminal";
+}
+
+/** Run and account for one worker submission. All task state stays in the harness. */
 export function createSubagentTask(deps: SubagentTaskDeps) {
   return defineTask<{ key: string }, SubagentCheckpoint, null>({
     name: "phoenix.subagent",
@@ -134,204 +186,174 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
     initial: () => ({ phase: "run" }),
     phases: {
       run: async (task, runtime, context) => {
-        const sessions = await runtime.snapshot(SessionsDoc, context);
-        const record = sessions?.sessions[task.input.key];
-        if (record === undefined) {
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          return;
-        }
-        if (record.state === "done" || record.state === "failed") {
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          return;
-        }
-
-        if (deps.acquireLease !== undefined) {
-          const lease = await deps.acquireLease(record.key);
-          if (!lease.ok) {
-            await runtime.commit(async (tx) => {
-              const doc = await tx.doc(SessionsDoc);
-              const current = doc.sessions[record.key];
-              if (current !== undefined) {
-                current.state = "waiting";
-                current.lastError = `waiting for the staging lease held by ${lease.holder}`;
-                current.updatedAt = runtime.now();
-              }
-            }, context);
-            await runtime.sleepUntil(runtime.now() + 15_000, { phase: "run" }, context);
-            return;
+        const current = (await runtime.snapshot(SessionsDoc, context))?.sessions[task.input.key];
+        const conversation =
+          current === undefined
+            ? undefined
+            : await runtime.conversation(current.conversationId, context);
+        const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
+        const taskId = String(runtime.taskId);
+        await runtime.commit(async (tx) => {
+          const sessions = (await tx.doc(SessionsDoc)).sessions;
+          const record = sessions[task.input.key];
+          const lease = await tx.doc(SessionLeaseDoc);
+          if (record?.taskId !== taskId) return COMPLETED;
+          if (!isActive(record.state)) {
+            releaseLease(lease, record.key);
+            return COMPLETED;
           }
-        }
+          const now = runtime.now();
 
-        const tokenBudget = record.budgetTokens ?? deps.defaultBudgetTokens;
-        const usdBudget = record.usdBudget ?? deps.defaultUsdBudget;
-        const overTokens = tokenBudget !== null && record.usedTokens >= tokenBudget;
-        const overUsd = usdBudget !== null && record.costKnown && record.costUsd >= usdBudget;
-        const overTurns = record.maxTurns !== null && record.turns >= record.maxTurns;
+          const tokenBudget = record.budgetTokens ?? deps.defaultBudgetTokens;
+          const usdBudget = record.usdBudget ?? deps.defaultUsdBudget;
+          const overTokens = tokenBudget !== null && record.usedTokens >= tokenBudget;
+          const overUsd = usdBudget !== null && record.costKnown && record.costUsd >= usdBudget;
+          const overTurns = record.maxTurns !== null && record.turns >= record.maxTurns;
+          if (overTokens || overUsd || overTurns || conversation === undefined) {
+            const reason = overTokens
+              ? `token budget exhausted (${String(record.usedTokens)}/${String(tokenBudget)})`
+              : overUsd
+                ? `USD budget exhausted ($${record.costUsd.toFixed(4)}/$${String(usdBudget)})`
+                : overTurns
+                  ? `turn limit reached (${String(record.turns)}/${String(record.maxTurns)})`
+                  : "conversation missing";
+            const report: SubagentReport = {
+              id: `${record.key}:task:${taskId}`,
+              key: record.key,
+              status: "failed",
+              summary: `Stopped: ${reason}`,
+              createdAt: now,
+              deliveredAt: null,
+            };
+            await admitReport(tx, main, report, now);
+            record.state = "failed";
+            record.lastError = reason;
+            record.updatedAt = now;
+            releaseLease(lease, record.key);
+            return COMPLETED;
+          }
 
-        if (overTokens || overUsd || overTurns) {
-          const reason = overTokens
-            ? `token budget exhausted (${String(record.usedTokens)}/${String(tokenBudget)})`
-            : overUsd
-              ? `USD budget exhausted ($${record.costUsd.toFixed(4)}/$${String(usdBudget)})`
-              : `turn limit reached (${String(record.turns)}/${String(record.maxTurns)})`;
-          const report: SubagentReport = {
-            id: `${record.key}:${String(record.turns)}`,
-            key: record.key,
-            status: "failed",
-            summary: `Stopped: ${reason}`,
-            createdAt: runtime.now(),
-            deliveredAt: null,
-          };
-          await runtime.commit(async (tx) => {
-            const doc = await tx.doc(SessionsDoc);
-            const current = doc.sessions[record.key];
-            if (current !== undefined) {
-              current.state = "failed";
-              current.lastError = reason;
-              current.updatedAt = runtime.now();
-            }
-            const reports = await tx.doc(SubagentReportsDoc);
-            reports.reports[report.id] = report;
-          }, context);
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          void deps.onReport(report).catch(() => undefined);
-          return;
-        }
+          if (await leaseHeldByOther(tx, lease.lease, sessions, record.key, now)) {
+            record.state = "waiting";
+            record.lastError = `waiting for the staging lease held by ${lease.lease.holder ?? "another session"}`;
+            record.updatedAt = now;
+            return {
+              status: "sleeping",
+              until: now + LEASE_RECHECK_MS,
+              checkpoint: { phase: "run" },
+            };
+          }
 
-        const conversation = await runtime.conversation(record.conversationId, context);
-        if (conversation === undefined) {
-          await runtime.commit(async (tx) => {
-            const doc = await tx.doc(SessionsDoc);
-            const current = doc.sessions[record.key];
-            if (current !== undefined) {
-              current.state = "failed";
-              current.lastError = "conversation missing";
-              current.updatedAt = runtime.now();
-            }
-          }, context);
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          return;
-        }
-
-        // Task-scoped keys: the warm worker keeps its session key across runs, so a
-        // requestId keyed only by turn number would be deduplicated on reuse.
-        const runKey = `run:${String(runtime.taskId)}:${String(record.turns)}`;
-        await conversation.submit(
-          {
+          // Use the existing IDs so a stored v1 task can find an input admitted by the old runtime.
+          const runKey = `run:${taskId}:${String(record.turns)}`;
+          await conversation.admit(tx, {
             type: "input",
             content: record.task,
-            requestId: `subagent:${record.key}:${String(runtime.taskId)}:${String(record.turns)}`,
+            requestId: `subagent:${record.key}:${taskId}:${String(record.turns)}`,
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key: runKey },
-          },
-          context,
-        );
-        await runtime.commit(
-          () => ({
+          });
+          lease.lease = {
+            holder: record.key,
+            acquiredAt: lease.lease.holder === record.key ? lease.lease.acquiredAt : now,
+            renewedAt: now,
+            expiresAt: now + LEASE_TTL_MS,
+          };
+          record.state = "running";
+          record.lastError = null;
+          record.updatedAt = now;
+          return {
             status: "sleeping",
             signals: [SubmissionSettled.key(runKey)],
             checkpoint: { phase: "afterRun", key: runKey },
-          }),
-          context,
-        );
+          };
+        }, context);
       },
 
       afterRun: async (task, runtime, context) => {
-        const sessions = await runtime.snapshot(SessionsDoc, context);
-        const record = sessions?.sessions[task.input.key];
-        if (record === undefined) {
-          await runtime.commit(
-            () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-            context,
-          );
-          return;
-        }
-
+        // A steer admitted just before the run ended can start a follow-up in the same worker.
+        // Include that ordinary work in the staging lease lifetime as well.
+        const worker = await runtime.conversation(runtime.conversationId, context);
+        await worker?.waitForIdle(context);
+        const current = (await runtime.snapshot(SessionsDoc, context))?.sessions[task.input.key];
+        const conversationId = current?.conversationId ?? runtime.conversationId;
         const settledState = await runtime.readSignal(
           SubmissionSettled,
           task.state.checkpoint.key,
           context,
         );
-        let summary = "";
-        let failed = false;
+        let summary = "Run did not settle before the task resumed";
+        let failed = true;
         if (settledState?.kind === "value") {
           const settled = settledState.value;
-          if (
-            settled.status === "done" &&
-            settled.type === "input" &&
-            settled.answer !== undefined
-          ) {
-            summary = await deps.readAssistantText(record.conversationId, settled.answer, context);
+          if (settled.status === "done" && settled.type === "input") {
+            failed = false;
+            summary =
+              settled.answer === undefined
+                ? ""
+                : await deps.readAssistantText(conversationId, settled.answer, context);
           } else if (settled.status === "unanswered") {
-            failed = true;
             summary = `Run ended unanswered (${settled.reason})`;
           }
-        } else {
-          failed = true;
-          summary = "Run did not settle before the task resumed";
         }
 
-        const usageState = await runtime.snapshot(UsageDoc, record.conversationId, context);
+        const usageState = await runtime.snapshot(UsageDoc, conversationId, context);
         const totals = usageTotals(usageState as Parameters<typeof usageTotals>[0]);
-        const turns = record.turns + 1;
-        const report: SubagentReport = {
-          id: `${record.key}:${String(turns)}`,
-          key: record.key,
-          status: failed ? "failed" : "done",
-          summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
-          createdAt: runtime.now(),
-          deliveredAt: null,
-        };
-
+        const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
+        const taskId = String(runtime.taskId);
+        let settledKey: string | undefined;
         await runtime.commit(async (tx) => {
-          const doc = await tx.doc(SessionsDoc);
-          const current = doc.sessions[record.key];
-          if (current !== undefined) {
-            current.state = failed ? "failed" : "done";
-            current.turns = turns;
-            current.usedTokens = totals.tokens;
-            current.costUsd = totals.costUsd;
-            current.costKnown = totals.costKnown;
-            current.lastSummary = report.summary;
-            current.lastError = failed ? report.summary : null;
-            current.updatedAt = runtime.now();
+          const sessions = await tx.doc(SessionsDoc);
+          const record = sessions.sessions[task.input.key];
+          if (record?.taskId !== taskId) return COMPLETED;
+          const lease = await tx.doc(SessionLeaseDoc);
+          // Old runtimes stored accounting before settling. Their persisted report is recovered at boot.
+          if (!isActive(record.state)) {
+            releaseLease(lease, record.key);
+            return COMPLETED;
           }
-          const reports = await tx.doc(SubagentReportsDoc);
-          reports.reports[report.id] = report;
+          const now = runtime.now();
+          const report: SubagentReport = {
+            id: `${record.key}:task:${taskId}`,
+            key: record.key,
+            status: failed ? "failed" : "done",
+            summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
+            createdAt: now,
+            deliveredAt: null,
+          };
+          await admitReport(tx, main, report, now);
+          record.state = report.status;
+          record.turns += 1;
+          record.usedTokens = totals.tokens;
+          record.costUsd = totals.costUsd;
+          record.costKnown = totals.costKnown;
+          record.lastSummary = report.summary;
+          record.lastError = failed ? report.summary : null;
+          record.updatedAt = now;
+          releaseLease(lease, record.key);
+          settledKey = record.key;
+          return COMPLETED;
         }, context);
-
-        // Free the slot and settle the task *before* reporting: delivery calls back into
-        // the main session, which can be busy for a whole turn — awaiting it here kept the
-        // staging lease held and the task parked until the report turn drained.
-        if (deps.releaseLease !== undefined) await deps.releaseLease(record.key);
-        if (deps.afterSettled !== undefined) await deps.afterSettled(record.key);
-        await runtime.commit(
-          () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
-          context,
-        );
-        void deps.onReport(report).catch((error: unknown) => {
-          console.error(
-            `[pi-phoenix] Failed to deliver subagent report ${report.id}:`,
-            error instanceof Error ? error.message : error,
-          );
-        });
+        if (settledKey !== undefined && deps.afterSettled !== undefined) {
+          await deps.afterSettled(settledKey);
+        }
       },
     },
     abort: async (task, runtime, context) => {
-      if (deps.releaseLease !== undefined) await deps.releaseLease(task.input.key);
-      await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+      await runtime.commit(async (tx) => {
+        const sessions = await tx.doc(SessionsDoc);
+        const record = sessions.sessions[task.input.key];
+        if (record?.taskId === String(runtime.taskId)) {
+          releaseLease(await tx.doc(SessionLeaseDoc), record.key);
+          if (isActive(record.state)) {
+            record.state = "done";
+            record.lastSummary = "closed";
+            record.lastError = null;
+            record.updatedAt = runtime.now();
+          }
+        }
+        return { status: "terminal", outcome: { status: "aborted" } };
+      }, context);
     },
   });
 }
@@ -381,6 +403,24 @@ export class SessionManager {
     return sessions[key];
   }
 
+  /** Reconcile reports from runtimes that sent them after the settlement commit. */
+  async recoverReports(): Promise<void> {
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    if (main === undefined) return;
+    const doc = await this.harness.snapshot(SubagentReportsDoc, BACKGROUND_CONTEXT);
+    for (const [id, report] of Object.entries(doc?.reports ?? {})) {
+      if (report.deliveredAt !== null) continue;
+      await this.harness.commit(async (tx) => {
+        const reports = await tx.doc(SubagentReportsDoc);
+        const pending = reports.reports[id];
+        if (pending?.deliveredAt !== null) return;
+        // A runtime that already sent the report used the same request ID.
+        await main.admit(tx, reportSubmission(pending));
+        pending.deliveredAt = Date.now();
+      }, BACKGROUND_CONTEXT);
+    }
+  }
+
   /** Record the root conversation as `agent:main:main` if it is not in the store yet. */
   async ensureMain(conversationId: ConversationId): Promise<SessionRecord> {
     const existing = await this.get(MAIN_SESSION_KEY);
@@ -417,84 +457,85 @@ export class SessionManager {
     return record;
   }
 
+  private async createWorkerConversation(
+    tx: Tx,
+    persona: string,
+    model: SessionModelRef | null,
+    owner?: TaskId,
+  ): Promise<ConversationId> {
+    const removedTools = forbiddenToolRegistrations(this.registry);
+    const { id } = await tx.createConversation({
+      ownership: owner === undefined ? { kind: "ownerless" } : { kind: "task", taskId: owner },
+    });
+    await configure(tx, id, {
+      cwd: this.stagingDir,
+      ...(model === null ? {} : { model }),
+      ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
+    });
+    const role = await tx.doc(ConversationRoleDoc, id);
+    role.role = "owner";
+    role.userId = this.ownerUserId;
+    (await tx.doc(ConversationPersonaDoc, id)).name = persona;
+    return id;
+  }
+
   async spawn(input: SpawnSessionInput): Promise<SessionRecord> {
     const task = input.task.trim();
     if (task === "") throw new Error("A subagent task description is required.");
 
-    const sessions = await this.readAll();
-    const active = Object.values(sessions).filter(
-      (session) =>
-        session.kind !== "main" && (session.state === "running" || session.state === "waiting"),
-    );
-    if (active.length >= this.maxConcurrent) {
-      throw new Error(
-        `Concurrency cap reached (${String(active.length)}/${String(this.maxConcurrent)} subagents active). Close one with subagent_close first.`,
-      );
-    }
     const slug = input.slug?.trim() || slugifySessionName(input.title ?? task);
-    const key = nextSessionKey(sessions, SESSION_AGENT, slug);
     const persona = input.persona?.trim() || this.defaultPersona;
     const model = input.model === undefined ? this.defaultModel : input.model;
-    const now = Date.now();
 
-    const removedTools = forbiddenToolRegistrations(this.registry);
-    const conversation = await this.harness.createConversation(
-      {
-        ownership: { kind: "ownerless" },
-        agent: {
-          cwd: this.stagingDir,
-          ...(model === null ? {} : { model }),
-          ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
-        },
-        init: async (tx, conversationId) => {
-          const roleDoc = await tx.doc(ConversationRoleDoc, conversationId);
-          roleDoc.role = "owner";
-          roleDoc.userId = this.ownerUserId;
-          const personaDoc = await tx.doc(ConversationPersonaDoc, conversationId);
-          personaDoc.name = persona;
-        },
-      },
-      BACKGROUND_CONTEXT,
-    );
-
-    const record: SessionRecord = {
-      key,
-      conversationId: conversation.id,
-      parentKey: MAIN_SESSION_KEY,
-      kind: "task",
-      state: "running",
-      title: input.title?.trim() || task.slice(0, 80),
-      task,
-      persona,
-      model,
-      createdAt: now,
-      updatedAt: now,
-      lastSummary: null,
-      lastError: null,
-      lastCompactedAt: null,
-      taskId: null,
-      budgetTokens: input.budgetTokens ?? null,
-      usdBudget: input.usdBudget ?? null,
-      maxTurns: input.maxTurns ?? null,
-      usedTokens: 0,
-      costUsd: 0,
-      costKnown: true,
-      turns: 0,
-    };
-
-    const recordWithTask = await this.harness.commit(async (tx) => {
+    return this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
+      const active = Object.values(doc.sessions).filter(
+        (session) => session.kind !== "main" && isActive(session.state),
+      );
+      if (active.length >= this.maxConcurrent) {
+        throw new Error(
+          `Concurrency cap reached (${String(active.length)}/${String(this.maxConcurrent)} subagents active). Close one with subagent_close first.`,
+        );
+      }
+      const key = nextSessionKey(doc.sessions, SESSION_AGENT, slug);
       const taskId = await tx.createTask(
         this.subagentTask,
         { key },
-        { conversationId: conversation.id, ownership: { kind: "conversation" }, background: true },
+        {
+          conversationId: ROOT_CONVERSATION_ID,
+          ownership: { kind: "conversation" },
+          background: true,
+        },
       );
-      const stored: SessionRecord = { ...record, taskId: String(taskId) };
-      doc.sessions[key] = stored;
-      return stored;
+      const conversationId = await this.createWorkerConversation(tx, persona, model, taskId);
+      const now = Date.now();
+      const record: SessionRecord = {
+        key,
+        conversationId,
+        parentKey: MAIN_SESSION_KEY,
+        kind: "task",
+        state: "running",
+        title: input.title?.trim() || task.slice(0, 80),
+        task,
+        persona,
+        model,
+        createdAt: now,
+        updatedAt: now,
+        lastSummary: null,
+        lastError: null,
+        lastCompactedAt: null,
+        taskId: String(taskId),
+        budgetTokens: input.budgetTokens ?? null,
+        usdBudget: input.usdBudget ?? null,
+        maxTurns: input.maxTurns ?? null,
+        usedTokens: 0,
+        costUsd: 0,
+        costKnown: true,
+        turns: 0,
+      };
+      doc.sessions[key] = record;
+      return record;
     }, BACKGROUND_CONTEXT);
-
-    return recordWithTask;
   }
 
   private async conversationFor(key: string): Promise<Conversation | undefined> {
@@ -544,32 +585,6 @@ export class SessionManager {
     return { ok: true };
   }
 
-  /** Acquire (or renew) the single-writer staging lease for a session. */
-  async acquireLease(key: string, ttlMs = 120_000): Promise<LeaseResult> {
-    return this.harness.commit(async (tx) => {
-      const doc = await tx.doc(SessionLeaseDoc);
-      const now = Date.now();
-      const decision = decideLease(doc.lease, key, now);
-      if (!decision.ok) return decision;
-      doc.lease = {
-        holder: key,
-        acquiredAt: doc.lease.acquiredAt,
-        expiresAt: now + ttlMs,
-        renewedAt: now,
-      };
-      return { ok: true };
-    }, BACKGROUND_CONTEXT);
-  }
-
-  async releaseLease(key: string): Promise<void> {
-    await this.harness.commit(async (tx) => {
-      const doc = await tx.doc(SessionLeaseDoc);
-      if (doc.lease.holder === key) {
-        doc.lease = { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 };
-      }
-    }, BACKGROUND_CONTEXT);
-  }
-
   async leaseStatus(): Promise<{ holder: string | null; expiresAt: number }> {
     const doc = await this.harness.snapshot(SessionLeaseDoc, BACKGROUND_CONTEXT);
     return { holder: doc?.lease.holder ?? null, expiresAt: doc?.lease.expiresAt ?? 0 };
@@ -577,57 +592,43 @@ export class SessionManager {
 
   /** Pre-create (or reuse) the warm worker conversation; returns its row. */
   async ensureWarmWorker(): Promise<SessionRecord> {
-    const existing = await this.get(WORKER_SESSION_KEY);
-    if (existing !== undefined) return existing;
-    const now = Date.now();
-    const removedTools = forbiddenToolRegistrations(this.registry);
-    const conversation = await this.harness.createConversation(
-      {
-        ownership: { kind: "ownerless" },
-        agent: {
-          cwd: this.stagingDir,
-          ...(this.defaultModel === null ? {} : { model: this.defaultModel }),
-          ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
-        },
-        init: async (tx, conversationId) => {
-          const roleDoc = await tx.doc(ConversationRoleDoc, conversationId);
-          roleDoc.role = "owner";
-          roleDoc.userId = this.ownerUserId;
-          const personaDoc = await tx.doc(ConversationPersonaDoc, conversationId);
-          personaDoc.name = this.defaultPersona;
-        },
-      },
-      BACKGROUND_CONTEXT,
-    );
-    const record: SessionRecord = {
-      key: WORKER_SESSION_KEY,
-      conversationId: conversation.id,
-      parentKey: MAIN_SESSION_KEY,
-      kind: "worker",
-      state: "idle",
-      title: "warm worker",
-      task: "",
-      persona: this.defaultPersona,
-      model: this.defaultModel,
-      createdAt: now,
-      updatedAt: now,
-      lastSummary: null,
-      lastError: null,
-      lastCompactedAt: null,
-      taskId: null,
-      budgetTokens: null,
-      usdBudget: null,
-      maxTurns: null,
-      usedTokens: 0,
-      costUsd: 0,
-      costKnown: true,
-      turns: 0,
-    };
-    await this.harness.commit(async (tx) => {
+    return this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
-      if (doc.sessions[WORKER_SESSION_KEY] === undefined) doc.sessions[WORKER_SESSION_KEY] = record;
+      const existing = doc.sessions[WORKER_SESSION_KEY];
+      if (existing !== undefined) return { ...existing };
+      const conversationId = await this.createWorkerConversation(
+        tx,
+        this.defaultPersona,
+        this.defaultModel,
+      );
+      const now = Date.now();
+      const record: SessionRecord = {
+        key: WORKER_SESSION_KEY,
+        conversationId,
+        parentKey: MAIN_SESSION_KEY,
+        kind: "worker",
+        state: "idle",
+        title: "warm worker",
+        task: "",
+        persona: this.defaultPersona,
+        model: this.defaultModel,
+        createdAt: now,
+        updatedAt: now,
+        lastSummary: null,
+        lastError: null,
+        lastCompactedAt: null,
+        taskId: null,
+        budgetTokens: null,
+        usdBudget: null,
+        maxTurns: null,
+        usedTokens: 0,
+        costUsd: 0,
+        costKnown: true,
+        turns: 0,
+      };
+      doc.sessions[WORKER_SESSION_KEY] = record;
+      return record;
     }, BACKGROUND_CONTEXT);
-    return (await this.get(WORKER_SESSION_KEY)) ?? record;
   }
 
   /**
@@ -635,22 +636,22 @@ export class SessionManager {
    * only the task text and the run bookkeeping are reset.
    */
   async spawnWarm(input: SpawnSessionInput): Promise<SessionRecord> {
-    const worker = await this.ensureWarmWorker();
-    if (worker.state === "running") {
-      throw new Error(
-        `The warm worker is busy (${worker.key}); use subagent_spawn for a parallel task.`,
-      );
-    }
     const task = input.task.trim();
     if (task === "") throw new Error("A subagent task description is required.");
+    await this.ensureWarmWorker();
     const now = Date.now();
     return this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
-      const current = doc.sessions[worker.key];
+      const current = doc.sessions[WORKER_SESSION_KEY];
       if (current === undefined) throw new Error("Warm worker row disappeared.");
+      if (isActive(current.state)) {
+        throw new Error(
+          `The warm worker is busy (${current.key}); use subagent_spawn for a parallel task.`,
+        );
+      }
       const taskId = await tx.createTask(
         this.subagentTask,
-        { key: worker.key },
+        { key: current.key },
         {
           conversationId: current.conversationId,
           ownership: { kind: "conversation" },
@@ -670,38 +671,43 @@ export class SessionManager {
         lastError: null,
         updatedAt: now,
       };
-      doc.sessions[worker.key] = updated;
+      doc.sessions[current.key] = updated;
       return updated;
     }, BACKGROUND_CONTEXT);
   }
 
-  /**
-   * Compact a session conversation when it is idle and genuinely large.
-   * The threshold is absolute tokens (not a fraction of the budget): a small budget must not
-   * trigger a compaction after one turn. Compaction is recorded in `lastCompactedAt` and never
-   * overwrites `lastSummary`/`lastError`, which stay the run's outcome.
-   */
+  /** Ask Pi Durable to compact an idle worker after enough new token usage. */
   async maybeCompact(key: string, options: { force?: boolean } = {}): Promise<boolean> {
     const record = await this.get(key);
     if (record === undefined || record.kind === "main") return false;
-    if (record.state === "running" || record.state === "waiting") return false;
+    if (isActive(record.state)) return false;
     if (options.force !== true && record.kind !== "worker") return false;
-    if (record.usedTokens < this.compactionThresholdTokens) return false;
+    if (record.usedTokens - (record.compactedUsageTokens ?? 0) < this.compactionThresholdTokens) {
+      return false;
+    }
     const conversation = await this.conversationFor(key);
     if (conversation === undefined) return false;
-    await conversation.compact(
+    const taskId = await conversation.compact(
       "Summarize what this worker accomplished, the files it touched and anything left unfinished.",
       BACKGROUND_CONTEXT,
     );
-    await this.harness.commit(async (tx) => {
+    const { state } = await this.harness.waitForTask(taskId, BACKGROUND_CONTEXT);
+    if (state.outcome.status !== "completed") return false;
+    const { entryId, submissionId } = state.outcome.result;
+    if (entryId === undefined) {
+      if (submissionId === undefined) return false;
+      const submission = await this.harness.submission(submissionId, BACKGROUND_CONTEXT);
+      if ((await submission?.wait(BACKGROUND_CONTEXT))?.status !== "done") return false;
+    }
+    return this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
       const current = doc.sessions[key];
-      if (current !== undefined) {
-        current.lastCompactedAt = Date.now();
-        current.updatedAt = Date.now();
-      }
+      if (current?.conversationId !== record.conversationId) return false;
+      current.lastCompactedAt = Date.now();
+      current.compactedUsageTokens = Math.max(current.compactedUsageTokens ?? 0, record.usedTokens);
+      current.updatedAt = current.lastCompactedAt;
+      return true;
     }, BACKGROUND_CONTEXT);
-    return true;
   }
 
   /** Apply the retention policy; `dryRun` returns the plan without touching anything. */
@@ -739,13 +745,32 @@ export class SessionManager {
     if (key === MAIN_SESSION_KEY) {
       return { ok: false, error: "The main session cannot be closed." };
     }
-    const conversation = await this.conversationFor(key);
-    if (conversation === undefined) return { ok: false, error: `Unknown session "${key}".` };
-    await conversation.abort(BACKGROUND_CONTEXT).catch(() => undefined);
-    await this.updateState(key, {
-      state: "done",
-      lastSummary: options.reason?.trim() || "closed",
-    });
+    const record = await this.get(key);
+    const conversation =
+      record === undefined
+        ? undefined
+        : await this.harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
+    if (record === undefined || conversation === undefined) {
+      return { ok: false, error: `Unknown session "${key}".` };
+    }
+    if (record.taskId !== null) {
+      const taskId = Number(record.taskId) as TaskId;
+      const task = await this.harness.getTask(taskId, BACKGROUND_CONTEXT);
+      if (task !== undefined && task.state.status !== "terminal") {
+        await this.harness.abortTask(taskId, BACKGROUND_CONTEXT);
+      }
+    }
+    await conversation.abort(BACKGROUND_CONTEXT, { background: true });
+    await this.harness.commit(async (tx) => {
+      const current = (await tx.doc(SessionsDoc)).sessions[key];
+      if (current?.taskId !== record.taskId || current.conversationId !== record.conversationId)
+        return;
+      releaseLease(await tx.doc(SessionLeaseDoc), key);
+      current.state = "done";
+      current.lastSummary = options.reason?.trim() || "closed";
+      current.lastError = null;
+      current.updatedAt = Date.now();
+    }, BACKGROUND_CONTEXT);
     return { ok: true };
   }
 }
