@@ -1,7 +1,16 @@
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { type ChildProcess, spawn } from "node:child_process";
+import {
+  accessSync,
+  chmodSync,
+  constants,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 
 export interface ModelConfigOverride {
@@ -62,12 +71,17 @@ export function isOpenCodeCliAvailable(): boolean {
   if (cachedCliAvailable !== undefined && now - cachedCliAvailable.checkedAt < CLI_CACHE_TTL_MS) {
     return cachedCliAvailable.value;
   }
+  const pathDirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean);
   let available = false;
-  try {
-    execFileSync("opencode", ["--version"], { stdio: "ignore", timeout: 2_000 });
-    available = true;
-  } catch {
-    available = false;
+  for (const dir of pathDirs) {
+    const candidate = join(dir, "opencode");
+    try {
+      accessSync(candidate, constants.X_OK);
+      available = true;
+      break;
+    } catch {
+      // Not in this PATH directory
+    }
   }
   cachedCliAvailable = { value: available, checkedAt: now };
   return available;

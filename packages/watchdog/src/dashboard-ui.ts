@@ -349,6 +349,20 @@ export function renderDashboardHtml(): string {
         <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text">SSE connecting</span></div>
       </header>
 
+      <section class="card log-panel" id="auth-banner" hidden style="margin-bottom: 1rem">
+        <div class="card-header">
+          <h2 class="card-title">Dashboard Authentication Required</h2>
+          <span class="pill">401 Unauthorized</span>
+        </div>
+        <form id="auth-token-form" class="form-row">
+          <div class="field">
+            <label for="dashboard-token-input">Bearer Token (<code>PHOENIX_DASHBOARD_TOKEN</code>)</label>
+            <input id="dashboard-token-input" type="password" autocomplete="off" placeholder="Paste dashboard token..." />
+          </div>
+          <button type="submit" class="primary">Unlock Dashboard</button>
+        </form>
+      </section>
+
       <section class="actions" aria-label="Operator controls">
         <button type="button" class="primary" id="btn-swap">Swap Blue / Green Slot</button>
         <button type="button" id="btn-restart">Restart Active Slot</button>
@@ -484,6 +498,41 @@ export function renderDashboardHtml(): string {
     </dialog>
 
     <script>
+      const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
+      let dashboardToken = (() => {
+        const params = new URLSearchParams(window.location.search);
+        const fromUrl = params.get("token");
+        if (fromUrl && fromUrl.trim()) {
+          sessionStorage.setItem(TOKEN_STORAGE_KEY, fromUrl.trim());
+          params.delete("token");
+          const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
+          window.history.replaceState({}, "", clean);
+          return fromUrl.trim();
+        }
+        return sessionStorage.getItem(TOKEN_STORAGE_KEY) || "";
+      })();
+
+      const authBanner = document.getElementById("auth-banner");
+      let activeEventSource = null;
+
+      function withTokenQuery(url) {
+        if (!dashboardToken) return url;
+        const sep = url.includes("?") ? "&" : "?";
+        return url + sep + "token=" + encodeURIComponent(dashboardToken);
+      }
+
+      async function apiFetch(url, init = {}) {
+        const headers = new Headers(init.headers || {});
+        if (dashboardToken) {
+          headers.set("authorization", "Bearer " + dashboardToken);
+        }
+        const res = await fetch(url, { ...init, headers });
+        if (res.status === 401 && authBanner) {
+          authBanner.hidden = false;
+        }
+        return res;
+      }
+
       const els = {
         genPill: document.getElementById("gen-pill"),
         healthDot: document.getElementById("health-dot"),
@@ -610,7 +659,7 @@ export function renderDashboardHtml(): string {
         const endpoint = pendingAction;
         pendingAction = null;
         if (result !== "confirm" || !endpoint) return;
-        await fetch(endpoint, {
+        await apiFetch(endpoint, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({}),
@@ -645,9 +694,11 @@ export function renderDashboardHtml(): string {
       });
 
       async function loadOpenCodeAuth() {
-        const res = await fetch("/api/auth/opencode");
+        const res = await apiFetch("/api/auth/opencode");
         if (!res.ok) return;
         const data = await res.json();
+        const cliBtn = document.getElementById("btn-oc-cli");
+        if (cliBtn) cliBtn.hidden = !data.cliAvailable;
         if (data.configured) {
           els.ocStatus.textContent = "connected (" + data.source + " · " + data.maskedKey + ")";
         } else {
@@ -662,7 +713,7 @@ export function renderDashboardHtml(): string {
       document.getElementById("opencode-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         els.ocFeedback.textContent = "Saving OpenCode Go config...";
-        const res = await fetch("/api/auth/opencode", {
+        const res = await apiFetch("/api/auth/opencode", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
@@ -683,7 +734,7 @@ export function renderDashboardHtml(): string {
 
       document.getElementById("btn-oc-cli").addEventListener("click", async () => {
         els.ocFeedback.textContent = "Launching opencode auth login...";
-        const res = await fetch("/api/auth/opencode/cli", {
+        const res = await apiFetch("/api/auth/opencode/cli", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ subcommand: "login" }),
@@ -695,7 +746,7 @@ export function renderDashboardHtml(): string {
       });
 
       async function loadBehaviorConfig() {
-        const res = await fetch("/api/config");
+        const res = await apiFetch("/api/config");
         if (!res.ok) return;
         const data = await res.json();
         if (data.config) {
@@ -720,7 +771,7 @@ export function renderDashboardHtml(): string {
           return;
         }
         els.cfgFeedback.textContent = "Saving phoenix.config.json...";
-        const res = await fetch("/api/config", {
+        const res = await apiFetch("/api/config", {
           method: "PUT",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ config: parsed }),
@@ -736,7 +787,7 @@ export function renderDashboardHtml(): string {
 
       async function loadUsage() {
         const kvUsage = document.getElementById("kv-usage");
-        const res = await fetch("/api/usage");
+        const res = await apiFetch("/api/usage");
         if (!res.ok) return;
         const data = await res.json();
         const u = data.usage;
@@ -758,7 +809,7 @@ export function renderDashboardHtml(): string {
 
       async function loadBackups() {
         const listEl = document.getElementById("backups-list");
-        const res = await fetch("/api/backups");
+        const res = await apiFetch("/api/backups");
         if (!res.ok) return;
         const data = await res.json();
         const items = data.backups || [];
@@ -771,8 +822,8 @@ export function renderDashboardHtml(): string {
           .map(
             (b) =>
               '<div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.2rem 0">' +
-              '<a href="/api/backups/' +
-              encodeURIComponent(b.name) +
+              '<a href="' +
+              withTokenQuery("/api/backups/" + encodeURIComponent(b.name)) +
               '">' +
               b.name +
               "</a><span>" +
@@ -784,7 +835,7 @@ export function renderDashboardHtml(): string {
 
       async function loadAudit() {
         const listEl = document.getElementById("audit-list");
-        const res = await fetch("/api/audit?limit=15");
+        const res = await apiFetch("/api/audit?limit=15");
         if (!res.ok) return;
         const data = await res.json();
         const events = data.events || [];
@@ -810,7 +861,7 @@ export function renderDashboardHtml(): string {
       document.getElementById("btn-backup-now").addEventListener("click", async () => {
         const listEl = document.getElementById("backups-list");
         listEl.textContent = "Creating online SQLite snapshot...";
-        const res = await fetch("/api/actions/backup", {
+        const res = await apiFetch("/api/actions/backup", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({}),
@@ -823,7 +874,24 @@ export function renderDashboardHtml(): string {
         await Promise.all([loadBackups(), loadAudit()]);
       });
 
+      document.getElementById("auth-token-form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        const input = document.getElementById("dashboard-token-input");
+        const val = input.value.trim();
+        if (!val) return;
+        dashboardToken = val;
+        sessionStorage.setItem(TOKEN_STORAGE_KEY, val);
+        input.value = "";
+        if (authBanner) authBanner.hidden = true;
+        void bootstrap();
+      });
+
       async function bootstrap() {
+        const statusRes = await apiFetch("/api/status");
+        if (!statusRes.ok) return;
+        if (authBanner) authBanner.hidden = true;
+        renderSnapshot(await statusRes.json());
+
         await Promise.all([
           loadOpenCodeAuth(),
           loadBehaviorConfig(),
@@ -831,10 +899,12 @@ export function renderDashboardHtml(): string {
           loadBackups(),
           loadAudit(),
         ]);
-        const res = await fetch("/api/status");
-        if (res.ok) renderSnapshot(await res.json());
 
-        const es = new EventSource("/api/events");
+        if (activeEventSource) {
+          activeEventSource.close();
+        }
+        const es = new EventSource(withTokenQuery("/api/events"));
+        activeEventSource = es;
         es.onopen = () => {
           els.sseDot.className = "dot ok";
           els.sseText.textContent = "SSE live";

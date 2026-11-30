@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +17,8 @@ export interface BootstrapOptions {
   forceResync?: boolean;
 }
 
+export const SLOT_SEEDED_MARKER = ".seeded";
+
 const SLOT_PACKAGES = ["core", "channel-telegram", "agent"] as const;
 
 const SLOT_WORKSPACE_YAML = `packages:
@@ -26,52 +28,89 @@ allowBuilds:
   protobufjs: false
 `;
 
+export function isSlotSeeded(slotDir: string): boolean {
+  if (existsSync(join(slotDir, SLOT_SEEDED_MARKER))) {
+    return true;
+  }
+  // Backwards compatibility for pre-marker live slots that already finished seeding
+  return (
+    existsSync(join(slotDir, "packages", "agent", "src", "index.ts")) &&
+    existsSync(join(slotDir, "packages", "agent", "node_modules"))
+  );
+}
+
 function seedSlot(
   repoRoot: string,
   targetDir: string,
   options: { installDeps: boolean; forceResync: boolean },
 ): void {
-  mkdirSync(targetDir, { recursive: true });
-  mkdirSync(join(targetDir, "packages"), { recursive: true });
-
-  // Clean up legacy flat slot layout if upgrading from pre-M3
-  if (options.forceResync && existsSync(join(targetDir, "src"))) {
-    rmSync(join(targetDir, "src"), { recursive: true, force: true });
+  if (!options.forceResync && isSlotSeeded(targetDir)) {
+    return;
   }
 
-  writeFileSync(join(targetDir, "pnpm-workspace.yaml"), SLOT_WORKSPACE_YAML, "utf8");
+  const tmpDir = `${targetDir}.tmp-${process.pid}-${Date.now()}`;
+  rmSync(tmpDir, { recursive: true, force: true });
 
-  for (const rootFile of ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json"]) {
-    const from = join(repoRoot, rootFile);
-    const to = join(targetDir, rootFile);
-    if (existsSync(from) && (!existsSync(to) || options.forceResync)) {
-      cpSync(from, to);
+  try {
+    mkdirSync(join(tmpDir, "packages"), { recursive: true });
+    writeFileSync(join(tmpDir, "pnpm-workspace.yaml"), SLOT_WORKSPACE_YAML, "utf8");
+
+    for (const rootFile of ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json"]) {
+      const from = join(repoRoot, rootFile);
+      const to = join(tmpDir, rootFile);
+      if (existsSync(from)) {
+        cpSync(from, to);
+      }
     }
-  }
 
-  for (const pkg of SLOT_PACKAGES) {
-    const srcPkgDir = join(repoRoot, "packages", pkg);
-    const dstPkgDir = join(targetDir, "packages", pkg);
-    if (!existsSync(srcPkgDir)) continue;
-    mkdirSync(dstPkgDir, { recursive: true });
+    for (const pkg of SLOT_PACKAGES) {
+      const srcPkgDir = join(repoRoot, "packages", pkg);
+      const dstPkgDir = join(tmpDir, "packages", pkg);
+      if (!existsSync(srcPkgDir)) continue;
+      mkdirSync(dstPkgDir, { recursive: true });
 
-    for (const entry of ["src", "package.json", "tsconfig.json"]) {
-      const from = join(srcPkgDir, entry);
-      const to = join(dstPkgDir, entry);
-      if (!existsSync(from)) continue;
-      if (existsSync(to) && !options.forceResync) continue;
-      rmSync(to, { recursive: true, force: true });
-      cpSync(from, to, { recursive: true });
+      for (const entry of ["src", "package.json", "tsconfig.json"]) {
+        const from = join(srcPkgDir, entry);
+        const to = join(dstPkgDir, entry);
+        if (!existsSync(from)) continue;
+        cpSync(from, to, { recursive: true });
+      }
     }
-  }
 
-  const agentNodeModules = join(targetDir, "packages", "agent", "node_modules");
-  if (options.installDeps && (!existsSync(agentNodeModules) || options.forceResync)) {
-    console.log(`[bootstrap] Installing workspace dependencies in ${targetDir}...`);
-    execFileSync("pnpm", ["install"], {
-      cwd: targetDir,
-      stdio: "inherit",
-    });
+    if (options.installDeps) {
+      console.log(`[bootstrap] Installing workspace dependencies in ${targetDir}...`);
+      execFileSync("pnpm", ["install"], {
+        cwd: tmpDir,
+        stdio: "inherit",
+      });
+    }
+
+    writeFileSync(
+      join(tmpDir, SLOT_SEEDED_MARKER),
+      `${JSON.stringify({ seededAt: new Date().toISOString(), installDeps: options.installDeps })}\n`,
+      "utf8",
+    );
+
+    // Atomically replace targetDir using a sibling backup swap
+    const oldDir = `${targetDir}.old-${process.pid}-${Date.now()}`;
+    const hadExisting = existsSync(targetDir);
+    if (hadExisting) {
+      renameSync(targetDir, oldDir);
+    }
+    try {
+      renameSync(tmpDir, targetDir);
+    } catch (swapErr) {
+      if (hadExisting && existsSync(oldDir) && !existsSync(targetDir)) {
+        renameSync(oldDir, targetDir);
+      }
+      throw swapErr;
+    }
+    if (hadExisting) {
+      rmSync(oldDir, { recursive: true, force: true });
+    }
+  } catch (err) {
+    rmSync(tmpDir, { recursive: true, force: true });
+    throw err;
   }
 }
 

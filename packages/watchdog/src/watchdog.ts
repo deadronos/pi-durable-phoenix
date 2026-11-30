@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendWatchdogAudit } from "./audit-backups.ts";
-import { bootstrapSlots } from "./bootstrap.ts";
+import { bootstrapSlots, isSlotSeeded } from "./bootstrap.ts";
 import { createDashboardServer, type DashboardServer } from "./dashboard.ts";
 import {
   type DeployState,
@@ -120,7 +120,7 @@ export class WatchdogSupervisor {
 
     if (
       options.repoRoot !== undefined &&
-      (!existsSync(this.paths.blueDir) || !existsSync(this.paths.greenDir))
+      (!isSlotSeeded(this.paths.blueDir) || !isSlotSeeded(this.paths.greenDir))
     ) {
       bootstrapSlots({
         runtimeDir: this.paths.runtimeDir,
