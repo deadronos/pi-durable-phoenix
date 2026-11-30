@@ -508,14 +508,22 @@ export function createTelegramBridge(
       await ctx.reply("Usage: /steer <message to inject into the current run>");
       return;
     }
+    const chatId = ctx.chat.id;
     const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
-    const requestId = `tg:${ctx.chat.id}:${ctx.message?.message_id ?? Date.now()}`;
-    const reply = await runtime.prompt(text, {
-      requestId,
-      whenBusy: "steer",
-      conversationId: conv.id,
-    });
-    await sendChunked((chunk) => ctx.reply(chunk), reply);
+    const requestId = `tg:${chatId}:${ctx.message?.message_id ?? Date.now()}`;
+    void (async () => {
+      try {
+        const reply = await runtime.prompt(text, {
+          requestId,
+          whenBusy: "steer",
+          conversationId: conv.id,
+        });
+        await sendChunked((chunk) => bot.api.sendMessage(chatId, chunk), reply);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        await bot.api.sendMessage(chatId, `Error: ${message}`).catch(() => undefined);
+      }
+    })();
   });
 
   bot.command("usage", async (ctx) => {
@@ -607,75 +615,83 @@ export function createTelegramBridge(
     const text = ctx.message.text.trim();
     if (!text || text.startsWith("/")) return;
 
-    const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
-    const requestId = `tg:${ctx.chat.id}:${ctx.message.message_id}`;
-    const tgConfig = runtime.configStore.get().telegram;
-    const liveProgressEnabled = tgConfig?.liveProgress ?? true;
-    const throttleMs = tgConfig?.progressThrottleMs ?? 1_500;
+    const chatId = ctx.chat.id;
+    const access = ctx.phoenixAccess!;
+    const requestId = `tg:${chatId}:${ctx.message.message_id}`;
 
-    const typingTimer = setInterval(() => {
-      void ctx.replyWithChatAction("typing").catch(() => undefined);
-    }, 4_000);
-    void ctx.replyWithChatAction("typing").catch(() => undefined);
+    // Run the durable prompt detached from grammY's sequential update loop so
+    // inline approval buttons (callback_query), /abort, /steer, and /status
+    // remain immediately responsive while a turn is running or parked on a signal.
+    void (async () => {
+      const conv = await runtime.conversationForUser(access);
+      const tgConfig = runtime.configStore.get().telegram;
+      const liveProgressEnabled = tgConfig?.liveProgress ?? true;
+      const throttleMs = tgConfig?.progressThrottleMs ?? 1_500;
 
-    let statusMessageId: number | undefined;
-    let lastProgressSentAt = 0;
-    let lastProgressText = "";
-    let progressChain: Promise<void> = Promise.resolve();
+      const typingTimer = setInterval(() => {
+        void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
+      }, 4_000);
+      void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
 
-    const onProgress = liveProgressEnabled
-      ? (statusText: string) => {
-          const now = Date.now();
-          if (statusText === lastProgressText) return;
-          if (statusMessageId !== undefined && now - lastProgressSentAt < throttleMs) return;
-          lastProgressText = statusText;
-          lastProgressSentAt = now;
-          progressChain = progressChain.then(async () => {
-            try {
-              if (statusMessageId === undefined) {
-                const sent = await ctx.reply(statusText);
-                statusMessageId = sent.message_id;
-              } else {
-                await ctx.api.editMessageText(ctx.chat.id, statusMessageId, statusText);
+      let statusMessageId: number | undefined;
+      let lastProgressSentAt = 0;
+      let lastProgressText = "";
+      let progressChain: Promise<void> = Promise.resolve();
+
+      const onProgress = liveProgressEnabled
+        ? (statusText: string) => {
+            const now = Date.now();
+            if (statusText === lastProgressText) return;
+            if (statusMessageId !== undefined && now - lastProgressSentAt < throttleMs) return;
+            lastProgressText = statusText;
+            lastProgressSentAt = now;
+            progressChain = progressChain.then(async () => {
+              try {
+                if (statusMessageId === undefined) {
+                  const sent = await bot.api.sendMessage(chatId, statusText);
+                  statusMessageId = sent.message_id;
+                } else {
+                  await bot.api.editMessageText(chatId, statusMessageId, statusText);
+                }
+              } catch {
+                // Ignore Telegram edit rate limits or deleted message errors
               }
-            } catch {
-              // Ignore Telegram edit rate limits or deleted message errors
-            }
-          });
-        }
-      : undefined;
+            });
+          }
+        : undefined;
 
-    try {
-      const answer = await runtime.prompt(text, {
-        requestId,
-        whenBusy: "followUp",
-        conversationId: conv.id,
-        onProgress,
-      });
-      await progressChain;
-      const chunks = splitTelegramMessage(answer);
-      if (statusMessageId !== undefined && chunks.length === 1) {
-        try {
-          await ctx.api.editMessageText(ctx.chat.id, statusMessageId, chunks[0]!);
-          return;
-        } catch {
-          // Fall back to sending a fresh reply below
+      try {
+        const answer = await runtime.prompt(text, {
+          requestId,
+          whenBusy: "followUp",
+          conversationId: conv.id,
+          onProgress,
+        });
+        await progressChain;
+        const chunks = splitTelegramMessage(answer);
+        if (statusMessageId !== undefined && chunks.length === 1) {
+          try {
+            await bot.api.editMessageText(chatId, statusMessageId, chunks[0]!);
+            return;
+          } catch {
+            // Fall back to sending a fresh reply below
+          }
         }
+        if (statusMessageId !== undefined) {
+          await bot.api.deleteMessage(chatId, statusMessageId).catch(() => undefined);
+        }
+        await sendChunked((chunk) => bot.api.sendMessage(chatId, chunk), answer);
+      } catch (error) {
+        await progressChain;
+        if (statusMessageId !== undefined) {
+          await bot.api.deleteMessage(chatId, statusMessageId).catch(() => undefined);
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        await bot.api.sendMessage(chatId, `Error: ${message}`).catch(() => undefined);
+      } finally {
+        clearInterval(typingTimer);
       }
-      if (statusMessageId !== undefined) {
-        await ctx.api.deleteMessage(ctx.chat.id, statusMessageId).catch(() => undefined);
-      }
-      await sendChunked((chunk) => ctx.reply(chunk), answer);
-    } catch (error) {
-      await progressChain;
-      if (statusMessageId !== undefined) {
-        await ctx.api.deleteMessage(ctx.chat.id, statusMessageId).catch(() => undefined);
-      }
-      const message = error instanceof Error ? error.message : String(error);
-      await ctx.reply(`Error: ${message}`);
-    } finally {
-      clearInterval(typingTimer);
-    }
+    })();
   });
 
   bot.catch((err) => {
