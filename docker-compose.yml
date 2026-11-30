@@ -8,6 +8,8 @@ services:
     environment:
       PHOENIX_RUNTIME_DIR: /app/runtime
       PHOENIX_WORKSPACE_DIR: /home/phoenix/workspace
+      PHOENIX_REPO_URL: ${PHOENIX_REPO_URL:-https://github.com/deadronos/pi-durable-phoenix.git}
+      PHOENIX_REPO_BRANCH: ${PHOENIX_REPO_BRANCH:-}
       PHOENIX_DASHBOARD_HOST: 0.0.0.0
       PHOENIX_DASHBOARD_PORT: 3030
     ports:
