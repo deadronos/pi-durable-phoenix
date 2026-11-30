@@ -49,7 +49,14 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full architecture, lifecycle flows,
 
 ## Docker & Tailscale Deployment
 
-Running `pi-phoenix` in Docker isolates the host OS from self-modification tool calls while persisting `runtime/` (Blue/Green slots + SQLite) in a named Docker volume:
+Running `pi-phoenix` in Docker isolates the host OS while giving the agent full control of its own container environment:
+
+- **Passwordless `sudo` inside the container:** The `phoenix` user can install system packages (`sudo apt-get install -y ...`), while `/app/packages/watchdog` stays owned by `root:root`.
+- **Persistent volumes:**
+  - `phoenix_runtime` (`/app/runtime`) — Blue/Green slots, `agent.sqlite`, and optional `/app/runtime/data/init.sh` (re-run on container start to replay custom `apt` packages across image rebuilds).
+  - `phoenix_home` (`/home/phoenix`) — Persistent home dir (`~/.local/bin`, `~/.config`, `~/workspace`).
+  - `phoenix_opt` (`/opt/phoenix`) — Persistent custom tools/binaries on `PATH`.
+  - `phoenix_pnpm_store` (`/pnpm-store`) — Shared pnpm store for fast staging-slot installs.
 
 ```bash
 # Local Docker (dashboard bound to 127.0.0.1:3030 only)

@@ -2,10 +2,10 @@ FROM node:24-slim
 
 ENV NODE_ENV=production
 ENV PNPM_HOME=/pnpm
-ENV PATH="$PNPM_HOME:$PATH"
+ENV PATH="/home/phoenix/.local/bin:/opt/phoenix/bin:$PNPM_HOME:$PATH"
 
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates git curl \
+  && apt-get install -y --no-install-recommends ca-certificates git curl sudo bash \
   && rm -rf /var/lib/apt/lists/* \
   && corepack enable \
   && corepack prepare pnpm@12.25.1 --activate
@@ -20,15 +20,20 @@ RUN pnpm install --frozen-lockfile
 
 COPY packages ./packages
 COPY docs ./docs
+COPY deploy/entrypoint.sh /usr/local/bin/phoenix-entrypoint.sh
+RUN chmod +x /usr/local/bin/phoenix-entrypoint.sh
 
+# Create non-root phoenix user with passwordless sudo inside the container.
+# Watchdog source under /app/packages/watchdog stays owned by root:root.
 RUN groupadd --system --gid 1001 phoenix \
-  && useradd --system --uid 1001 --gid phoenix --create-home phoenix \
-  && mkdir -p /app/runtime /pnpm-store \
-  && chown -R phoenix:phoenix /app /pnpm-store
-
-USER phoenix
+  && useradd --system --uid 1001 --gid phoenix --create-home --shell /bin/bash phoenix \
+  && echo "phoenix ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/phoenix \
+  && chmod 0440 /etc/sudoers.d/phoenix \
+  && mkdir -p /app/runtime /home/phoenix/workspace /home/phoenix/.local/bin /opt/phoenix/bin /pnpm-store \
+  && chown -R phoenix:phoenix /app/runtime /home/phoenix /opt/phoenix /pnpm-store
 
 ENV PHOENIX_RUNTIME_DIR=/app/runtime
+ENV PHOENIX_WORKSPACE_DIR=/home/phoenix/workspace
 ENV PHOENIX_DASHBOARD_HOST=127.0.0.1
 ENV PHOENIX_DASHBOARD_PORT=3030
 ENV npm_config_store_dir=/pnpm-store
@@ -38,4 +43,5 @@ EXPOSE 3030
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
   CMD curl -fsS "http://127.0.0.1:${PHOENIX_DASHBOARD_PORT}/healthz" >/dev/null || exit 1
 
-ENTRYPOINT ["node", "packages/watchdog/src/watchdog.ts"]
+ENTRYPOINT ["/usr/local/bin/phoenix-entrypoint.sh"]
+CMD ["node", "packages/watchdog/src/watchdog.ts"]

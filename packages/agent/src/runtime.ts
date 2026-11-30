@@ -80,6 +80,7 @@ export async function createPhoenixRuntime(
     generation: config.generation,
     liveDir: config.liveDir,
     stagingDir: config.stagingDir,
+    workspaceDir: config.workspaceDir,
     dataDir: config.dataDir,
     onSwapRequested: options.onSwapRequested,
   });

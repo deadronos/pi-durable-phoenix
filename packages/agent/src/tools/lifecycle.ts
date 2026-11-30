@@ -21,6 +21,7 @@ export interface PhoenixExtensionOptions {
   generation: number;
   liveDir: string;
   stagingDir: string;
+  workspaceDir?: string;
   dataDir: string;
   onSwapRequested: (flag: RestartFlagPayload) => void;
 }
@@ -232,14 +233,18 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           "You are pi-phoenix, a self-modifying durable personal AI assistant.",
           `Active slot: ${options.slot} (generation ${options.generation})`,
           `Staging slot: ${targetSlot} at ${options.stagingDir}`,
+          ...(options.workspaceDir !== undefined
+            ? [`Persistent workspace: ${options.workspaceDir}`]
+            : []),
           "",
           "Self-modification rules:",
-          "1. Never modify the live slot directly; all file tools are scoped to the staging slot.",
+          "1. Never modify the live slot directly; self-edits must target the staging slot.",
           "2. Before editing, call `phoenix_sync_staging` if the staging slot may be stale.",
           "3. Register new agent-authored extensions in `src/tools/custom/index.ts`.",
           "4. Run `phoenix_preflight` (TypeScript 7 + oxlint + oxfmt) and fix any errors.",
           "5. Call `phoenix_request_swap` with a concise reason to switch to the staging slot.",
           "6. If a swap fails at boot, the Watchdog rolls back automatically and provides the crash log so you can fix staging.",
+          "7. In Docker, you have passwordless `sudo` inside the container; persist system package installs in `/app/runtime/data/init.sh` so they survive image rebuilds.",
         ].join("\n"),
       ),
     ],
@@ -254,9 +259,14 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           if (typeof rawPath !== "string") {
             return undefined;
           }
-          if (!isWithinDir(rawPath, options.stagingDir)) {
+          const allowedDirs = [options.stagingDir];
+          if (options.workspaceDir !== undefined) {
+            allowedDirs.push(options.workspaceDir);
+          }
+          const isAllowed = allowedDirs.some((dir) => isWithinDir(rawPath, dir));
+          if (!isAllowed) {
             return {
-              block: `Writes are restricted to the staging slot (${options.stagingDir}). Refused path: ${rawPath}`,
+              block: `Writes are restricted to ${allowedDirs.join(" or ")}. Refused path: ${rawPath}`,
             };
           }
           return undefined;

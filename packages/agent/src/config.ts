@@ -10,6 +10,7 @@ export interface AgentConfig {
   dataDir: string;
   liveDir: string;
   stagingDir: string;
+  workspaceDir?: string;
   slot: SlotName;
   generation: number;
   heartbeatIntervalMs: number;
@@ -54,6 +55,9 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
   const liveDir = resolve(env.PHOENIX_LIVE_DIR ?? process.cwd());
   const dataDir = resolve(env.PHOENIX_DATA_DIR ?? resolve(liveDir, "../../runtime/data"));
   const stagingDir = resolve(env.PHOENIX_STAGING_DIR ?? liveDir);
+  const workspaceDir = env.PHOENIX_WORKSPACE_DIR?.trim()
+    ? resolve(env.PHOENIX_WORKSPACE_DIR.trim())
+    : undefined;
 
   return {
     telegramBotToken,
@@ -63,6 +67,7 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
     dataDir,
     liveDir,
     stagingDir,
+    workspaceDir,
     slot: parseSlot(env.PHOENIX_SLOT),
     generation: parsePositiveInt(env.PHOENIX_GENERATION, 1),
     heartbeatIntervalMs: parsePositiveInt(env.PHOENIX_HEARTBEAT_INTERVAL_MS, 3_000),
