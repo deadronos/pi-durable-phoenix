@@ -1,6 +1,12 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
+import {
+  clearOpenCodeAuth,
+  getOpenCodeAuthStatus,
+  saveOpenCodeAuth,
+  startOpenCodeAuthCli,
+} from "./opencode-auth.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 
 export interface DashboardOptions {
@@ -147,6 +153,53 @@ export function createDashboardServer(
           : "Manual rollback from dashboard";
       const result = supervisor.triggerManualRollback(reason);
       sendJson(res, 202, { ok: true, action: "rollback", ...result });
+      return;
+    }
+
+    if (method === "GET" && url.pathname === "/api/auth/opencode") {
+      sendJson(res, 200, getOpenCodeAuthStatus(supervisor.paths.dataDir));
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/auth/opencode") {
+      const body = await readJsonBody(req);
+      const apiKey = typeof body.apiKey === "string" ? body.apiKey : undefined;
+      const provider = typeof body.provider === "string" ? body.provider : undefined;
+      const modelId = typeof body.modelId === "string" ? body.modelId : undefined;
+      const restart = body.restart === true;
+
+      const status = saveOpenCodeAuth({
+        dataDir: supervisor.paths.dataDir,
+        apiKey,
+        provider,
+        modelId,
+      });
+
+      supervisor.appendExternalLog(
+        `[watchdog] Updated OpenCode Go auth / model config (provider=${status.modelConfig?.provider ?? "unchanged"}, model=${status.modelConfig?.modelId ?? "unchanged"}).`,
+      );
+
+      if (restart) {
+        supervisor.triggerManualRestart();
+      }
+      sendJson(res, 200, { ok: true, status, restarted: restart });
+      return;
+    }
+
+    if (method === "DELETE" && url.pathname === "/api/auth/opencode") {
+      const status = clearOpenCodeAuth(supervisor.paths.dataDir);
+      supervisor.appendExternalLog("[watchdog] Cleared opencode-go key from auth.json.");
+      sendJson(res, 200, { ok: true, status });
+      return;
+    }
+
+    if (method === "POST" && url.pathname === "/api/auth/opencode/cli") {
+      const body = await readJsonBody(req);
+      const subcommand = body.subcommand === "list" ? "list" : "login";
+      const result = startOpenCodeAuthCli(subcommand, (line) => {
+        supervisor.appendExternalLog(line);
+      });
+      sendJson(res, result.started ? 202 : 400, result);
       return;
     }
 

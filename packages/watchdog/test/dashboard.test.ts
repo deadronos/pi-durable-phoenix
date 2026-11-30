@@ -113,6 +113,49 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         const snap = supervisor.getSnapshot();
         return snap.deployState.activeSlot === "green" && snap.process.healthy;
       });
+
+      // 6. OpenCode Go auth API saves masked key & model override
+      const prevAuthPath = process.env.PHOENIX_OPENCODE_AUTH_PATH;
+      const prevApiKey = process.env.OPENCODE_API_KEY;
+      process.env.PHOENIX_OPENCODE_AUTH_PATH = join(runtimeDir, "opencode-auth.json");
+      delete process.env.OPENCODE_API_KEY;
+      try {
+        const saveRes = await fetch(`${baseUrl}/api/auth/opencode`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            apiKey: "sk-opencode-test-9876",
+            provider: "opencode-go",
+            modelId: "deepseek-v4.1-flash",
+            restart: false,
+          }),
+        });
+        assert.equal(saveRes.status, 200);
+        const saved = (await saveRes.json()) as {
+          ok: boolean;
+          status: {
+            configured: boolean;
+            source: string;
+            maskedKey: string;
+            modelConfig: { provider: string; modelId: string };
+          };
+        };
+        assert.equal(saved.ok, true);
+        assert.equal(saved.status.configured, true);
+        assert.equal(saved.status.source, "opencode-auth-json");
+        assert.equal(saved.status.maskedKey, "sk-o…9876");
+        assert.equal(saved.status.modelConfig.provider, "opencode-go");
+        assert.equal(saved.status.modelConfig.modelId, "deepseek-v4.1-flash");
+
+        const clearRes = await fetch(`${baseUrl}/api/auth/opencode`, { method: "DELETE" });
+        assert.equal(clearRes.status, 200);
+        const cleared = (await clearRes.json()) as { status: { configured: boolean } };
+        assert.equal(cleared.status.configured, false);
+      } finally {
+        if (prevAuthPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
+        else process.env.PHOENIX_OPENCODE_AUTH_PATH = prevAuthPath;
+        if (prevApiKey !== undefined) process.env.OPENCODE_API_KEY = prevApiKey;
+      }
     } finally {
       await dashboard.stop();
       await supervisor.stop();

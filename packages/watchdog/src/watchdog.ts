@@ -171,6 +171,10 @@ export class WatchdogSupervisor {
     };
   }
 
+  appendExternalLog(line: string): void {
+    this.pushLogLines(line);
+  }
+
   triggerManualSwap(reason = "Manual swap from dashboard"): { targetSlot: SlotName } {
     const targetSlot = oppositeSlot(this.state.activeSlot);
     this.log(`Manual swap requested -> "${targetSlot}" (${reason}).`);

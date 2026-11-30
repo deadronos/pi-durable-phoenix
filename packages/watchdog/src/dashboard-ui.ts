@@ -253,6 +253,41 @@ export function renderDashboardHtml(): string {
         font-size: 0.85rem;
       }
 
+      .form-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        align-items: flex-end;
+        margin-top: 0.75rem;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        flex: 1 1 200px;
+      }
+
+      .field label {
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .field input,
+      .field select {
+        padding: 0.45rem 0.65rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 0.88rem;
+      }
+
+      a {
+        color: var(--blue);
+      }
+
       dialog:modal {
         overscroll-behavior: contain;
         border: 1px solid var(--border);
@@ -331,6 +366,41 @@ export function renderDashboardHtml(): string {
         </article>
       </section>
 
+      <section class="card log-panel" id="opencode-section">
+        <div class="card-header">
+          <h2 class="card-title">OpenCode Go &amp; Model Config</h2>
+          <span class="pill" id="opencode-status">checking...</span>
+        </div>
+        <p class="muted" style="margin: 0">
+          Connect <a href="https://opencode.ai" target="_blank" rel="noreferrer">OpenCode Go</a> (saves to
+          <code>~/.local/share/opencode/auth.json</code>) to use DeepSeek, GLM, MiniMax, Qwen, Kimi, or Claude/GPT models.
+        </p>
+        <form id="opencode-form" class="form-row">
+          <div class="field">
+            <label for="oc-model">OpenCode Go Model</label>
+            <select id="oc-model">
+              <option value="deepseek-v4.1-flash">deepseek-v4.1-flash (cheap)</option>
+              <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+              <option value="glm-5.3-flash">glm-5.3-flash (cheap)</option>
+              <option value="minimax-m3.1-flash">minimax-m3.1-flash (cheap)</option>
+              <option value="qwen3.8-flash">qwen3.8-flash (cheap)</option>
+              <option value="kimi-k3.1-pro">kimi-k3.1-pro</option>
+              <option value="claude-haiku-5-5">claude-haiku-5-5</option>
+              <option value="gpt-6-luna">gpt-6-luna</option>
+              <option value="gemini-4-argon">gemini-4-argon</option>
+              <option value="beam-free">beam-free (free)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="oc-key">OpenCode API Key (optional if already saved)</label>
+            <input id="oc-key" type="password" autocomplete="off" placeholder="sk-..." />
+          </div>
+          <button type="submit" class="primary">Save &amp; Restart Agent</button>
+          <button type="button" id="btn-oc-cli">Run <code>opencode auth login</code></button>
+        </form>
+        <p class="muted" id="oc-feedback" style="margin: 0.6rem 0 0"></p>
+      </section>
+
       <section class="card log-panel">
         <div class="card-header">
           <h2 class="card-title">Live Watchdog & Agent Logs</h2>
@@ -380,6 +450,10 @@ export function renderDashboardHtml(): string {
         dialogTitle: document.getElementById("confirm-title"),
         dialogMessage: document.getElementById("confirm-message"),
         dialogOk: document.getElementById("confirm-ok-btn"),
+        ocStatus: document.getElementById("opencode-status"),
+        ocModel: document.getElementById("oc-model"),
+        ocKey: document.getElementById("oc-key"),
+        ocFeedback: document.getElementById("oc-feedback"),
       };
 
       let pendingAction = null;
@@ -512,7 +586,58 @@ export function renderDashboardHtml(): string {
         );
       });
 
+      async function loadOpenCodeAuth() {
+        const res = await fetch("/api/auth/opencode");
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.configured) {
+          els.ocStatus.textContent = "connected (" + data.source + " · " + data.maskedKey + ")";
+        } else {
+          els.ocStatus.textContent = "not configured";
+        }
+        if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
+          const opt = Array.from(els.ocModel.options).find((o) => o.value === data.modelConfig.modelId);
+          if (opt) els.ocModel.value = data.modelConfig.modelId;
+        }
+      }
+
+      document.getElementById("opencode-form").addEventListener("submit", async (e) => {
+        e.preventDefault();
+        els.ocFeedback.textContent = "Saving OpenCode Go config...";
+        const res = await fetch("/api/auth/opencode", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            apiKey: els.ocKey.value.trim() || undefined,
+            provider: "opencode-go",
+            modelId: els.ocModel.value,
+            restart: true,
+          }),
+        });
+        if (res.ok) {
+          els.ocKey.value = "";
+          els.ocFeedback.textContent = "Saved to auth.json & model-config.json. Restarting active slot...";
+          await loadOpenCodeAuth();
+        } else {
+          els.ocFeedback.textContent = "Failed to save OpenCode Go settings.";
+        }
+      });
+
+      document.getElementById("btn-oc-cli").addEventListener("click", async () => {
+        els.ocFeedback.textContent = "Launching opencode auth login...";
+        const res = await fetch("/api/auth/opencode/cli", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ subcommand: "login" }),
+        });
+        const data = await res.json();
+        els.ocFeedback.textContent = data.started
+          ? "Started opencode auth login — check the Live Logs panel below."
+          : (data.error || "Unable to launch opencode CLI.");
+      });
+
       async function bootstrap() {
+        await loadOpenCodeAuth();
         const res = await fetch("/api/status");
         if (res.ok) renderSnapshot(await res.json());
 
