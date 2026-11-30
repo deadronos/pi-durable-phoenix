@@ -16,6 +16,7 @@ import {
   readJsonIfExists,
   type RestartFlagPayload,
   type RollbackNotice,
+  type WakeupNotice,
   writeJsonAtomic,
 } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
@@ -199,6 +200,68 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
       assert.equal(existsSync(ipc.rollbackNoticePath), false);
 
       await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("queues a wake-up turn that runs on the next boot and is then deleted", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-wakeup-test-"));
+    try {
+      const config = makeTempConfig(dir);
+      const ipc = getIpcPaths(config.dataDir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+
+      // Turn 1: the agent queues a wake-up instead of trying to survive the restart.
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("phoenix_queue_wakeup", {
+            prompt: "Verify the rebuilt container: check /deploy drift and report.",
+            reason: "post-rebuild check",
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Queued the post-rebuild check."),
+      ]);
+
+      const runtime1 = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      await runtime1.prompt("Queue a wake-up to verify the deploy", { requestId: "tg:1:900" });
+
+      const queued = readJsonIfExists<WakeupNotice>(ipc.wakeupNoticePath);
+      assert.ok(queued !== undefined, "wake-up notice must be written");
+      assert.match(queued.prompt, /Verify the rebuilt container/);
+      assert.equal(queued.reason, "post-rebuild check");
+      assert.equal(queued.requestedBy, "blue/gen1");
+      await runtime1.close();
+
+      // "Boot": a fresh runtime against the same data dir picks the notice up and runs it.
+      faux.setResponses([fauxAssistantMessage("Deploy verified: slot≈image≈origin/main.")]);
+      const runtime2 = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      const notices: string[] = [];
+      await runtime2.handlePostBootNotices(async (message) => {
+        notices.push(message);
+      });
+      await runtime2.close();
+
+      assert.ok(
+        notices.some((notice) => notice.includes("⏰ Wake-up (post-rebuild check)")),
+        `expected a wake-up notice, got: ${JSON.stringify(notices)}`,
+      );
+      assert.ok(
+        notices.some((notice) => notice.includes("Deploy verified")),
+        `expected the wake-up turn's answer, got: ${JSON.stringify(notices)}`,
+      );
+      assert.equal(existsSync(ipc.wakeupNoticePath), false, "notice must be consumed");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

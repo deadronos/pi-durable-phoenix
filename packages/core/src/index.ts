@@ -38,6 +38,7 @@ export {
   type SlotName,
   SWAP_EXIT_CODE,
   type SwapSuccessNotice,
+  type WakeupNotice,
   writeJsonAtomic,
 } from "./ipc.ts";
 export {
