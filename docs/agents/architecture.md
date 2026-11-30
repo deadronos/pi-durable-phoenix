@@ -58,6 +58,33 @@ reports stored by the earlier worker, and normalises session rows so no `phase` 
 transition that settled a session (`state` is authoritative; see the invariant in sessions.md).
 See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and retention policy.
 
+## Tool surface & exposure policy
+
+The registry is built once at boot from `CodingTools` (read/write/edit/bash), the Phoenix lifecycle
+extension, and the installed extensions (cron, memory, skills, `tool_search`, approvals, optional
+code mode, custom builtins). Role gating happens per call in `roles.ts`; _exposure_ happens at
+registry build in `buildPhoenixRegistry` (`packages/agent/src/tools/index.ts`).
+
+`phoenix.config.json` `tools.defer` and `tools.without` (exact names or `prefix*`) compile into
+upstream's flags: `defer` sets `deferred: true` so the tool is withheld until `tool_search` loads it
+into `modelTools.add` for the next call; `without` never installs it. Both apply at **boot** (the
+registry predates the harness), and `without` overrides `defer`. `classifyToolExposure` in
+`packages/core/src/tool-policy.ts` is the single matcher, so `/status` reports exactly what the
+registry did (`Tools: N offered, M deferred · code mode on|off`) instead of re-deriving it.
+
+Anything registered with `deferred: true` is invisible to the model until searched for — the
+failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
+than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
+
+## Code mode
+
+`codemode.enabled` (default off, boot-time read) installs one `codemode` tool that runs model-written
+JavaScript in a QuickJS sandbox with **durable replay**: nested tool calls are journaled, reattach by
+call key, and a script that survives a swap/restart resumes instead of restarting. The sandbox bounds
+memory/CPU, not capability — a script may call `bash`, so code mode's blast radius is the union of
+the tools it may call. Audit trails show the `codemode` entry plus nested task entries, not one entry
+per inner call.
+
 ## Approval and Harness Recovery
 
 Tool approvals park through Pi Durable's `beforeTool` signal gate. Phoenix stores each question's
