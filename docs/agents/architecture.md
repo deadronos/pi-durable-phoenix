@@ -37,6 +37,10 @@ A turn can be queued to survive a restart instead of being lost to it:
 - This is the same hook the rollback path uses to feed crash diagnostics back into a turn; it is deterministic (no polling) and durable (the file survives swaps, restarts and container rebuilds).
 - Recurring work still belongs in durable cron (`/cron`, `@every 30s`+) — a wake-up fires once per boot.
 
+## Sessions & Subagents
+
+Sessions are conversations plus a durable store (`SessionsDoc`), keyed `agent:<agent>:<session>` — `agent:main:main` for the owner conversation, `agent:main:subagent-<slug>` for delegated work. `SessionManager` (`packages/agent/src/sessions.ts`) creates/lists/steers/closes them; the tools (`phoenix_sessions`, `subagent_spawn`, `subagent_steer`, `subagent_close`) and `/agents`, `/agent <key> <message>` are the surfaces. Subagents are created with `cwd` = staging slot and a tool filter that strips swap/rebuild — only `main` deploys. Details and owner decisions: [sessions.md](sessions.md).
+
 ## Hot Zone (In-Place Tool Modules)
 
 `packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:

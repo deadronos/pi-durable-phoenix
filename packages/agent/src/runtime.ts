@@ -49,6 +49,7 @@ import {
   type RollbackNotice,
   sanitizePersonaName,
   type SwapSuccessNotice,
+  type SessionRecord,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -61,6 +62,8 @@ import {
 } from "./approvals.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
+import { SessionManager } from "./sessions.ts";
+import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
@@ -122,6 +125,18 @@ export interface PhoenixRuntime {
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
+  sessions(): Promise<SessionRecord[]>;
+  spawnSubagent(input: {
+    task: string;
+    title?: string;
+    slug?: string;
+    persona?: string;
+  }): Promise<SessionRecord>;
+  steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  closeSession(
+    key: string,
+    options?: { reason?: string },
+  ): Promise<{ ok: boolean; error?: string }>;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -344,6 +359,24 @@ export async function createPhoenixRuntime(
 
   const storage = options.storage ?? (await openNodeSqliteStorage(ipc.sqlitePath));
   const models = options.models ?? builtinModels();
+  // The registry (and therefore the tool surface) is built before the harness exists,
+  // so session tools talk to a proxy that is bound once the SessionManager is created.
+  let sessionManagerRef: SessionManager | undefined;
+  const sessionsProxy: PhoenixSessionsApi = {
+    list: async () => (sessionManagerRef === undefined ? [] : sessionManagerRef.list()),
+    spawn: async (input) => {
+      if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
+      return sessionManagerRef.spawn(input);
+    },
+    steer: async (key, message) =>
+      sessionManagerRef === undefined
+        ? { ok: false, error: "Sessions are not ready yet." }
+        : sessionManagerRef.steer(key, message),
+    close: async (key, closeOptions) =>
+      sessionManagerRef === undefined
+        ? { ok: false, error: "Sessions are not ready yet." }
+        : sessionManagerRef.close(key, closeOptions),
+  };
   const registry = buildPhoenixRegistry(
     {
       slot: config.slot,
@@ -356,6 +389,7 @@ export async function createPhoenixRuntime(
       configStore,
       personaManager,
       hotZoneStatus: () => hotZone.status(),
+      sessions: sessionsProxy,
       onSwapRequested: options.onSwapRequested,
     },
     extraExtensions,
@@ -417,6 +451,20 @@ export async function createPhoenixRuntime(
     },
     BACKGROUND_CONTEXT,
   );
+
+  const sessionManager = new SessionManager({
+    harness,
+    registry,
+    defaultPersona: initialBehavior.personas.defaultPersona,
+    ownerUserId: config.allowedTelegramUserId,
+    defaultModel: {
+      provider: initialBehavior.model.provider,
+      modelId: initialBehavior.model.modelId,
+    },
+    stagingDir: config.stagingDir,
+  });
+  sessionManagerRef = sessionManager;
+  await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
 
   const root = await harness.root(BACKGROUND_CONTEXT, {
     agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
@@ -653,6 +701,22 @@ export async function createPhoenixRuntime(
     },
 
     getUsage,
+
+    sessions() {
+      return sessionManager.list();
+    },
+
+    spawnSubagent(input) {
+      return sessionManager.spawn(input);
+    },
+
+    steerSession(key, message) {
+      return sessionManager.steer(key, message);
+    },
+
+    closeSession(key, closeOptions) {
+      return sessionManager.close(key, closeOptions);
+    },
 
     hotZoneStatus() {
       return hotZone.status();

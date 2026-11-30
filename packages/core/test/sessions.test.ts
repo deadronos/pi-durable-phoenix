@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import type { ConversationId } from "@earendil-works/pi-durable";
+import { describe, it } from "node:test";
+import {
+  formatSessionKey,
+  isSessionSlug,
+  MAIN_SESSION_KEY,
+  nextSessionKey,
+  parseSessionKey,
+  type SessionRecord,
+  slugifySessionName,
+} from "../src/sessions.ts";
+
+function record(key: string): SessionRecord {
+  return {
+    key,
+    conversationId: 1 as ConversationId,
+    parentKey: MAIN_SESSION_KEY,
+    kind: "task",
+    state: "idle",
+    title: key,
+    persona: "main",
+    model: null,
+    createdAt: 0,
+    updatedAt: 0,
+    lastSummary: null,
+    lastError: null,
+  };
+}
+
+describe("session keys", () => {
+  it("parses the openclaw-style agent:<agent>:<session> shape", () => {
+    assert.deepEqual(parseSessionKey("agent:main:main"), { agent: "main", session: "main" });
+    assert.deepEqual(parseSessionKey("agent:main:subagent-worker"), {
+      agent: "main",
+      session: "subagent-worker",
+    });
+    assert.equal(formatSessionKey("main", "main"), MAIN_SESSION_KEY);
+  });
+
+  it("rejects malformed keys", () => {
+    for (const bad of [
+      "",
+      "main:main",
+      "agent:main",
+      "agent:main:",
+      "AGENT:main:main",
+      "agent:main:has space",
+      "agent:main:-leading",
+      "agent:main:UPPER",
+      `agent:main:${"x".repeat(60)}`,
+    ]) {
+      assert.equal(parseSessionKey(bad), undefined, `should reject "${bad}"`);
+    }
+  });
+
+  it("slugifies task text into a bounded key segment", () => {
+    assert.equal(
+      slugifySessionName("Deploy the staging slot to main"),
+      "deploy-the-staging-slot-to-main",
+    );
+    assert.equal(slugifySessionName("   "), "task");
+    assert.equal(slugifySessionName("!!!"), "task");
+    const long = slugifySessionName("one two three four five six seven eight nine ten");
+    assert.ok(isSessionSlug(long));
+    assert.ok(long.length <= 40 && long.split("-").length <= 6);
+  });
+
+  it("dedupes keys with a numeric suffix", () => {
+    const sessions: Record<string, SessionRecord> = {};
+    const first = nextSessionKey(sessions, "main", "worker");
+    assert.equal(first, "agent:main:subagent-worker");
+
+    sessions[first] = record(first);
+    const second = nextSessionKey(sessions, "main", "worker");
+    assert.equal(second, "agent:main:subagent-worker-2");
+
+    sessions[second] = record(second);
+    assert.equal(nextSessionKey(sessions, "main", "worker"), "agent:main:subagent-worker-3");
+  });
+});

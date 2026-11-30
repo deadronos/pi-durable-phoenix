@@ -32,6 +32,17 @@ export interface ApprovalPromptPayload {
   expiresAt: number;
 }
 
+export interface SessionSummaryPayload {
+  key: string;
+  state: string;
+  kind: string;
+  title: string;
+  model: { provider: string; modelId: string } | null;
+  updatedAt: number;
+  lastSummary: string | null;
+  lastError: string | null;
+}
+
 export interface UsageSummaryPayload {
   updatedAt: string;
   totals: {
@@ -90,6 +101,8 @@ export interface PhoenixChannelRuntime {
     skipped: string[];
     errors: string[];
   };
+  sessions?(): Promise<SessionSummaryPayload[]>;
+  steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
@@ -243,6 +256,50 @@ export function createTelegramBridge(
       (chunk) => ctx.reply(chunk),
       formatDeployReport(report, { timeZone: "Europe/Berlin" }),
     );
+  });
+
+  bot.command("agents", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (runtime.sessions === undefined) {
+      await ctx.reply("Sessions are not available in this build.");
+      return;
+    }
+    const sessions = await runtime.sessions();
+    if (sessions.length === 0) {
+      await ctx.reply(
+        "No sessions recorded yet. Spawn one and ask the agent to background a task.",
+      );
+      return;
+    }
+    const lines = sessions.map((session) => {
+      const model =
+        session.model === null ? "default" : `${session.model.provider}/${session.model.modelId}`;
+      const detail = session.lastError ?? session.lastSummary;
+      const age = Math.max(0, Math.round((Date.now() - session.updatedAt) / 60_000));
+      return [
+        `• ${session.key}`,
+        `  ${session.state} · ${session.kind} · ${model} · ${String(age)}m ago`,
+        detail === null ? null : `  ${detail.slice(0, 120)}`,
+      ]
+        .filter((line): line is string => line !== null)
+        .join("\n");
+    });
+    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n\n"));
+  });
+
+  bot.command("agent", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (runtime.steerSession === undefined) {
+      await ctx.reply("Sessions are not available in this build.");
+      return;
+    }
+    const [key, ...rest] = (ctx.match ?? "").trim().split(/\s+/);
+    if (key === undefined || key === "" || rest.length === 0) {
+      await ctx.reply("Usage: /agent <session-key> <message>");
+      return;
+    }
+    const result = await runtime.steerSession(key, rest.join(" "));
+    await ctx.reply(result.ok ? `Steered ${key}.` : `Failed: ${result.error ?? "unknown error"}`);
   });
 
   bot.command("config", async (ctx) => {

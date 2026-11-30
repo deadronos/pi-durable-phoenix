@@ -75,6 +75,23 @@ export {
 } from "./phoenix-config.ts";
 export { redactAndClamp, redactSecrets, redactText, type RedactionResult } from "./redact.ts";
 export {
+  formatSessionKey,
+  isSessionSlug,
+  MAIN_SESSION_KEY,
+  nextSessionKey,
+  parseSessionKey,
+  SESSION_AGENT,
+  type SessionKeyParts,
+  type SessionKind,
+  type SessionModelRef,
+  type SessionRecord,
+  SessionsDoc,
+  type SessionState,
+  slugifySessionName,
+  summarizeSession,
+  WORKER_SESSION_KEY,
+} from "./sessions.ts";
+export {
   ConversationRoleDoc,
   evaluateToolPermission,
   getOrCreateUserConversationId,
