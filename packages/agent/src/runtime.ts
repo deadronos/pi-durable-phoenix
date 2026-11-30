@@ -142,6 +142,13 @@ export interface PhoenixRuntime {
     usdBudget?: number;
     maxTurns?: number;
   }): Promise<SessionRecord>;
+  spawnWarmSubagent(input: {
+    task: string;
+    budgetTokens?: number;
+    usdBudget?: number;
+    maxTurns?: number;
+  }): Promise<SessionRecord>;
+  leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
   steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   closeSession(
     key: string,
@@ -392,6 +399,14 @@ export async function createPhoenixRuntime(
       if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
       return sessionManagerRef.spawn(input);
     },
+    spawnWarm: async (input) => {
+      if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
+      return sessionManagerRef.spawnWarm(input);
+    },
+    leaseStatus: async () =>
+      sessionManagerRef === undefined
+        ? { holder: null, expiresAt: 0 }
+        : sessionManagerRef.leaseStatus(),
     steer: async (key, message) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -485,6 +500,14 @@ export async function createPhoenixRuntime(
     },
     defaultBudgetTokens: options.defaultBudgetTokens ?? null,
     defaultUsdBudget: options.defaultUsdBudget ?? null,
+    acquireLease: async (key) =>
+      sessionManagerRef === undefined ? { ok: true } : sessionManagerRef.acquireLease(key),
+    releaseLease: async (key) => {
+      if (sessionManagerRef !== undefined) await sessionManagerRef.releaseLease(key);
+    },
+    afterSettled: async (key) => {
+      if (sessionManagerRef !== undefined) await sessionManagerRef.maybeCompact(key);
+    },
   });
   registry.install(defineExtension({ name: "phoenix-subagent", tasks: [subagentTask] }));
   const sessionManager = new SessionManager({
@@ -757,6 +780,14 @@ export async function createPhoenixRuntime(
 
     spawnSubagent(input) {
       return sessionManager.spawn(input);
+    },
+
+    spawnWarmSubagent(input) {
+      return sessionManager.spawnWarm(input);
+    },
+
+    leaseStatus() {
+      return sessionManager.leaseStatus();
     },
 
     steerSession(key, message) {
