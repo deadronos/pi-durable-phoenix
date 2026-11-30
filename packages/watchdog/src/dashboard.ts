@@ -33,18 +33,58 @@ export interface DashboardServer {
   stop(): Promise<void>;
 }
 
-function isAllowedHost(hostHeader: string | undefined, extraAllowed: readonly string[]): boolean {
-  if (!hostHeader) return true;
-  const hostname = hostHeader.replace(/:\d+$/, "").toLowerCase();
+function parseHostHeader(hostHeader: string): string | undefined {
+  const trimmed = hostHeader.trim();
+  if (!trimmed) return undefined;
+  try {
+    // Handle bare IPv6 literals (e.g. "::1") as well as bracketed "[::1]:3030" and IPv4/hostnames
+    const normalized =
+      trimmed.includes(":") && !trimmed.startsWith("[") && trimmed.split(":").length > 2
+        ? `[${trimmed}]`
+        : trimmed;
+    return new URL(`http://${normalized}`).hostname.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function isTailscaleIp(hostname: string): boolean {
+  // Tailscale CGNAT IPv4 range: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
+  const ipv4Match = /^100\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (ipv4Match) {
+    const b = Number.parseInt(ipv4Match[1]!, 10);
+    const c = Number.parseInt(ipv4Match[2]!, 10);
+    const d = Number.parseInt(ipv4Match[3]!, 10);
+    return b >= 64 && b <= 127 && c <= 255 && d <= 255;
+  }
+  // Tailscale IPv6 ULA prefix: fd7a:115c:a1e0::/48
+  const bareV6 = hostname.replace(/^\[|\]$/g, "");
+  return bareV6.startsWith("fd7a:115c:a1e0:");
+}
+
+export function isAllowedHost(
+  hostHeader: string | undefined,
+  extraAllowed: readonly string[],
+): boolean {
+  if (!hostHeader) return false;
+  const hostname = parseHostHeader(hostHeader);
+  if (!hostname) return false;
   if (
     hostname === "localhost" ||
     hostname === "127.0.0.1" ||
     hostname === "[::1]" ||
-    hostname.endsWith(".ts.net")
+    hostname === "::1" ||
+    hostname === "pi-phoenix" ||
+    hostname === "phoenix" ||
+    hostname.endsWith(".ts.net") ||
+    isTailscaleIp(hostname)
   ) {
     return true;
   }
-  return extraAllowed.some((allowed) => allowed.toLowerCase() === hostname);
+  return extraAllowed.some((allowed) => {
+    const normalized = allowed.trim().toLowerCase();
+    return normalized === "*" || normalized === hostname;
+  });
 }
 
 function tokensEqual(a: string, b: string): boolean {

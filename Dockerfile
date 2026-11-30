@@ -11,7 +11,7 @@ ENV PATH="/home/phoenix/.local/bin:/opt/phoenix/bin:$PNPM_HOME:$PATH"
 
 RUN set -eux; \
   apt-get update; \
-  apt-get install -y --no-install-recommends ca-certificates curl sudo bash; \
+  apt-get install -y --no-install-recommends ca-certificates curl git sudo bash; \
   rm -rf /var/lib/apt/lists/*
 
 COPY deploy/apt-packages.txt /tmp/apt-packages.txt
