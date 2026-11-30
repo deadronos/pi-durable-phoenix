@@ -54,8 +54,9 @@ as `agent:main:main` and `agent:main:subagent-<slug>`. The `phoenix.subagent` ba
 owns newly spawned delegated conversations. It submits with a task-scoped ID, waits on
 `SubmissionSettled`, then records accounting and admits the owner's report in a harness
 transaction. The owner can close a detached worker explicitly. A boot repair admits pending
-reports stored by the earlier worker. See [sessions.md](sessions.md) for role, quota, cancellation,
-warm-worker and retention policy.
+reports stored by the earlier worker, and normalises session rows so no `phase` outlives the
+transition that settled a session (`state` is authoritative; see the invariant in sessions.md).
+See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and retention policy.
 
 ## Approval and Harness Recovery
 

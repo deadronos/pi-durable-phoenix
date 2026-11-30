@@ -170,6 +170,8 @@ describe("Durable subagents (P2)", () => {
           assert.equal(current.state, "done", current.lastError ?? "subagent failed");
           assert.match(current.lastSummary ?? "", /flaky assertion/);
           assert.equal(current.turns, 1);
+          // #52: the spawn-time phase must not survive the terminal transition.
+          assert.equal(current.phase, null, "settled session kept a stale phase");
           break;
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -188,6 +190,65 @@ describe("Durable subagents (P2)", () => {
       }, BACKGROUND_CONTEXT);
 
       await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("repairs a phase left behind by a pre-#52 terminal transition on the next boot", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-phase-repair-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+
+      // First boot: simulate the old bug — a settled row still holding its spawn-time phase.
+      const first = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      await first.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionsDoc);
+        const template = doc.sessions[MAIN_SESSION_KEY];
+        assert.ok(template);
+        doc.sessions["agent:main:subagent-legacy"] = {
+          ...template,
+          key: "agent:main:subagent-legacy",
+          kind: "task",
+          state: "done",
+          phase: "awaiting-run",
+          taskId: null,
+          turns: 1,
+        };
+        doc.sessions["agent:main:subagent-busy"] = {
+          ...template,
+          key: "agent:main:subagent-busy",
+          kind: "task",
+          state: "running",
+          phase: "awaiting-run",
+          taskId: null,
+        };
+      }, BACKGROUND_CONTEXT);
+      await first.close();
+
+      // Second boot: the repair pass runs and only touches the settled row.
+      const second = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const sessions = await second.sessions();
+        const legacy = sessions.find((s) => s.key === "agent:main:subagent-legacy");
+        const busy = sessions.find((s) => s.key === "agent:main:subagent-busy");
+        assert.equal(legacy?.state, "done");
+        assert.equal(legacy?.phase, null, "boot must clear a stale phase");
+        assert.equal(busy?.phase, "awaiting-run", "boot must not touch a busy session");
+      } finally {
+        await second.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

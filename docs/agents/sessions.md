@@ -4,6 +4,35 @@ One harness runs many **sessions**. A session is a conversation plus a row in th
 `SessionsDoc` store — not a process. That keeps restart semantics free: conversations and
 tasks already survive swaps and container rebuilds.
 
+## `state` vs `phase` (invariant, #52)
+
+`state` is the lifecycle and is authoritative: `idle | running | waiting | done | failed | archived`.
+`phase` is the _live_ parked position of a busy session, and its only legal value today is
+`awaiting-run` (spawned, has not submitted yet).
+
+**Invariant:** `phase !== null` ⇒ `state ∈ {running, waiting}`. A phase must never outlive the
+transition that settles a session.
+
+Enforcement, in one place each:
+
+- `normalizeSessionPhase(record)` (`packages/core/src/sessions.ts`) clears a phase whose state is
+  not busy. Every terminal write path calls it — the task settle commit, the budget stop, abort,
+  prune/archive, `close()`, and `SessionManager.updateState()` (so future callers are covered
+  without thinking about it).
+- `normalizeSessionPhases(sessions)` repairs a whole store; the runtime runs it once at boot
+  (`sessionManager.normalizePhases()`) and logs how many rows it had to fix. Idempotent — a clean
+  store writes nothing.
+
+Readers must not infer activity from `phase`; use `state`. The harness task checkpoint
+(`SubagentCheckpoint.phase = "run" | "afterRun"`) is the _source of truth_ for where a background
+task actually sits — the session row is a projection of it, denormalised so `/agents` needs no
+per-row task lookup. `/agents` renders the position as prose (`running (parked at turn boundary)`)
+rather than leaking the raw token, and shows nothing extra for settled rows.
+
+History: before #52, `phase` was written once at spawn and never cleared, so finished sessions
+kept `phase: "awaiting-run"` forever. The retired `"queued"` phase value was never written by any
+code path and has been removed from the type.
+
 ## Keys
 
 OpenClaw-compatible, so they read the same across tools:
