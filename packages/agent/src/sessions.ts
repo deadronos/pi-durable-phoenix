@@ -197,11 +197,11 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             const reports = await tx.doc(SubagentReportsDoc);
             reports.reports[report.id] = report;
           }, context);
-          await deps.onReport(report);
           await runtime.commit(
             () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
             context,
           );
+          void deps.onReport(report).catch(() => undefined);
           return;
         }
 
@@ -310,13 +310,21 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           reports.reports[report.id] = report;
         }, context);
 
-        await deps.onReport(report);
+        // Free the slot and settle the task *before* reporting: delivery calls back into
+        // the main session, which can be busy for a whole turn — awaiting it here kept the
+        // staging lease held and the task parked until the report turn drained.
         if (deps.releaseLease !== undefined) await deps.releaseLease(record.key);
         if (deps.afterSettled !== undefined) await deps.afterSettled(record.key);
         await runtime.commit(
           () => ({ status: "terminal", outcome: { status: "completed", result: null } }),
           context,
         );
+        void deps.onReport(report).catch((error: unknown) => {
+          console.error(
+            `[pi-phoenix] Failed to deliver subagent report ${report.id}:`,
+            error instanceof Error ? error.message : error,
+          );
+        });
       },
     },
     abort: async (task, runtime, context) => {

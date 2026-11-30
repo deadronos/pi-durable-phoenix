@@ -8,3 +8,6 @@ Symptom: the second run of the warm worker never settled. Cause: the submission 
 
 2026-11-30T19:55Z [sessions, retention]
 Note: the harness exposes no conversation-deletion API, so a retention "delete" can only drop the `SessionsDoc` row (and its queued reports) — the transcript stays in SQLite. Keep the wording honest in `/agents prune` output rather than implying storage is reclaimed. Also: `planSessionPrune`'s `protected` list means "excluded from pruning", not "recent" — a fresh session is simply not a candidate yet, which is easy to assert wrongly in tests.
+
+2026-12-01T18:40Z [sessions, lease, ordering]
+Symptom: after a subagent finished, `SessionLeaseDoc.holder` stayed set and the task never reached its terminal commit. Cause: `afterRun` awaited `onReport()`, which calls `prompt()` into the main session — and the main session was busy with the very turn that spawned the subagent, so delivery queued and the await blocked before `releaseLease`. Fix (#44): release the lease, run post-settle hooks and commit terminal first, then deliver the report fire-and-forget with error logging. Related: the budget gate is pre-turn, so one admitted run can overshoot its token budget (documented, not enforced mid-run).
