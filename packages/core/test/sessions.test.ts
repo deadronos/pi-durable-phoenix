@@ -32,6 +32,7 @@ function record(key: string): SessionRecord {
     usdBudget: null,
     maxTurns: null,
     taskId: null,
+    lastCompactedAt: null,
     usedTokens: 0,
     costUsd: 0,
     costKnown: true,

@@ -47,6 +47,8 @@ export interface SessionManagerOptions {
   maxConcurrent?: number;
   /** Reads `sessions.retention` from the hot-reloaded config. */
   retention?: () => SessionRetentionConfig;
+  /** Absolute token threshold above which an idle worker is compacted (default 20 000). */
+  compactionThresholdTokens?: number;
   defaultPersona: string;
   ownerUserId: number;
   defaultModel: SessionModelRef | null;
@@ -349,6 +351,7 @@ export class SessionManager {
   private readonly subagentTask: ReturnType<typeof createSubagentTask>;
   private readonly maxConcurrent: number;
   private readonly retention: () => SessionRetentionConfig;
+  private readonly compactionThresholdTokens: number;
 
   constructor(options: SessionManagerOptions) {
     this.harness = options.harness;
@@ -360,6 +363,7 @@ export class SessionManager {
     this.subagentTask = options.subagentTask;
     this.maxConcurrent = options.maxConcurrent ?? 3;
     this.retention = options.retention ?? (() => DEFAULT_SESSION_RETENTION);
+    this.compactionThresholdTokens = options.compactionThresholdTokens ?? 20_000;
   }
 
   private async readAll(): Promise<Record<string, SessionRecord>> {
@@ -396,6 +400,7 @@ export class SessionManager {
       updatedAt: now,
       lastSummary: null,
       lastError: null,
+      lastCompactedAt: null,
       taskId: null,
       budgetTokens: null,
       usdBudget: null,
@@ -466,6 +471,7 @@ export class SessionManager {
       updatedAt: now,
       lastSummary: null,
       lastError: null,
+      lastCompactedAt: null,
       taskId: null,
       budgetTokens: input.budgetTokens ?? null,
       usdBudget: input.usdBudget ?? null,
@@ -607,6 +613,7 @@ export class SessionManager {
       updatedAt: now,
       lastSummary: null,
       lastError: null,
+      lastCompactedAt: null,
       taskId: null,
       budgetTokens: null,
       usdBudget: null,
@@ -668,21 +675,32 @@ export class SessionManager {
     }, BACKGROUND_CONTEXT);
   }
 
-  /** Compact a session conversation when it is idle and above the threshold. */
-  async maybeCompact(key: string, thresholdFraction = 0.6): Promise<boolean> {
+  /**
+   * Compact a session conversation when it is idle and genuinely large.
+   * The threshold is absolute tokens (not a fraction of the budget): a small budget must not
+   * trigger a compaction after one turn. Compaction is recorded in `lastCompactedAt` and never
+   * overwrites `lastSummary`/`lastError`, which stay the run's outcome.
+   */
+  async maybeCompact(key: string, options: { force?: boolean } = {}): Promise<boolean> {
     const record = await this.get(key);
     if (record === undefined || record.kind === "main") return false;
     if (record.state === "running" || record.state === "waiting") return false;
-    const budget = record.budgetTokens;
-    if (budget === null || budget <= 0) return false;
-    if (record.usedTokens < budget * thresholdFraction) return false;
+    if (options.force !== true && record.kind !== "worker") return false;
+    if (record.usedTokens < this.compactionThresholdTokens) return false;
     const conversation = await this.conversationFor(key);
     if (conversation === undefined) return false;
     await conversation.compact(
       "Summarize what this worker accomplished, the files it touched and anything left unfinished.",
       BACKGROUND_CONTEXT,
     );
-    await this.updateState(key, { lastSummary: "compacted after exceeding the context threshold" });
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[key];
+      if (current !== undefined) {
+        current.lastCompactedAt = Date.now();
+        current.updatedAt = Date.now();
+      }
+    }, BACKGROUND_CONTEXT);
     return true;
   }
 
