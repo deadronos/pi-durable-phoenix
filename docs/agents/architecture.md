@@ -1,6 +1,6 @@
 # Architecture
 
-For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md).
+For full rationale and state diagrams, see [docs/DESIGN.md](../DESIGN.md). Before adding a new mechanism, check [pi-durable-alignment.md](pi-durable-alignment.md) — most of what Phoenix needs already exists upstream.
 
 ## Workspace Packages
 

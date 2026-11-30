@@ -137,6 +137,8 @@ export const PhoenixConfigSchema = obj({
     obj({
       liveProgress: bool(),
       progressThrottleMs: int({ minimum: 500, maximum: 30_000 }),
+      /** Reasoning display: "off" (default), "live" (tail in the progress line) or "final" (appended to the answer). */
+      showThinking: opt(str()),
     }),
   ),
   sessions: opt(
