@@ -123,6 +123,17 @@ True parallel background progress needs harness-level concurrency or per-worker 
 audit's `pi-env` pilot), not a shorter lease: the worker legitimately needs the lease while its own
 turn writes.
 
+## Reasoning display (#23)
+
+`telegram.showThinking: "off" | "live" | "final"` (default `off`, hot-reloaded):
+
+- `live` — appends a redacted ~400-char tail of the newest `thinking` part to the progress line.
+- `final` — appends the full reasoning to the answer text under a `🧠 Reasoning` heading.
+- Parts with `redacted: true` (provider safety filtering) are always skipped; all output still goes
+  through the Telegram redaction choke point.
+
+Reasoning stays off by default: it routinely contains keys, env dumps and file contents.
+
 ## Retention (P4)
 
 `sessions.retention` in `phoenix.config.json` (hot-reloaded; defaults from `DEFAULT_SESSION_RETENTION`):

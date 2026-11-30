@@ -1,0 +1,87 @@
+# Aligning Changes With Pi Durable
+
+Read this **before** adding a mechanism. Most of what Phoenix needs already exists upstream, and a
+parallel implementation is usually the most expensive possible answer.
+
+The audit in [PI-DURABLE-AUDIT.md](../PI-DURABLE-AUDIT.md) records the full comparison; this page is
+the working rule set.
+
+## 1. Ask what Pi Durable already provides
+
+Before writing state, a queue, a retry, or a scheduler, check this table. Links point at the API
+surface Phoenix already uses.
+
+| Need                                      | Use this, not a homemade version                                                       |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| Persisted app metadata                    | `defineDoc` (session scope) — commits with the conversation transaction                |
+| Work that must survive restarts           | `defineTask` + `tx.createTask` + a registered extension (`defineExtension({ tasks })`) |
+| Wait for something external               | `runtime.sleepUntil`, durable signals (`defineSignal`, `SubmissionSettled`)            |
+| Wait for a specific turn/answer           | `conversation.admit(tx, …)` with `notify: { taskId, key }`, then sleep on the signal   |
+| Approval gates / operator pauses          | `beforeTool` + a durable signal with a memoized deadline (see `approvals.ts`)          |
+| Two processes/agents coordinating         | task ownership (`ownership: { kind: "task"                                             | "conversation" }`) instead of ad-hoc flags |
+| Background work                           | tasks with `background: true`; they resume after a restart                             |
+| Conversation lifecycle hooks              | `afterRun` / `afterFailedRun` / `onYield` / `GenerationHooks`                          |
+| Observing live progress                   | `observeConversation` → `pi.live` (partials, tool output, compaction)                  |
+| Task/queue diagnosis                      | `harness.inspect()`, `observeTaskGraph()`                                              |
+| Per-conversation model/tools/cwd/maxTurns | `Conversation.configure(AgentChange)`                                                  |
+| Context management                        | `Conversation.compact()` and per-conversation `compaction` settings                    |
+| Tool registry changes                     | `registry.install` (replaces by name) — hot zone and plugins rely on it                |
+| Transcript/config reads inside a commit   | `tx.doc`, `tx.entry`, `Tx` — never `harness.*` from inside a task phase                |
+
+## 2. Ask what Pi Durable deliberately does _not_ do
+
+These are Phoenix responsibilities. Implement them, but keep them thin and at the edge:
+
+- **Transport and product policy** — Telegram identity, authorization, formatting, receipts.
+- **Operator approvals for the host boundary** — the deploy broker's own authorization.
+- **Model/provider choice, budgets, routing** — Pi Durable runs it; Phoenix decides it.
+- **Deleting transcripts** — there is no conversation-deletion API; retention drops metadata only.
+- **Cross-process scheduling guarantees** — background phases progress when the foreground yields
+  (see `sessions.md`); do not design around "it will run in a second".
+- **Product-specific compaction policy** — prefer the per-conversation settings unless a measured
+  goal justifies more.
+- **A second execution boundary** — shells/workspaces that must be isolated belong in the `pi-env`
+  worker container, not in-process.
+
+## 3. Decide: extend, wrap, or invent
+
+In order of preference:
+
+1. **Use the intrinsic shape.** If a task, doc, signal, or hook already models it, use it even if the
+   fit is 80 % — the remaining 20 % is usually configuration, not architecture.
+2. **Wrap it thinly.** Phoenix adapters (e.g. the config store, the delivery outbox) may cache or
+   translate, but the durability primitive stays upstream.
+3. **Extend with a documented gap.** Only when the audit names the gap (e.g. Telegram delivery
+   receipts, boot-notice import). Then write the invariants down here and in `conventions.md`.
+4. **Invent** — last resort, and it needs a note in the PR saying which upstream shape was rejected
+   and why.
+
+## 4. Questions to answer in the PR description
+
+- Which intrinsic shape does this use (task, doc, signal, hook, conversation config)?
+- What stays Phoenix policy?
+- What happens on restart between every two durable steps? Name the commit boundary.
+- Where does the operator see it (telegram, `/status`, dashboard, `/agents`)?
+- If it invents a mechanism: why is the upstream shape insufficient — concretely?
+
+## 5. Where presentation belongs
+
+Formatting is Phoenix policy, but keep it at the channel edge and read only intrinsic state:
+
+- Progress text comes from `pi.live` (`observeConversation`), never from polling the DB.
+- Reasoning/answer **content** is read through the shared helpers (`textOf`/`thinkingOf` in
+  `packages/core/src/content.ts`) — do not walk `content[]` by hand in a third place; the
+  `redacted` flag is a safety rule, not a detail.
+- Reasoning display is `telegram.showThinking` (off by default) because it is product policy;
+  `model.thinkingLevel` decides whether reasoning is _generated_. Do not conflate them.
+- `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
+  through durable tasks), so it is the one place allowed to append display-only text.
+
+## 6. Known traps (each cost a real debugging session)
+
+- `defineDoc` needs **type aliases**, not interfaces, for record types.
+- `tx.createTask` only records; the task kind must be installed in the registry.
+- Request ids dedupe — anything reusing a conversation must scope them by task id.
+- A commit inside a task phase can wait on the foreground turn; do not block the settle path on
+  parent-session work.
+- Background phases only run when the foreground yields, so "running" is not "progressing".

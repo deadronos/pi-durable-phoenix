@@ -54,6 +54,8 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
+  textOf,
+  thinkingOf,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -184,20 +186,8 @@ export interface PhoenixRuntime {
 }
 
 function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined): string {
-  const message = entry?.model?.[0] as
-    | { content?: readonly { type?: string; text?: string }[] }
-    | undefined;
-  if (!message || !Array.isArray(message.content)) {
-    return "";
-  }
-  return message.content
-    .filter(
-      (block): block is { type: "text"; text: string } =>
-        block?.type === "text" && typeof block.text === "string",
-    )
-    .map((block) => block.text)
-    .join("\n")
-    .trim();
+  const message = entry?.model?.[0] as { content?: readonly unknown[] } | undefined;
+  return textOf(message);
 }
 
 const LIVE_OUTPUT_TAIL_LINES = 8;
@@ -235,7 +225,28 @@ export async function readConversationEntryText(
   return extractTextFromEntry(entry);
 }
 
-export function formatLiveStatus(live: LiveState | undefined): string | undefined {
+export type ShowThinking = "off" | "live" | "final";
+
+export function normalizeShowThinking(raw: string | undefined): ShowThinking {
+  const value = raw?.trim().toLowerCase();
+  return value === "live" || value === "final" ? value : "off";
+}
+
+/** Reasoning parts of an assistant message (the core helper skips redacted payloads). */
+function extractThinking(message: { content?: readonly unknown[] } | undefined): string {
+  return thinkingOf(message);
+}
+
+function thinkingTail(text: string, maxChars = 400): string {
+  const collapsed = text.replaceAll(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  return `…${collapsed.slice(-maxChars)}`;
+}
+
+export function formatLiveStatus(
+  live: LiveState | undefined,
+  options: { showThinking?: ShowThinking } = {},
+): string | undefined {
   if (!live?.run) {
     return undefined;
   }
@@ -262,7 +273,13 @@ export function formatLiveStatus(live: LiveState | undefined): string | undefine
   if (live.generation?.retry) {
     return `⏳ Retrying model request (attempt ${live.generation.attempt}, turn ${turn})...`;
   }
-  return `⏳ Thinking (turn ${turn})...`;
+
+  const base = `⏳ Thinking (turn ${turn})...`;
+  if (options.showThinking !== "live") return base;
+  const thinking = extractThinking(live.generation?.message as { content?: readonly unknown[] });
+  if (thinking === "") return base;
+  // Reasoning is redacted at the Telegram choke point; only a tail is shown.
+  return `${base}\n  🧠 ${thinkingTail(thinking)}`;
 }
 
 function summarizeUsage(usage: UsageState, activeTasks: number): UsageSnapshot {
@@ -694,7 +711,9 @@ export async function createPhoenixRuntime(
     if (promptOptions?.onProgress) {
       let lastStatus = "";
       const emitStatus = (live: LiveState | undefined) => {
-        const text = formatLiveStatus(live);
+        const text = formatLiveStatus(live, {
+          showThinking: normalizeShowThinking(configStore.get().telegram?.showThinking),
+        });
         if (text && text !== lastStatus) {
           lastStatus = text;
           promptOptions.onProgress?.(text);
@@ -741,7 +760,14 @@ export async function createPhoenixRuntime(
           (tx) => tx.entry(AssistantEntry, settled.answer!),
           BACKGROUND_CONTEXT,
         );
-        return extractTextFromEntry(answer) || "(Completed with no text response.)";
+        const text = extractTextFromEntry(answer) || "(Completed with no text response.)";
+        if (normalizeShowThinking(configStore.get().telegram?.showThinking) === "final") {
+          const thinking = extractThinking(answer as { content?: readonly unknown[] } | undefined);
+          if (thinking !== "") {
+            return `${text}\n\n🧠 Reasoning\n${thinking}`;
+          }
+        }
+        return text;
       }
       const reason = "reason" in settled ? settled.reason : "unknown";
       const detail = "detail" in settled && settled.detail ? `: ${settled.detail}` : "";
