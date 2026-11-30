@@ -64,6 +64,7 @@ import {
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
+  type ToolExposurePolicy,
 } from "@pi-phoenix/core";
 import {
   ApprovalManager,
@@ -86,7 +87,7 @@ import {
   type SkillInvocation,
   type SkillSummary,
 } from "./skills.ts";
-import { buildPhoenixRegistry } from "./tools/index.ts";
+import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
 
 export interface UsageSnapshot {
   updatedAt: string;
@@ -188,6 +189,7 @@ export interface PhoenixRuntime {
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
   thinking(): ThinkingResolution;
+  toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -481,6 +483,12 @@ export async function createPhoenixRuntime(
         ? { ok: false, error: "Sessions are not ready yet." }
         : sessionManagerRef.close(key, closeOptions),
   };
+  // Tool exposure policy (#64): compiled into `deferred`/removal flags once, at registry build.
+  // Editing `tools.defer`/`tools.without` therefore takes effect on the next boot, not on reload.
+  const toolPolicy = (): ToolExposurePolicy => {
+    const tools = configStore.get().tools;
+    return { defer: tools.defer ?? [], without: tools.without ?? [] };
+  };
   const registry = buildPhoenixRegistry(
     {
       slot: config.slot,
@@ -497,6 +505,7 @@ export async function createPhoenixRuntime(
       onSwapRequested: options.onSwapRequested,
     },
     extraExtensions,
+    toolPolicy(),
   );
 
   const defaultPluginsDir = config.workspaceDir
@@ -959,6 +968,16 @@ export async function createPhoenixRuntime(
 
     thinking() {
       return resolveModelThinking(configStore.get());
+    },
+
+    toolExposure() {
+      const exposure = describeToolPolicy(registry.snapshot().installed(), toolPolicy());
+      return {
+        offered: exposure.offered.length,
+        deferred: exposure.deferred.length,
+        removed: exposure.removed.length,
+        codemode: codemodeSandbox !== undefined,
+      };
     },
 
     hotZoneStatus() {

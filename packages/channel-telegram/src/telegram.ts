@@ -118,6 +118,7 @@ export interface PhoenixChannelRuntime {
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
   thinking?(): { requested: string; effective: string; supported: string[]; clamped: boolean };
+  toolExposure?(): { offered: number; deferred: number; removed: number; codemode: boolean };
   leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{
     plan: { archive: string[]; delete: string[]; protected: string[] };
@@ -286,6 +287,17 @@ export function createTelegramBridge(
         `Role: ${access.role} | Persona: ${persona}`,
         `Slot: ${config.slot} (gen ${config.generation}) | Staging: ${oppositeSlot(config.slot)}`,
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        ...(() => {
+          const exposure = runtime.toolExposure?.();
+          if (exposure === undefined) return [];
+          const extra: string[] = [];
+          if (exposure.deferred > 0) extra.push(`${String(exposure.deferred)} deferred`);
+          if (exposure.removed > 0) extra.push(`${String(exposure.removed)} removed`);
+          const suffix = extra.length > 0 ? ` (${extra.join(", ")})` : "";
+          return [
+            `Tools: ${String(exposure.offered)} offered${suffix} · code mode ${exposure.codemode ? "on" : "off"}`,
+          ];
+        })(),
         ...(() => {
           const thinking = runtime.thinking?.();
           if (thinking === undefined) return [];

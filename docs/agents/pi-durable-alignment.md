@@ -78,6 +78,15 @@ Formatting is Phoenix policy, but keep it at the channel edge and read only intr
 - `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
   through durable tasks), so it is the one place allowed to append display-only text.
 
+## 6a. Tool exposure: use upstream's flags, do not re-implement filtering
+
+Upstream owns exposure: `deferred: true` on a registration hides a tool until `modelTools` (array or
+`add`) names it, `state.tools` filters enabled tools, and `tool_search` writes matches into the
+per-agent `modelTools.add`. Phoenix only compiles _policy_ into those flags (`applyToolPolicy`), and
+reads the same matcher for `/status`. Do not add a second registry or a second notion of "enabled":
+a tool is exposed iff the registry says so, and `/status` must stay derived from the registry rather
+than from config alone.
+
 ## 6. Thinking levels: choose, detect, report
 
 Pi AI owns the ground truth for reasoning capability:

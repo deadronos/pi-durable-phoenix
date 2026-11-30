@@ -78,6 +78,10 @@ export const PhoenixConfigSchema = obj({
     enableShell: bool(),
     enableCustomTools: bool(),
     bashTimeoutMs: int({ minimum: 1_000, maximum: 600_000 }),
+    /** Held back until `tool_search` loads them: exact names or `prefix*` (applied at boot). */
+    defer: opt(arr(str())),
+    /** Never installed at all: exact names or `prefix*` (applied at boot). */
+    without: opt(arr(str())),
   }),
   roles: obj({
     allowlistOnly: bool(),
@@ -199,6 +203,8 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
       enableShell: true,
       enableCustomTools: true,
       bashTimeoutMs: 120_000,
+      defer: [],
+      without: [],
     },
     roles: {
       allowlistOnly: true,

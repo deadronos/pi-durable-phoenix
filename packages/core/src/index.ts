@@ -1,4 +1,13 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
+export {
+  classifyToolExposure,
+  describeToolExposure,
+  matchesAnyToolPattern,
+  matchesToolPattern,
+  RECOMMENDED_ALWAYS_OFFERED,
+  type ToolExposure,
+  type ToolExposurePolicy,
+} from "./tool-policy.ts";
 export { textOf, thinkingOf } from "./content.ts";
 export {
   appendAuditEvent,
