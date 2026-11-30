@@ -63,7 +63,7 @@ describe("Phoenix skills", () => {
       );
       writeFileSync(
         join(typedDir, "skill.ts"),
-        'export default { invoke: (input) => `deployed ${String(input.service)}` };\n',
+        "export default { invoke: (input) => `deployed ${String(input.service)}` };\n",
       );
 
       const { models } = fakeModels();
@@ -74,7 +74,10 @@ describe("Phoenix skills", () => {
         now: () => 1_700_000_000_000,
       });
       const hits = await runtime.searchSkills("deploy");
-      assert.deepEqual(hits.map((hit) => hit.name), ["deploy-service"]);
+      assert.deepEqual(
+        hits.map((hit) => hit.name),
+        ["deploy-service"],
+      );
       assert.equal(hits[0]?.executable, true);
       assert.match(await runtime.showSkill("release"), /{{version}}/);
 
@@ -115,15 +118,13 @@ describe("Phoenix skills", () => {
       const secret = "ghp_abcdefghijklmnop";
       const { faux, models } = fakeModels();
       faux.setResponses([
-        fauxAssistantMessage(
-          fauxToolCall("unavailable_deploy_probe", { token: secret }),
-          { stopReason: "toolUse" },
-        ),
+        fauxAssistantMessage(fauxToolCall("unavailable_deploy_probe", { token: secret }), {
+          stopReason: "toolUse",
+        }),
         fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
-        fauxAssistantMessage(
-          fauxToolCall("memory_search", { query: "deploy recovery" }),
-          { stopReason: "toolUse" },
-        ),
+        fauxAssistantMessage(fauxToolCall("memory_search", { query: "deploy recovery" }), {
+          stopReason: "toolUse",
+        }),
         fauxAssistantMessage("Verified: the recovered deploy workflow completed successfully."),
       ]);
 

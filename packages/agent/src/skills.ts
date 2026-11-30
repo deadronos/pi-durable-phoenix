@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -94,7 +95,6 @@ interface CapturedToolCall {
 }
 
 interface CaptureState {
-  conversationId: ConversationId;
   calls: CapturedToolCall[];
 }
 
@@ -136,7 +136,10 @@ function redactDraftText(input: string): string {
     .replaceAll(/(?:\/home\/|\/Users\/)[^\s"'`]+/g, "[redacted-path]");
 }
 
-function parseMarkdownSkill(content: string, fallbackName: string): {
+function parseMarkdownSkill(
+  content: string,
+  fallbackName: string,
+): {
   title: string;
   description: string;
 } {
@@ -163,7 +166,7 @@ function parseMarkdownSkill(content: string, fallbackName: string): {
 
 function formatInvocationResult(value: unknown): string {
   if (typeof value === "string") return value;
-  return JSON.stringify(value, null, 2);
+  return JSON.stringify(value, null, 2) ?? "undefined";
 }
 
 function toolFailure(result: ToolExecutionResult): string | null {
@@ -203,8 +206,7 @@ export class SkillManager {
     this.skillsDir = resolve(options.skillsDir);
     this.draftsDir = join(this.skillsDir, ".drafts");
     this.harness = options.harness;
-    this.minimumDistinctTools =
-      options.minimumDistinctTools ?? DEFAULT_MINIMUM_DISTINCT_TOOLS;
+    this.minimumDistinctTools = options.minimumDistinctTools ?? DEFAULT_MINIMUM_DISTINCT_TOOLS;
     this.now = options.now ?? Date.now;
     mkdirSync(this.skillsDir, { recursive: true });
     mkdirSync(this.draftsDir, { recursive: true });
@@ -343,14 +345,18 @@ export class SkillManager {
   }
 
   beginCapture(conversationId: ConversationId): void {
-    this.captures.set(conversationId, { conversationId, calls: [] });
+    this.captures.set(conversationId, { calls: [] });
   }
 
   cancelCapture(conversationId: ConversationId): void {
     this.captures.delete(conversationId);
   }
 
-  recordTool(call: ToolHookCall, result: ToolExecutionResult, conversationId: ConversationId): void {
+  recordTool(
+    call: ToolHookCall,
+    result: ToolExecutionResult,
+    conversationId: ConversationId,
+  ): void {
     const capture = this.captures.get(conversationId);
     if (capture === undefined || call.name.startsWith("skill_")) return;
     const failure = toolFailure(result);
@@ -384,7 +390,9 @@ export class SkillManager {
     }
 
     const now = this.now();
-    const id = validateDraftId(`workflow-${now.toString(36)}`);
+    const id = validateDraftId(
+      `workflow-${now.toString(36)}-${randomBytes(4).toString("hex")}`,
+    );
     const draftDir = join(this.draftsDir, id);
     const record: SkillDraftRecord = {
       id,
@@ -487,9 +495,17 @@ export class SkillManager {
     const targetName = validateSkillName(approvedName?.trim() || safeId);
     const source = join(this.draftsDir, safeId);
     const target = this.skillPath(targetName);
-    if (!existsSync(join(source, "SKILL.md"))) throw new Error(`Skill draft "${safeId}" not found.`);
+    if (!existsSync(join(source, "SKILL.md")))
+      throw new Error(`Skill draft "${safeId}" not found.`);
     if (existsSync(target)) throw new Error(`Skill "${targetName}" already exists.`);
     renameSync(source, target);
+    if (targetName !== safeId) {
+      const skillPath = join(target, "SKILL.md");
+      const renamed = readFileSync(skillPath, "utf8")
+        .replace(/^name:.*$/m, `name: ${targetName}`)
+        .replace(/^# .*$/m, `# ${targetName}`);
+      writeFileAtomic(skillPath, renamed);
+    }
 
     await this.harness.commit(async (tx) => {
       const state = await tx.doc(SkillsDoc);
@@ -536,7 +552,11 @@ export function createSkillsExtension(getManager: () => SkillManager) {
       output: [
         {
           type: "text",
-          text: JSON.stringify(await getManager().search(args.query, args.limit ?? 8, context), null, 2),
+          text: JSON.stringify(
+            await getManager().search(args.query, args.limit ?? 8, context),
+            null,
+            2,
+          ),
         },
       ],
     }),
@@ -560,7 +580,11 @@ export function createSkillsExtension(getManager: () => SkillManager) {
       parameters: opt(str({ description: "JSON object with skill parameters." })),
     }),
     execute: async (args, _api, context) => {
-      const result = await getManager().invoke(args.name, parseParameters(args.parameters), context);
+      const result = await getManager().invoke(
+        args.name,
+        parseParameters(args.parameters),
+        context,
+      );
       return { output: [{ type: "text", text: result.text }] };
     },
   });

@@ -80,6 +80,7 @@ docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --bui
 - `/heartbeat [on|off]` — Toggle or inspect proactive `HEARTBEAT.md` checks (owner-only)
 - `/memory [query]` — List or full-text search `MEMORY.md` and daily `memory/*.md` notes (owner-only)
 - `/plugins [reload]` — List or hot-reload Pi Durable plugins from `~/workspace/plugins` without restarting (owner-only)
+- `/skill list|search <query>|show <name>` — Discover reusable workflow skills; invocation and draft approval are owner-only
 - `/mcp [reload]` — Inspect or reconnect stdio MCP servers configured in `phoenix.config.json` (owner-only)
 - `/config` — View active hot-reloaded `phoenix.config.json` (owner-only)
 - `/roles` — List user roles (`owner`, `trusted`, `guest`) (owner-only)

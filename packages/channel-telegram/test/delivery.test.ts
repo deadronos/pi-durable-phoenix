@@ -174,3 +174,101 @@ test("the bridge accepts inputs before returning and resumes prompts and cron ou
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("the bridge exposes skill discovery and owner-gated draft approval", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-skills-"));
+  const queue = new TelegramDeliveryQueue(join(dir, "telegram.sqlite"));
+  const sent: string[] = [];
+  const approved: string[] = [];
+  let role: "owner" | "guest" = "owner";
+  const runtime = {
+    resolveTelegramUser: (userId: number) => ({
+      userId,
+      allowed: true,
+      role,
+      persona: "main",
+    }),
+    listSkills: async () => [
+      {
+        name: "deploy-service",
+        title: "Deploy Service",
+        description: "Deploy safely",
+        executable: true,
+        useCount: 2,
+        lastUsedAt: 1_700_000_000_000,
+      },
+    ],
+    searchSkills: async (query: string) => {
+      assert.equal(query, "deploy");
+      return [];
+    },
+    showSkill: async (name: string) => `# ${name}`,
+    approveSkillDraft: async (id: string, name?: string) => {
+      approved.push(`${id}:${name ?? ""}`);
+      return { name: name ?? id };
+    },
+  } as unknown as PhoenixChannelRuntime;
+  const bridge = createTelegramBridge(
+    {
+      telegramBotToken: "123:fake",
+      allowedTelegramUserId: 7,
+    } as AgentConfig,
+    runtime,
+    queue,
+    (error) => assert.fail(String(error)),
+  );
+  bridge.bot.botInfo = {
+    id: 123,
+    is_bot: true,
+    first_name: "Phoenix",
+    username: "phoenix_test_bot",
+    can_join_groups: true,
+    can_read_all_group_messages: false,
+    supports_inline_queries: false,
+    supports_guest_queries: false,
+    needs_inline_query_location: false,
+    has_topic_sidebar: false,
+    can_manage_bots: false,
+    supports_join_request_queries: false,
+    can_connect_to_business: false,
+    has_main_web_app: false,
+    has_topics_enabled: false,
+    allows_users_to_create_topics: false,
+  };
+  bridge.bot.api.config.use(async (_prev, method, payload) => {
+    if (method === "sendMessage") {
+      sent.push((payload as { text: string }).text);
+    }
+    return { ok: true, result: [] as never };
+  });
+
+  const sendCommand = async (updateId: number, text: string) =>
+    bridge.bot.handleUpdate({
+      update_id: updateId,
+      message: {
+        message_id: updateId,
+        date: 1,
+        chat: { id: 10, type: "private", first_name: "Owner" },
+        from: { id: 7, is_bot: false, first_name: "Owner" },
+        text,
+        entities: [{ type: "bot_command", offset: 0, length: 6 }],
+      },
+    });
+
+  try {
+    await sendCommand(1, "/skill list");
+    await sendCommand(2, "/skill search deploy");
+    await sendCommand(3, "/skill approve workflow-abc deploy-recovery");
+    assert.ok(sent[0]?.includes("deploy-service"));
+    assert.equal(sent[1], "No skill matches found.");
+    assert.deepEqual(approved, ["workflow-abc:deploy-recovery"]);
+    assert.match(sent[2] ?? "", /Published skill "deploy-recovery"/);
+    role = "guest";
+    await sendCommand(4, "/skill approve workflow-other");
+    assert.deepEqual(approved, ["workflow-abc:deploy-recovery"]);
+    assert.match(sent[3] ?? "", /requires the `owner` role/);
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

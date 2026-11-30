@@ -14,6 +14,7 @@ surface Phoenix already uses.
 | Need                                      | Use this, not a homemade version                                                       |
 | ----------------------------------------- | -------------------------------------------------------------------------------------- |
 | Persisted app metadata                    | `defineDoc` (session scope) — commits with the conversation transaction                |
+| Skill usage and staged-draft metadata     | `defineDoc` (`SkillsDoc`) — skill files stay outside the transcript in the workspace   |
 | Work that must survive restarts           | `defineTask` + `tx.createTask` + a registered extension (`defineExtension({ tasks })`) |
 | Wait for something external               | `runtime.sleepUntil`, durable signals (`defineSignal`, `SubmissionSettled`)            |
 | Wait for a specific turn/answer           | `conversation.admit(tx, …)` with `notify: { taskId, key }`, then sleep on the signal   |

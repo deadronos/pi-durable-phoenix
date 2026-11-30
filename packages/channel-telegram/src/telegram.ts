@@ -561,15 +561,16 @@ export function createTelegramBridge(
   bot.command("skill", async (ctx) => {
     const raw = (ctx.match ?? "").trim();
     const [action = "list", ...parts] = raw.split(/\s+/);
-    const findAll = async (query?: string) =>
-      query === undefined
-        ? await runtime.listSkills?.()
-        : await runtime.searchSkills?.(query);
 
     if (action === "list" || action === "search") {
-      const skills = await findAll(
-        action === "search" && parts.length > 0 ? parts.join(" ") : undefined,
-      );
+      if (action === "search" && parts.length === 0) {
+        await ctx.reply("Usage: /skill search <query>");
+        return;
+      }
+      const skills =
+        action === "search"
+          ? await runtime.searchSkills?.(parts.join(" "))
+          : await runtime.listSkills?.();
       if (skills === undefined) {
         await ctx.reply("Skills are not available in this build.");
         return;
@@ -605,7 +606,7 @@ export function createTelegramBridge(
       if (!(await requireOwner(ctx))) return;
       const name = parts.shift();
       if (!name || runtime.invokeSkill === undefined) {
-        await ctx.reply('Usage: /skill invoke <name> [JSON parameters]');
+        await ctx.reply("Usage: /skill invoke <name> [JSON parameters]");
         return;
       }
       let parameters: Record<string, unknown> = {};
