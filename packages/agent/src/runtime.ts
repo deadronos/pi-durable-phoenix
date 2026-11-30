@@ -725,10 +725,10 @@ export async function createPhoenixRuntime(
 
     // Report (and apply) the level the selected model actually supports, instead of letting a
     // provider silently ignore an unsupported one.
-    const thinking = resolveModelThinking(behavior);
-    if (thinking.clamped) {
+    const thinkingInfo = resolveModelThinking(behavior);
+    if (thinkingInfo.clamped) {
       console.warn(
-        `[pi-phoenix] Thinking level: ${describeThinking(thinking)} — using ${thinking.effective}.`,
+        `[pi-phoenix] Thinking level: ${describeThinking(thinkingInfo)} — using ${thinkingInfo.effective}.`,
       );
     }
 
