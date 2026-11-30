@@ -27,3 +27,18 @@
 - Reference the issue in PR body (`Fixes #<num>`).
 - Run `pnpm check`, `pnpm docs:check`, and `pnpm test` before opening a PR.
 - Update the matching `docs/agents/*.md` file in the same PR whenever behavior, architecture, toolchain, or deployment changes.
+
+## Durable Store & Task Rules (promoted from learnings)
+
+- `defineDoc<T extends JsonObject>` rejects `interface` record types — declare stored records and
+  their nested objects as **type aliases**, otherwise `Record<string, X>` fails the constraint.
+- `ConversationId` is a branded **number**: store it as `ConversationId`, never as `string`.
+- `tx.createTask()` only _records_ a task; its definition must also be installed in the registry
+  (`defineExtension({ tasks: [task] })`) or the scheduler never runs it (symptom: a session stuck
+  `running` forever).
+- The tool registry is built before the Harness exists: reach runtime services through a lazily
+  bound proxy/closure rather than capturing them at construction.
+- Request ids are deduplication keys. Anything reusing a conversation (warm worker, retries) must
+  scope `requestId` and `SubmissionSettled` keys by `runtime.taskId`, never by a counter that resets.
+- A conversation created without an explicit `model` fails its first run with `no_model`.
+- There is no conversation-deletion API: retention can only drop metadata rows, not transcripts.

@@ -139,6 +139,18 @@ export const PhoenixConfigSchema = obj({
       progressThrottleMs: int({ minimum: 500, maximum: 30_000 }),
     }),
   ),
+  sessions: opt(
+    obj({
+      retention: opt(
+        obj({
+          archiveAfterDays: int({ minimum: 0, maximum: 3650 }),
+          deleteAfterDays: int({ minimum: 0, maximum: 3650 }),
+          maxSessions: int({ minimum: 1, maximum: 100_000 }),
+          keep: opt(arr(str())),
+        }),
+      ),
+    }),
+  ),
 });
 
 export type PhoenixBehaviorConfig = Static<typeof PhoenixConfigSchema>;

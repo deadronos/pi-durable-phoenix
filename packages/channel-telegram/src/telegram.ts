@@ -103,6 +103,10 @@ export interface PhoenixChannelRuntime {
   };
   sessions?(): Promise<SessionSummaryPayload[]>;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  pruneSessions?(options?: { dryRun?: boolean }): Promise<{
+    plan: { archive: string[]; delete: string[]; protected: string[] };
+    applied: boolean;
+  }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
   resolveTelegramUser(userId: number): ResolvedUserAccess;
@@ -262,6 +266,23 @@ export function createTelegramBridge(
     if (!(await requireOwner(ctx))) return;
     if (runtime.sessions === undefined) {
       await ctx.reply("Sessions are not available in this build.");
+      return;
+    }
+    const match = (ctx.match ?? "").trim();
+    if (match === "prune" || match === "prune --dry-run") {
+      if (runtime.pruneSessions === undefined) {
+        await ctx.reply("Retention is not available in this build.");
+        return;
+      }
+      const result = await runtime.pruneSessions({ dryRun: match.includes("--dry-run") });
+      await ctx.reply(
+        [
+          result.applied ? "🧹 Retention applied." : "🧹 Dry run — nothing changed.",
+          `archive: ${result.plan.archive.join(", ") || "(none)"}`,
+          `delete: ${result.plan.delete.join(", ") || "(none)"}`,
+          `protected: ${String(result.plan.protected.length)}`,
+        ].join("\n"),
+      );
       return;
     }
     const sessions = await runtime.sessions();

@@ -55,6 +55,10 @@ export interface PhoenixSessionsApi {
     maxTurns?: number;
   }): Promise<SessionRecord>;
   leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
+  pruneSessions(options?: { dryRun?: boolean }): Promise<{
+    plan: { archive: string[]; delete: string[]; protected: string[] };
+    applied: boolean;
+  }>;
   steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
 }
@@ -521,6 +525,36 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const subagentPrune = defineTool({
+    name: "subagent_prune",
+    description:
+      "Apply the session retention policy (archiveAfterDays / deleteAfterDays / maxSessions from phoenix.config.json, main and the warm worker are always protected). Use dryRun to see the plan without touching anything.",
+    parameters: obj({
+      dryRun: opt(bool({ description: "Only report the plan; change nothing (default false)." })),
+    }),
+    replay: "safe",
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const result = await sessionsApi.pruneSessions({ dryRun: args.dryRun === true });
+      const verb = result.applied ? "Pruned" : "Dry run (nothing changed)";
+      return {
+        output: [
+          {
+            type: "text",
+            text: [
+              `${verb}:`,
+              `  archive: ${result.plan.archive.join(", ") || "(none)"}`,
+              `  delete: ${result.plan.delete.join(", ") || "(none)"}`,
+              `  protected: ${String(result.plan.protected.length)}`,
+            ].join("\n"),
+          },
+        ],
+      };
+    },
+  });
+
   const subagentClose = defineTool({
     name: "subagent_close",
     description:
@@ -711,6 +745,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       subagentSpawn,
       subagentSteer,
       subagentClose,
+      subagentPrune,
     ],
     hooks: [
       hook(ToolTask, {

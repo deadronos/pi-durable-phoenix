@@ -9,7 +9,7 @@ const KEY_PATTERN = /^agent:([a-z0-9][a-z0-9-]{0,31}):([a-z0-9][a-z0-9-]{0,47})$
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 export type SessionKind = "main" | "worker" | "task";
-export type SessionState = "idle" | "running" | "waiting" | "done" | "failed";
+export type SessionState = "idle" | "running" | "waiting" | "done" | "failed" | "archived";
 
 export interface SessionKeyParts {
   agent: string;
@@ -165,4 +165,89 @@ export function decideLease(lease: SessionLease, key: string, nowMs: number): Le
   if (lease.holder === null || lease.holder === key || lease.expiresAt <= nowMs)
     return { ok: true };
   return { ok: false, holder: lease.holder, expiresAt: lease.expiresAt };
+}
+
+export type SessionRetentionConfig = {
+  archiveAfterDays: number;
+  deleteAfterDays: number;
+  maxSessions: number;
+  /** Glob-ish key patterns that are never pruned, e.g. `agent:main:*`. */
+  keep: string[];
+};
+
+export const DEFAULT_SESSION_RETENTION: SessionRetentionConfig = {
+  archiveAfterDays: 14,
+  deleteAfterDays: 90,
+  maxSessions: 100,
+  keep: ["agent:main:main", "agent:main:subagent-worker"],
+};
+
+export type SessionPrunePlan = {
+  archive: string[];
+  delete: string[];
+  /** Sessions excluded because they are active, protected by `keep`, or system-owned. */
+  protected: string[];
+};
+
+const DAY_MS = 86_400_000;
+
+function matchesKeepPattern(key: string, pattern: string): boolean {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+  return new RegExp(`^${escaped}$`).test(key);
+}
+
+/** Pure retention decision, shared by the manager and its tests. */
+export function planSessionPrune(
+  sessions: Record<string, SessionRecord>,
+  nowMs: number,
+  config: SessionRetentionConfig = DEFAULT_SESSION_RETENTION,
+): SessionPrunePlan {
+  const archive: string[] = [];
+  const del: string[] = [];
+  const kept: string[] = [];
+
+  const candidates: SessionRecord[] = [];
+  for (const record of Object.values(sessions)) {
+    const isSystem = record.kind === "main" || record.kind === "worker";
+    const isActive = record.state === "running" || record.state === "waiting";
+    const isKept = config.keep.some((pattern) => matchesKeepPattern(record.key, pattern));
+    if (isSystem || isActive || isKept) {
+      kept.push(record.key);
+      continue;
+    }
+    candidates.push(record);
+  }
+
+  for (const record of candidates) {
+    const ageDays = (nowMs - record.updatedAt) / DAY_MS;
+    if (record.state === "archived") {
+      if (ageDays >= config.deleteAfterDays) del.push(record.key);
+      continue;
+    }
+    if (ageDays >= config.archiveAfterDays) archive.push(record.key);
+  }
+
+  // Size gate: keep at most `maxSessions` non-protected sessions, oldest first.
+  const remaining = candidates.filter(
+    (record) => !archive.includes(record.key) && !del.includes(record.key),
+  );
+  const overflow = remaining.length + archive.length - config.maxSessions;
+  if (overflow > 0) {
+    const oldest = remaining.toSorted((a, b) => a.updatedAt - b.updatedAt).slice(0, overflow);
+    for (const record of oldest) {
+      if (record.state === "archived") del.push(record.key);
+      else archive.push(record.key);
+    }
+  }
+
+  return { archive, delete: del, protected: kept };
+}
+
+export function formatSessionPrunePlan(plan: SessionPrunePlan): string {
+  const lines = [
+    `archive: ${plan.archive.length === 0 ? "(none)" : plan.archive.join(", ")}`,
+    `delete: ${plan.delete.length === 0 ? "(none)" : plan.delete.join(", ")}`,
+    `protected: ${String(plan.protected.length)} session(s)`,
+  ];
+  return lines.join("\n");
 }

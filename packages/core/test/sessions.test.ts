@@ -3,6 +3,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, it } from "node:test";
 import {
   decideLease,
+  planSessionPrune,
   formatSessionKey,
   isSessionSlug,
   MAIN_SESSION_KEY,
@@ -110,5 +111,94 @@ describe("staging lease", () => {
     assert.deepEqual(decideLease(held, "agent:main:subagent-a", 2_000), { ok: true });
     // an expired lease is free again
     assert.deepEqual(decideLease(held, "agent:main:subagent-b", 6_000), { ok: true });
+  });
+});
+
+describe("retention plan", () => {
+  const day = 86_400_000;
+  const now = 1_000 * day;
+
+  function session(key: string, over: Partial<SessionRecord> = {}): SessionRecord {
+    return { ...record(key), ...over };
+  }
+
+  it("archives by age, deletes archived by age, and never touches protected sessions", () => {
+    const sessions: Record<string, SessionRecord> = {
+      "agent:main:main": session("agent:main:main", {
+        kind: "main",
+        updatedAt: now - 400 * day,
+      }),
+      "agent:main:subagent-worker": session("agent:main:subagent-worker", {
+        kind: "worker",
+        updatedAt: now - 400 * day,
+      }),
+      "agent:main:subagent-old": session("agent:main:subagent-old", { updatedAt: now - 20 * day }),
+      "agent:main:subagent-archived-old": session("agent:main:subagent-archived-old", {
+        state: "archived",
+        updatedAt: now - 100 * day,
+      }),
+      "agent:main:subagent-running": session("agent:main:subagent-running", {
+        state: "running",
+        updatedAt: now - 400 * day,
+      }),
+      "agent:main:subagent-fresh": session("agent:main:subagent-fresh", { updatedAt: now - day }),
+    };
+
+    const plan = planSessionPrune(sessions, now, {
+      archiveAfterDays: 14,
+      deleteAfterDays: 90,
+      maxSessions: 100,
+      keep: ["agent:main:main", "agent:main:subagent-worker"],
+    });
+
+    assert.deepEqual(plan.archive, ["agent:main:subagent-old"]);
+    assert.deepEqual(plan.delete, ["agent:main:subagent-archived-old"]);
+    for (const kept of [
+      "agent:main:main",
+      "agent:main:subagent-worker",
+      "agent:main:subagent-running",
+    ]) {
+      assert.ok(plan.protected.includes(kept), `${kept} should be protected`);
+    }
+    // A recent session is simply not a candidate yet.
+    assert.ok(!plan.archive.includes("agent:main:subagent-fresh"));
+    assert.ok(!plan.delete.includes("agent:main:subagent-fresh"));
+  });
+
+  it("enforces the size gate by archiving the oldest survivors first", () => {
+    const sessions: Record<string, SessionRecord> = {};
+    for (let i = 0; i < 5; i += 1) {
+      sessions[`agent:main:subagent-s${String(i)}`] = session(`agent:main:subagent-s${String(i)}`, {
+        updatedAt: now - i * day,
+      });
+    }
+    const plan = planSessionPrune(sessions, now, {
+      archiveAfterDays: 365,
+      deleteAfterDays: 365,
+      maxSessions: 3,
+      keep: [],
+    });
+    assert.equal(plan.archive.length, 2);
+    assert.ok(plan.archive.includes("agent:main:subagent-s3"));
+    assert.ok(plan.archive.includes("agent:main:subagent-s4"));
+  });
+
+  it("honours glob keep patterns", () => {
+    const sessions = {
+      "agent:main:subagent-keepme": session("agent:main:subagent-keepme", {
+        updatedAt: now - 400 * day,
+      }),
+      "agent:main:subagent-dropme": session("agent:main:subagent-dropme", {
+        updatedAt: now - 400 * day,
+      }),
+    };
+    const plan = planSessionPrune(sessions, now, {
+      archiveAfterDays: 1,
+      deleteAfterDays: 3650,
+      maxSessions: 100,
+      keep: ["agent:main:subagent-keep*"],
+    });
+    assert.deepEqual(plan.archive, ["agent:main:subagent-dropme"]);
+    assert.ok(plan.protected.includes("agent:main:subagent-keepme"));
   });
 });

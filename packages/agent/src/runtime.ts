@@ -26,6 +26,7 @@ import {
   type AgentConfig,
   appendAuditEvent,
   type BackupEntry,
+  DEFAULT_SESSION_RETENTION,
   buildDeployReport,
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -51,6 +52,7 @@ import {
   type RollbackNotice,
   sanitizePersonaName,
   type SwapSuccessNotice,
+  type SessionPrunePlan,
   type SessionRecord,
   type SubagentReport,
   type UserRole,
@@ -98,6 +100,11 @@ export interface PhoenixRuntimeOptions {
   /** Default USD budget for subagents (null = unlimited). */
   defaultUsdBudget?: number | null;
   now?: () => number;
+}
+
+export interface SessionPruneResult {
+  plan: SessionPrunePlan;
+  applied: boolean;
 }
 
 export interface PromptOptions {
@@ -154,6 +161,7 @@ export interface PhoenixRuntime {
     key: string,
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
+  pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -407,6 +415,10 @@ export async function createPhoenixRuntime(
       sessionManagerRef === undefined
         ? { holder: null, expiresAt: 0 }
         : sessionManagerRef.leaseStatus(),
+    pruneSessions: async (pruneOptions) =>
+      sessionManagerRef === undefined
+        ? { plan: { archive: [], delete: [], protected: [] }, applied: false }
+        : sessionManagerRef.pruneSessions(pruneOptions),
     steer: async (key, message) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -521,9 +533,29 @@ export async function createPhoenixRuntime(
       modelId: initialBehavior.model.modelId,
     },
     stagingDir: config.stagingDir,
+    retention: () => {
+      const retention = configStore.get().sessions?.retention;
+      if (retention === undefined) return DEFAULT_SESSION_RETENTION;
+      return {
+        archiveAfterDays: retention.archiveAfterDays,
+        deleteAfterDays: retention.deleteAfterDays,
+        maxSessions: retention.maxSessions,
+        keep: retention.keep ?? DEFAULT_SESSION_RETENTION.keep,
+      };
+    },
   });
   sessionManagerRef = sessionManager;
   await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
+  // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
+  const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
+  if (
+    pruneResult !== undefined &&
+    pruneResult.plan.archive.length + pruneResult.plan.delete.length > 0
+  ) {
+    console.log(
+      `[pi-phoenix] Session retention: archived ${String(pruneResult.plan.archive.length)}, deleted ${String(pruneResult.plan.delete.length)}.`,
+    );
+  }
 
   reportSink = async (report) => {
     const icon = report.status === "done" ? "🤖" : "⚠️";
@@ -796,6 +828,10 @@ export async function createPhoenixRuntime(
 
     closeSession(key, closeOptions) {
       return sessionManager.close(key, closeOptions);
+    },
+
+    pruneSessions(pruneOptions) {
+      return sessionManager.pruneSessions(pruneOptions);
     },
 
     hotZoneStatus() {
