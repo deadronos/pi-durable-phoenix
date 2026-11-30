@@ -154,7 +154,28 @@ function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined)
     .trim();
 }
 
-function formatLiveStatus(live: LiveState | undefined): string | undefined {
+const LIVE_OUTPUT_TAIL_LINES = 8;
+const LIVE_OUTPUT_LINE_CHARS = 160;
+
+/** Last lines of a tool's retained running output, newest last, with a drop marker. */
+function formatToolOutputTail(
+  output: string | undefined,
+  droppedLines: number | undefined,
+): string[] {
+  if (output === undefined || output.trim() === "") return [];
+  const lines = output.split(/\r?\n/).filter((line) => line.trim() !== "");
+  const tail = lines
+    .slice(-LIVE_OUTPUT_TAIL_LINES)
+    .map((line) =>
+      line.length > LIVE_OUTPUT_LINE_CHARS ? `${line.slice(0, LIVE_OUTPUT_LINE_CHARS)}…` : line,
+    );
+  const dropped = (droppedLines ?? 0) + Math.max(0, lines.length - tail.length);
+  const prefixed = tail.map((line) => `  │ ${line}`);
+  if (dropped > 0) prefixed.unshift(`  │ (+${String(dropped)} earlier lines)`);
+  return prefixed;
+}
+
+export function formatLiveStatus(live: LiveState | undefined): string | undefined {
   if (!live?.run) {
     return undefined;
   }
@@ -170,7 +191,12 @@ function formatLiveStatus(live: LiveState | undefined): string | undefined {
     const running = live.tools.filter((t) => t.status === "running" || t.status === "waiting");
     if (running.length > 0) {
       const names = running.map((t) => t.name).join(", ");
-      return `⏳ Running ${names} (turn ${turn})...`;
+      const header = `⏳ Running ${names} (turn ${turn})...`;
+      // Surface the running tool's retained output tail so the wait is legible.
+      const withOutput = running.find((t) => t.output !== undefined && t.output.trim() !== "");
+      if (withOutput === undefined) return header;
+      const tail = formatToolOutputTail(withOutput.output, withOutput.droppedLines);
+      return `${header}\n  └ ${withOutput.name}\n${tail.join("\n")}`;
     }
   }
   if (live.generation?.retry) {
