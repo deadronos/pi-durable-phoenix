@@ -57,6 +57,7 @@ async function main(): Promise<void> {
   if (!config.headless) {
     telegram = createTelegramBridge(config, runtime);
     await telegram.start();
+    runtime.setProactiveHandler((message) => telegram!.sendOwnerMessage(message));
   } else {
     console.log(
       `[pi-phoenix] Started in headless mode (slot=${config.slot}, gen=${config.generation}).`,

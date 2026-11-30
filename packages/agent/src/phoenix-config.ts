@@ -77,6 +77,19 @@ export const PhoenixConfigSchema = obj({
     defaultPersona: str({ minLength: 1 }),
     dir: opt(str({ minLength: 1 })),
   }),
+  heartbeat: opt(
+    obj({
+      enabled: bool(),
+      intervalMs: int({ minimum: 5_000, maximum: 86_400_000 }),
+      deliverToTelegram: bool(),
+      quietHours: opt(
+        obj({
+          startHour: int({ minimum: 0, maximum: 23 }),
+          endHour: int({ minimum: 0, maximum: 23 }),
+        }),
+      ),
+    }),
+  ),
 });
 
 export type PhoenixBehaviorConfig = Static<typeof PhoenixConfigSchema>;
@@ -134,6 +147,11 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
       dir: agentConfig.workspaceDir
         ? join(agentConfig.workspaceDir, "personas")
         : join(agentConfig.dataDir, "personas"),
+    },
+    heartbeat: {
+      enabled: false,
+      intervalMs: 1_800_000,
+      deliverToTelegram: true,
     },
   };
 }

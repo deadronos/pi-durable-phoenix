@@ -160,4 +160,17 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
   - `trusted`: isolated per-user Pi Durable conversation (`UserConversationsDoc`), `read` scoped to `workspaceDir`/`personasDir` + safe custom tools; blocked from `bash`, `write`, `edit`, and `phoenix_*`.
   - `guest`: isolated per-user conversation, chat + safe custom tools only, default `maxTurns: 5`.
   - Child subagents/forks inherit the parent conversation's `ConversationRoleDoc` and `ConversationPersonaDoc` via `HarnessOptions.conversationCreated` to prevent privilege escalation.
-- **Personas (`packages/agent/src/personas.ts`):** Defaults to `main` under `~/workspace/personas/main/` with `AGENTS.md`, `SOUL.md`, `USER.md`, and `MEMORY.md`, cached by file mtime and rendered as positional Pi Durable prompt `section()`s so provider prompt caches stay warm. `USER.md` and `MEMORY.md` are withheld from non-owner roles on the shared default persona.
+- **Personas (`packages/agent/src/personas.ts`):** Defaults to `main` under `~/workspace/personas/main/` with `AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, and `HEARTBEAT.md`, cached by file mtime and rendered as positional Pi Durable prompt `section()`s so provider prompt caches stay warm. `USER.md` and `MEMORY.md` are withheld from non-owner roles on the shared default persona.
+
+---
+
+## 8. Durable Cron, Heartbeat & Structured Memory (M2)
+
+- **Durable Cron & Proactive Heartbeat (`packages/agent/src/cron.ts`):**
+  - `PhoenixCronTask` (`defineTask`, `background: true`) persists schedules in `CronJobsDoc` inside `agent.sqlite` and sleeps cleanly between runs via `runtime.sleepUntil()`.
+  - Supports 5-field cron (`0 9 * * *`), `@hourly`/`@daily`/`@weekly`, and `@every <N><s|m|h|d>` intervals.
+  - Submits prompts to an isolated job conversation with `notify: { taskId, key }` and parks on `SubmissionSettled`, forwarding non-`HEARTBEAT_OK` outputs to Telegram idempotently (`runtime.memo`).
+  - `HEARTBEAT.md` checks respect `heartbeat.quietHours` and skip empty checklists automatically.
+- **FTS5 Structured Memory (`packages/agent/src/memory.ts`):**
+  - Indexes `MEMORY.md` and `memory/YYYY-MM-DD.md` into `runtime/data/memory.sqlite` using Node's native `node:sqlite` FTS5 (`porter unicode61` tokenizer), re-indexing incrementally by `mtimeMs`.
+  - Exposes `memory_search`, `memory_write`, and `memory_read` (`owner`-only), plus a `CompactionTask` `beforeCompact` hook that records a pre-compaction checkpoint in today's daily log.

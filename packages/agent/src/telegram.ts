@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { Bot, type Context as GrammyContext } from "grammy";
 import type { AgentConfig } from "./config.ts";
 import { oppositeSlot } from "./ipc.ts";
@@ -226,6 +227,111 @@ export function createTelegramBridge(config: AgentConfig, runtime: PhoenixRuntim
         ? `✅ Switched persona to "${assigned}".`
         : `✅ Created & switched to new persona "${assigned}" at ${runtime.personaManager.getPersonasDir()}/${assigned}/`,
     );
+  });
+
+  bot.command("cron", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const raw = (ctx.match ?? "").trim();
+
+    if (!raw || raw === "list") {
+      const jobs = await runtime.cronManager.listJobs(BACKGROUND_CONTEXT);
+      if (jobs.length === 0) {
+        await ctx.reply(
+          "No cron jobs scheduled.\nAdd one with: /cron add @every 30m | Check disk space",
+        );
+        return;
+      }
+      const lines = jobs.map(
+        (j) =>
+          `• ${j.id} (${j.name}) — "${j.schedule}" · status=${j.lastStatus ?? "pending"}${j.lastSummary ? ` · ${j.lastSummary.slice(0, 80)}` : ""}`,
+      );
+      await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
+      return;
+    }
+
+    if (raw.startsWith("add ")) {
+      const rest = raw.slice(4).trim();
+      const pipeIdx = rest.indexOf("|");
+      if (pipeIdx === -1) {
+        await ctx.reply("Usage: /cron add <schedule> | <prompt>");
+        return;
+      }
+      const schedule = rest.slice(0, pipeIdx).trim();
+      const promptText = rest.slice(pipeIdx + 1).trim();
+      if (!schedule || !promptText) {
+        await ctx.reply("Usage: /cron add <schedule> | <prompt>");
+        return;
+      }
+      try {
+        const job = await runtime.cronManager.addJob(
+          { name: promptText.slice(0, 32), schedule, prompt: promptText },
+          BACKGROUND_CONTEXT,
+        );
+        await ctx.reply(`✅ Scheduled "${job.id}" (${job.schedule}).`);
+      } catch (err) {
+        await ctx.reply(`❌ ${err instanceof Error ? err.message : String(err)}`);
+      }
+      return;
+    }
+
+    if (raw.startsWith("remove ")) {
+      const id = raw.slice(7).trim();
+      const ok = await runtime.cronManager.removeJob(id, BACKGROUND_CONTEXT);
+      await ctx.reply(ok ? `✅ Removed cron job "${id}".` : `❌ Cron job "${id}" not found.`);
+      return;
+    }
+
+    await ctx.reply("Usage:\n/cron list\n/cron add <schedule> | <prompt>\n/cron remove <id>");
+  });
+
+  bot.command("heartbeat", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const arg = (ctx.match ?? "").trim().toLowerCase();
+    if (arg === "on" || arg === "off") {
+      const enabled = arg === "on";
+      const updated = runtime.configStore.update((prev) => ({
+        ...prev,
+        heartbeat: {
+          enabled,
+          intervalMs: prev.heartbeat?.intervalMs ?? 1_800_000,
+          deliverToTelegram: prev.heartbeat?.deliverToTelegram ?? true,
+          quietHours: prev.heartbeat?.quietHours,
+        },
+      }));
+      if (!updated.ok) {
+        await ctx.reply(`❌ ${updated.errors.join("; ")}`);
+        return;
+      }
+      await runtime.cronManager.syncHeartbeatJob(updated.value.heartbeat, BACKGROUND_CONTEXT);
+      await ctx.reply(`💓 Proactive heartbeat ${enabled ? "enabled" : "disabled"}.`);
+      return;
+    }
+
+    const hb = runtime.configStore.get().heartbeat;
+    await ctx.reply(
+      `Heartbeat: ${hb?.enabled ? "enabled" : "disabled"} (interval=${Math.round((hb?.intervalMs ?? 1_800_000) / 1000)}s)\nToggle with /heartbeat on | off`,
+    );
+  });
+
+  bot.command("memory", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    const query = (ctx.match ?? "").trim();
+    if (!query) {
+      const files = runtime.memoryManager.listFiles();
+      await ctx.reply(
+        files.length > 0
+          ? `Memory files:\n${files.map((f) => `• ${f}`).join("\n")}\n\nSearch with: /memory <query>`
+          : "No memory files yet. Search with: /memory <query>",
+      );
+      return;
+    }
+    const hits = runtime.memoryManager.search(query, 6);
+    if (hits.length === 0) {
+      await ctx.reply("No memory matches found.");
+      return;
+    }
+    const text = hits.map((h) => `• ${h.path} (${h.heading}):\n${h.snippet}`).join("\n\n");
+    await sendChunked((chunk) => ctx.reply(chunk), text);
   });
 
   bot.command("abort", async (ctx) => {
