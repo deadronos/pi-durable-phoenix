@@ -590,6 +590,7 @@ export async function createPhoenixRuntime(
   }, BACKGROUND_CONTEXT);
 
   await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
+  await sessionManager.normalizePhases();
   await sessionManager.recoverReports();
   // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
   const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);

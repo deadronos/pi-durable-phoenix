@@ -45,6 +45,17 @@ export interface SessionSummaryPayload {
   lastError: string | null;
 }
 
+/**
+ * `/agents` position column. The raw `phase` token leaked internal vocabulary, and a lingering
+ * phase on a settled row looked like a live position (#52) — describe it instead.
+ */
+function describeSessionPosition(session: SessionSummaryPayload): string {
+  if (session.state === "running" && session.phase === "awaiting-run") {
+    return "running (parked at turn boundary)";
+  }
+  return session.phase === null ? session.state : `${session.state} (${session.phase})`;
+}
+
 export interface UsageSummaryPayload {
   updatedAt: string;
   totals: {
@@ -347,7 +358,7 @@ export function createTelegramBridge(
       const age = Math.max(0, Math.round((Date.now() - session.updatedAt) / 60_000));
       return [
         `• ${session.key}`,
-        `  ${session.state}${session.phase === null ? "" : ` (${session.phase})`} · ${session.kind} · ${model} · ${String(age)}m ago`,
+        `  ${describeSessionPosition(session)} · ${session.kind} · ${model} · ${String(age)}m ago`,
         detail === null ? null : `  ${detail.slice(0, 120)}`,
       ]
         .filter((line): line is string => line !== null)

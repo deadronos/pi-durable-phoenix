@@ -3,6 +3,10 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { describe, it } from "node:test";
 import {
   decideLease,
+  isActiveSessionState,
+  isTerminalSessionState,
+  normalizeSessionPhase,
+  normalizeSessionPhases,
   planSessionPrune,
   formatSessionKey,
   isSessionSlug,
@@ -202,5 +206,72 @@ describe("retention plan", () => {
     });
     assert.deepEqual(plan.archive, ["agent:main:subagent-dropme"]);
     assert.ok(plan.protected.includes("agent:main:subagent-keepme"));
+  });
+});
+
+describe("session phase invariant (#52)", () => {
+  const base = {
+    key: "agent:main:subagent-x",
+    conversationId: 1 as never,
+    parentKey: "agent:main:main",
+    kind: "task" as const,
+    title: "x",
+    task: "x",
+    persona: "main",
+    model: null,
+    createdAt: 0,
+    updatedAt: 0,
+    lastSummary: null,
+    lastError: null,
+    budgetTokens: null,
+    usdBudget: null,
+    maxTurns: null,
+    taskId: "1",
+    lastCompactedAt: null,
+    usedTokens: 0,
+    costUsd: 0,
+    costKnown: true,
+    turns: 1,
+  };
+
+  it("clears a phase once the session settles", () => {
+    for (const state of ["done", "failed", "archived"] as const) {
+      const settled = { ...base, state, phase: "awaiting-run" as const };
+      assert.equal(normalizeSessionPhase(settled), true);
+      assert.equal(settled.phase, null);
+      assert.equal(isTerminalSessionState(state), true);
+    }
+  });
+
+  it("keeps a phase while the session is busy", () => {
+    for (const state of ["running", "waiting"] as const) {
+      const busy = { ...base, state, phase: "awaiting-run" as const };
+      assert.equal(normalizeSessionPhase(busy), false);
+      assert.equal(busy.phase, "awaiting-run");
+      assert.equal(isActiveSessionState(state), true);
+    }
+  });
+
+  it("clears a phase on an idle row and is a no-op when already null", () => {
+    const idle = { ...base, state: "idle" as const, phase: "awaiting-run" as const };
+    assert.equal(normalizeSessionPhase(idle), true);
+    assert.equal(idle.phase, null);
+    assert.equal(normalizeSessionPhase(idle), false);
+  });
+
+  it("repairs a whole store and reports only the rows it touched", () => {
+    const sessions = {
+      "agent:main:main": { ...base, key: "agent:main:main", state: "idle" as const, phase: null },
+      "agent:main:subagent-a": { ...base, state: "done" as const, phase: "awaiting-run" as const },
+      "agent:main:subagent-b": {
+        ...base,
+        state: "running" as const,
+        phase: "awaiting-run" as const,
+      },
+    };
+    const repaired = normalizeSessionPhases(sessions);
+    assert.deepEqual(repaired, ["agent:main:subagent-a"]);
+    assert.equal(sessions["agent:main:subagent-b"].phase, "awaiting-run");
+    assert.equal(normalizeSessionPhases(sessions).length, 0);
   });
 });

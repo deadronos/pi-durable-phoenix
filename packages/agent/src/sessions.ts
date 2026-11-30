@@ -19,6 +19,8 @@ import {
 import {
   DEFAULT_SESSION_RETENTION,
   decideLease,
+  normalizeSessionPhase,
+  normalizeSessionPhases,
   planSessionPrune,
   type SessionPrunePlan,
   type SessionLease,
@@ -227,6 +229,7 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             };
             await admitReport(tx, main, report, now);
             record.state = "failed";
+            normalizeSessionPhase(record);
             record.lastError = reason;
             record.updatedAt = now;
             releaseLease(lease, record.key);
@@ -323,6 +326,7 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           };
           await admitReport(tx, main, report, now);
           record.state = report.status;
+          normalizeSessionPhase(record);
           record.turns += 1;
           record.usedTokens = totals.tokens;
           record.costUsd = totals.costUsd;
@@ -347,6 +351,7 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           releaseLease(await tx.doc(SessionLeaseDoc), record.key);
           if (isActive(record.state)) {
             record.state = "done";
+            normalizeSessionPhase(record);
             record.lastSummary = "closed";
             record.lastError = null;
             record.updatedAt = runtime.now();
@@ -422,6 +427,24 @@ export class SessionManager {
   }
 
   /** Record the root conversation as `agent:main:main` if it is not in the store yet. */
+  /**
+   * One-shot repair for rows written before #52: clear phases that survived a terminal
+   * transition. Idempotent — a normalised store writes nothing.
+   */
+  async normalizePhases(): Promise<string[]> {
+    let repaired: string[] = [];
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      repaired = normalizeSessionPhases(doc.sessions);
+    }, BACKGROUND_CONTEXT);
+    if (repaired.length > 0) {
+      console.log(
+        `[pi-phoenix] Cleared stale session phase on ${String(repaired.length)} row(s): ${repaired.join(", ")}`,
+      );
+    }
+    return repaired;
+  }
+
   async ensureMain(conversationId: ConversationId): Promise<SessionRecord> {
     const existing = await this.get(MAIN_SESSION_KEY);
     if (existing !== undefined) return existing;
@@ -555,6 +578,8 @@ export class SessionManager {
       const record = doc.sessions[key];
       if (record === undefined) return;
       Object.assign(record, patch, { updatedAt: Date.now() });
+      // #52: `state` is authoritative; a phase may only outlive a write while busy.
+      normalizeSessionPhase(record);
     }, BACKGROUND_CONTEXT);
   }
 
@@ -749,6 +774,7 @@ export class SessionManager {
         const record = doc.sessions[key];
         if (record !== undefined) {
           record.state = "archived";
+          normalizeSessionPhase(record);
           record.updatedAt = now;
         }
       }
@@ -790,6 +816,7 @@ export class SessionManager {
         return;
       releaseLease(await tx.doc(SessionLeaseDoc), key);
       current.state = "done";
+      normalizeSessionPhase(current);
       current.lastSummary = options.reason?.trim() || "closed";
       current.lastError = null;
       current.updatedAt = Date.now();

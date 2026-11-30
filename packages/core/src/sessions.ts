@@ -14,8 +14,11 @@ export type SessionState = "idle" | "running" | "waiting" | "done" | "failed" | 
 /**
  * Where a busy session actually is. Background task phases only run when the foreground
  * turn yields, so "running" can mean "parked at the turn boundary" — surface that.
+ *
+ * Invariant (enforced by `normalizeSessionPhase`): a phase is only meaningful while the
+ * session is busy, so `phase !== null` implies `state` is `running` or `waiting`.
  */
-export type SessionPhase = "queued" | "awaiting-run" | null;
+export type SessionPhase = "awaiting-run" | null;
 
 export interface SessionKeyParts {
   agent: string;
@@ -73,6 +76,39 @@ export const SessionsDoc = defineDoc<{
   initial: () => ({ sessions: {}, nextSeq: 1 }),
   checkpointWhen: () => false,
 });
+
+/** Busy states: the only ones where a `phase` means anything. */
+export function isActiveSessionState(state: SessionState): boolean {
+  return state === "running" || state === "waiting";
+}
+
+/** Settled states: no further transitions expect a parked position. */
+export function isTerminalSessionState(state: SessionState): boolean {
+  return state === "done" || state === "failed" || state === "archived";
+}
+
+/**
+ * Enforce `phase !== null ⇒ state is busy` on one record.
+ *
+ * Terminal transitions used to leave the spawn-time `awaiting-run` behind, so `/agents`
+ * showed a parked position for finished sessions (#52). Callers run this after any state
+ * write; returns true when it had to clear something.
+ */
+export function normalizeSessionPhase(record: SessionRecord): boolean {
+  if (record.phase === null) return false;
+  if (isActiveSessionState(record.state)) return false;
+  record.phase = null;
+  return true;
+}
+
+/** Clear stale phases across a whole store (one-shot boot repair). Returns keys touched. */
+export function normalizeSessionPhases(sessions: Record<string, SessionRecord>): string[] {
+  const repaired: string[] = [];
+  for (const [key, record] of Object.entries(sessions)) {
+    if (normalizeSessionPhase(record)) repaired.push(key);
+  }
+  return repaired;
+}
 
 export function isSessionSlug(value: string): boolean {
   return SLUG_PATTERN.test(value);
