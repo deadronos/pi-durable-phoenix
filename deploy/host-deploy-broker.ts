@@ -1,10 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import {
   appendFileSync,
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
+  linkSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -31,16 +38,26 @@ export interface BrokerRebuildResult {
   completedAt: number;
 }
 
+type SlotName = "blue" | "green";
+type SlotTarget = { slot: SlotName; generation: number };
+type HostApproval = { id: string; digest: string };
+
 export interface BrokerCommandRunner {
   exec(cmd: string, args: string[], cwd: string): string;
-  checkHealth(url: string, timeoutMs: number): Promise<boolean>;
+  checkHealth(
+    container: string,
+    cwd: string,
+    timeoutMs: number,
+    target?: SlotTarget,
+  ): Promise<boolean>;
 }
 
 export interface BrokerOptions {
   repoRoot: string;
   brokerDir: string;
+  hostStateDir?: string;
   containerName?: string;
-  healthUrl?: string;
+  approval?: HostApproval;
   allowedRefs?: string[];
   maxAgeMs?: number;
   cooldownMs?: number;
@@ -53,19 +70,38 @@ const VALID_GIT_REF = /^[a-zA-Z0-9._/-]{1,80}$/;
 const SHA_REGEX = /^[0-9a-f]{40}$/i;
 
 function isValidRef(ref: string): boolean {
-  const trimmed = ref.trim();
-  if (!VALID_GIT_REF.test(trimmed)) return false;
-  if (trimmed.startsWith("-") || trimmed.startsWith("/") || trimmed.endsWith("/")) return false;
-  if (trimmed.includes("..") || trimmed.includes("//") || trimmed.endsWith(".lock")) return false;
+  if (!VALID_GIT_REF.test(ref)) return false;
+  if (ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/")) return false;
+  if (ref.includes("..") || ref.includes("//") || ref.endsWith(".lock")) return false;
   return true;
 }
 
 function writeJsonAtomic(filePath: string, data: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
   renameSync(tmp, filePath);
 }
+
+// Query from inside the container so this also works with no published port.
+const CHECK_WORKER = `
+  const target = JSON.parse(process.argv[1]);
+  const port = process.env.PHOENIX_DASHBOARD_PORT || "3030";
+  const token = process.env.PHOENIX_DASHBOARD_TOKEN;
+  const response = await fetch("http://127.0.0.1:" + port + "/api/status", {
+    headers: token ? { Authorization: "Bearer " + token } : {},
+    signal: AbortSignal.timeout(2500),
+  });
+  if (!response.ok) process.exit(1);
+  const { process: worker, heartbeat, deployState } = await response.json();
+  if (!worker?.healthy || !worker.pid ||
+      heartbeat?.pid !== worker.pid || heartbeat.slot !== deployState.activeSlot ||
+      heartbeat.generation !== deployState.generation ||
+      heartbeat.ts < worker.startedAt || heartbeat.ts > Date.now() ||
+      heartbeat.ageMs > Number(process.env.PHOENIX_HEARTBEAT_STALE_MS || 15000) ||
+      (target && (deployState.activeSlot !== target.slot ||
+        deployState.generation !== target.generation))) process.exit(1);
+`;
 
 function defaultRunner(): BrokerCommandRunner {
   return {
@@ -76,25 +112,63 @@ function defaultRunner(): BrokerCommandRunner {
         stdio: ["ignore", "pipe", "pipe"],
       }).trim();
     },
-    async checkHealth(url: string, timeoutMs: number): Promise<boolean> {
+    async checkHealth(container, cwd, timeoutMs, target) {
       const deadline = Date.now() + timeoutMs;
       while (Date.now() < deadline) {
         try {
-          const res = await fetch(url, { signal: AbortSignal.timeout(3_000) });
-          if (res.ok) return true;
+          execFileSync(
+            "docker",
+            [
+              "exec",
+              container,
+              "node",
+              "--input-type=module",
+              "-e",
+              CHECK_WORKER,
+              JSON.stringify(target ?? null),
+            ],
+            { cwd, stdio: "ignore", timeout: 5_000 },
+          );
+          return true;
         } catch {
-          // Container still starting
+          await new Promise((finish) => setTimeout(finish, 1_000));
         }
-        await new Promise((r) => setTimeout(r, 1_500));
       }
       return false;
     },
   };
 }
 
-function recordResult(brokerDir: string, result: BrokerRebuildResult): void {
-  writeJsonAtomic(join(brokerDir, "rebuild-result.json"), result);
-  appendFileSync(join(brokerDir, "broker-history.jsonl"), `${JSON.stringify(result)}\n`, "utf8");
+function readRequest(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Deploy request must be a regular file.");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function requestDigest(content: string): string {
+  return createHash("sha256").update(content).digest("hex");
+}
+
+function readSlotResult(output: string): Record<string, unknown> {
+  const marker = "PHOENIX_SLOT_RESULT=";
+  const line = output.split(/\r?\n/).findLast((entry) => entry.startsWith(marker));
+  if (!line) throw new Error("Bootstrap did not report a slot result.");
+  return JSON.parse(line.slice(marker.length)) as Record<string, unknown>;
+}
+
+function isSlot(value: unknown): value is SlotName {
+  return value === "blue" || value === "green";
+}
+
+function recordResult(options: BrokerOptions, result: BrokerRebuildResult): void {
+  const historyDir = options.hostStateDir ?? options.brokerDir;
+  mkdirSync(historyDir, { recursive: true });
+  appendFileSync(join(historyDir, "broker-history.jsonl"), `${JSON.stringify(result)}\n`, "utf8");
+  writeJsonAtomic(join(options.brokerDir, "rebuild-result.json"), result);
 }
 
 function readLastSuccessTimestamp(brokerDir: string): number {
@@ -125,37 +199,49 @@ export async function processPendingRebuild(
   options: BrokerOptions,
 ): Promise<BrokerRebuildResult | null> {
   const requestPath = join(options.brokerDir, "rebuild-request.json");
-  if (!existsSync(requestPath)) {
+  if (!options.approval || !existsSync(requestPath)) {
     return null;
   }
 
   const now = options.now ?? Date.now;
   const runner = options.runner ?? defaultRunner();
   const containerName = options.containerName ?? "pi-phoenix";
-  const healthUrl = options.healthUrl ?? "http://127.0.0.1:3030/healthz";
   const allowedRefs = options.allowedRefs ?? ["main", "origin/main"];
   const maxAgeMs = options.maxAgeMs ?? 15 * 60_000;
   const cooldownMs = options.cooldownMs ?? 60_000;
   const healthTimeoutMs = options.healthTimeoutMs ?? 45_000;
 
+  const requested = readRequest(requestPath);
+  if (requestDigest(requested) !== options.approval.digest) return null;
   let req: BrokerRebuildRequest;
   try {
-    req = JSON.parse(readFileSync(requestPath, "utf8")) as BrokerRebuildRequest;
-  } catch (err) {
-    unlinkSync(requestPath);
-    const res: BrokerRebuildResult = {
-      id: `invalid-${now()}`,
-      status: "rejected",
-      ref: "",
-      summary: `Malformed rebuild-request.json: ${err instanceof Error ? err.message : String(err)}`,
-      completedAt: now(),
-    };
-    recordResult(options.brokerDir, res);
-    return res;
+    req = JSON.parse(requested) as BrokerRebuildRequest;
+  } catch {
+    return null;
   }
+  if (req?.id !== options.approval.id) return null;
 
-  // Always remove request file before running so a crash never loops endlessly
-  unlinkSync(requestPath);
+  // Claim the file before acting, and recheck the bytes in case the agent
+  // replaced it between verification and the claim.
+  const claimed = join(options.brokerDir, `.claimed-${randomUUID()}`);
+  try {
+    renameSync(requestPath, claimed);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    if (requestDigest(readRequest(claimed)) !== options.approval.digest) {
+      try {
+        linkSync(claimed, requestPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      return null;
+    }
+  } finally {
+    unlinkSync(claimed);
+  }
 
   const reject = (summary: string): BrokerRebuildResult => {
     const res: BrokerRebuildResult = {
@@ -165,7 +251,7 @@ export async function processPendingRebuild(
       summary,
       completedAt: now(),
     };
-    recordResult(options.brokerDir, res);
+    recordResult(options, res);
     return res;
   };
 
@@ -175,11 +261,15 @@ export async function processPendingRebuild(
   if (typeof req.ref !== "string" || !isValidRef(req.ref)) {
     return reject(`Request rejected: invalid git ref "${String(req.ref)}".`);
   }
-  if (typeof req.requestedAt !== "number" || now() - req.requestedAt > maxAgeMs) {
+  if (
+    !Number.isFinite(req.requestedAt) ||
+    req.requestedAt > now() ||
+    now() - req.requestedAt > maxAgeMs
+  ) {
     return reject("Request rejected: stale request exceeded maxAgeMs.");
   }
 
-  const lastBuildAt = readLastSuccessTimestamp(options.brokerDir);
+  const lastBuildAt = readLastSuccessTimestamp(options.hostStateDir ?? options.brokerDir);
   if (lastBuildAt > 0 && now() - lastBuildAt < cooldownMs) {
     return reject(`Request rejected: rebuild cooldown (${Math.round(cooldownMs / 1000)}s) active.`);
   }
@@ -231,34 +321,62 @@ export async function processPendingRebuild(
       runner.exec("git", ["checkout", localBranch], options.repoRoot);
       runner.exec("git", ["merge", "--ff-only", target], options.repoRoot);
     }
+    if (runner.exec("git", ["rev-parse", "HEAD"], options.repoRoot) !== resolvedSha) {
+      throw new Error("The host checkout does not match the requested commit.");
+    }
   } catch (err) {
     return reject(
       `Git fetch/verify failed for "${req.ref}": ${err instanceof Error ? err.message : String(err)}`,
     );
   }
 
-  try {
-    runner.exec("docker", ["compose", "up", "-d", "--build"], options.repoRoot);
-    if (req.resyncSlots !== false) {
-      runner.exec(
-        "docker",
-        [
-          "exec",
-          "-u",
-          "phoenix",
-          containerName,
-          "node",
-          "packages/watchdog/src/bootstrap.ts",
-          "--force",
-        ],
-        options.repoRoot,
-      );
-      runner.exec("docker", ["compose", "restart", "phoenix"], options.repoRoot);
+  const compose = (...args: string[]) =>
+    runner.exec("docker", ["compose", ...args], options.repoRoot);
+  const bootstrap = (...args: string[]) =>
+    readSlotResult(
+      compose(
+        "run",
+        "--rm",
+        "--no-deps",
+        "--pull",
+        "never",
+        "-T",
+        "--user",
+        "phoenix",
+        "--entrypoint",
+        "node",
+        "phoenix",
+        "packages/watchdog/src/bootstrap.ts",
+        ...args,
+      ),
+    );
+  const activate = (slot: SlotName, restore = false): SlotTarget => {
+    const result = bootstrap(restore ? "--restore-slot" : "--activate-slot", slot);
+    if (result.slot !== slot || typeof result.generation !== "number") {
+      throw new Error("Bootstrap did not confirm slot activation.");
     }
+    return { slot, generation: result.generation };
+  };
 
-    const healthy = await runner.checkHealth(healthUrl, healthTimeoutMs);
-    if (!healthy) {
-      throw new Error(`Healthcheck ${healthUrl} failed after ${healthTimeoutMs}ms.`);
+  let deploymentStarted = false;
+  let previousSlot: SlotName | undefined;
+  try {
+    compose("build", "phoenix");
+    deploymentStarted = true;
+    let candidate: SlotTarget | undefined;
+    if (req.resyncSlots !== false) {
+      compose("stop", "phoenix");
+      const staged = bootstrap("--stage-candidate");
+      if (!isSlot(staged.slot) || !isSlot(staged.previous) || staged.slot === staged.previous) {
+        throw new Error("Bootstrap did not report distinct candidate and previous slots.");
+      }
+      previousSlot = staged.previous;
+      candidate = activate(staged.slot);
+    }
+    compose("up", "-d", "--no-build", "--force-recreate", "phoenix");
+
+    if (!(await runner.checkHealth(containerName, options.repoRoot, healthTimeoutMs, candidate))) {
+      throw new Error(`The expected agent did not become ready after ${healthTimeoutMs}ms.`);
     }
 
     const okResult: BrokerRebuildResult = {
@@ -269,14 +387,24 @@ export async function processPendingRebuild(
       summary: `Rebuilt & verified healthy (${req.reason})`,
       completedAt: now(),
     };
-    recordResult(options.brokerDir, okResult);
+    recordResult(options, okResult);
     return okResult;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
-    if (previousImageId && imageTag) {
+    if (deploymentStarted && previousImageId && imageTag) {
       try {
+        compose("stop", "phoenix");
+        // Use the new image's bootstrap command before restoring the old tag.
+        const restored = previousSlot === undefined ? undefined : activate(previousSlot, true);
         runner.exec("docker", ["tag", previousImageId, imageTag], options.repoRoot);
-        runner.exec("docker", ["compose", "up", "-d", "--no-build"], options.repoRoot);
+        compose("up", "-d", "--no-build", "--force-recreate", "phoenix");
+        if (
+          !(await runner.checkHealth(containerName, options.repoRoot, healthTimeoutMs, restored))
+        ) {
+          throw new Error("The previous agent did not become ready after restoring the image.", {
+            cause: err,
+          });
+        }
         const rolledBackResult: BrokerRebuildResult = {
           id: req.id,
           status: "rolled_back",
@@ -285,7 +413,7 @@ export async function processPendingRebuild(
           summary: `Rebuild failed (${errMsg}); restored previous image ${previousImageId.slice(0, 19)}.`,
           completedAt: now(),
         };
-        recordResult(options.brokerDir, rolledBackResult);
+        recordResult(options, rolledBackResult);
         return rolledBackResult;
       } catch (rbErr) {
         const failedResult: BrokerRebuildResult = {
@@ -296,7 +424,7 @@ export async function processPendingRebuild(
           summary: `Rebuild failed (${errMsg}) and rollback also failed (${rbErr instanceof Error ? rbErr.message : String(rbErr)}).`,
           completedAt: now(),
         };
-        recordResult(options.brokerDir, failedResult);
+        recordResult(options, failedResult);
         return failedResult;
       }
     }
@@ -309,7 +437,7 @@ export async function processPendingRebuild(
       summary: `Rebuild failed: ${errMsg}`,
       completedAt: now(),
     };
-    recordResult(options.brokerDir, failedResult);
+    recordResult(options, failedResult);
     return failedResult;
   }
 }
@@ -323,43 +451,71 @@ if (isMain) {
   const allowedRefs = process.env.PHOENIX_BROKER_ALLOW_REFS?.split(",")
     .map((s) => s.trim())
     .filter(Boolean) ?? ["main", "origin/main"];
-  const once = process.argv.includes("--once");
-  const pollMs = Number.parseInt(process.env.PHOENIX_BROKER_POLL_MS ?? "5000", 10) || 5_000;
-
   mkdirSync(brokerDir, { recursive: true });
-  console.log(
-    `[deploy-broker] Watching ${brokerDir} (repo=${repoRoot}, allowedRefs=${allowedRefs.join(",")}, mode=${once ? "once" : "watch"})`,
-  );
 
-  const tick = async () => {
-    const result = await processPendingRebuild({
-      repoRoot,
-      brokerDir,
-      allowedRefs,
-    });
-    if (result) {
-      console.log(`[deploy-broker] Request ${result.id}: ${result.status} — ${result.summary}`);
-    }
-  };
-
-  if (once) {
-    void tick();
-  } else {
-    let running = false;
-    const loop = async () => {
-      if (running) return;
-      running = true;
+  const args = process.argv.slice(2);
+  if (args[0] === "--approve" && args[1] && args[2] && args.length === 3) {
+    const approval = { id: args[1], digest: args[2] };
+    try {
+      const gitDir = execFileSync("git", ["rev-parse", "--absolute-git-dir"], {
+        cwd: repoRoot,
+        encoding: "utf8",
+      }).trim();
+      const hostStateDir = join(gitDir, "phoenix-broker");
+      mkdirSync(hostStateDir, { recursive: true });
+      const lock = join(hostStateDir, "deploy-active");
       try {
-        await tick();
-      } catch (err) {
-        console.error("[deploy-broker] Tick error:", err);
+        mkdirSync(lock);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        throw new Error(`Another deploy holds ${lock}.`, { cause: error });
+      }
+      let result: BrokerRebuildResult | null;
+      try {
+        result = await processPendingRebuild({
+          repoRoot,
+          brokerDir,
+          hostStateDir,
+          allowedRefs,
+          approval,
+        });
       } finally {
-        running = false;
+        rmdirSync(lock);
+      }
+      if (!result) {
+        console.error("[deploy-broker] No pending request matches the approved ID and digest.");
+        process.exitCode = 1;
+      } else {
+        console.log(JSON.stringify(result));
+        if (result.status !== "succeeded") process.exitCode = 1;
+      }
+    } catch (error) {
+      console.error("[deploy-broker] Approval failed:", error);
+      process.exitCode = 1;
+    }
+  } else if (args.length === 0 || (args.length === 1 && args[0] === "--once")) {
+    let lastDigest: string | undefined;
+    const showPending = () => {
+      const requestPath = join(brokerDir, "rebuild-request.json");
+      if (!existsSync(requestPath)) return;
+      const content = readRequest(requestPath);
+      const digest = requestDigest(content);
+      if (digest === lastDigest) return;
+      lastDigest = digest;
+      // Print JSON so untrusted request fields cannot inject terminal control sequences.
+      console.log(JSON.stringify({ digest, request: JSON.parse(content) }));
+    };
+    const inspect = () => {
+      try {
+        showPending();
+      } catch (error) {
+        console.error("[deploy-broker] Pending request could not be read:", error);
       }
     };
-    void loop();
-    setInterval(() => {
-      void loop();
-    }, pollMs);
+    inspect();
+    if (args.length === 0) setInterval(inspect, 5_000);
+  } else {
+    console.error("Usage: host-deploy-broker.ts --once | --approve <id> <digest>");
+    process.exitCode = 1;
   }
 }

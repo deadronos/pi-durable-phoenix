@@ -11,11 +11,16 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  type DeployState,
   getWatchdogPaths,
   loadOrInitDeployState,
+  oppositeSlot,
+  readJsonIfExists,
+  removeFileIfExists,
   type SlotName,
   slotDirFor,
   switchCurrentSymlink,
+  writeJsonAtomic,
 } from "./state.ts";
 
 export interface BootstrapOptions {
@@ -195,6 +200,46 @@ export function bootstrapSlots(options: BootstrapOptions): void {
   );
 }
 
+// The broker runs both commands with the Watchdog stopped.
+export function stageCandidate(options: BootstrapOptions): { slot: SlotName; previous: SlotName } {
+  const paths = getWatchdogPaths(options.runtimeDir);
+  const initialized = existsSync(paths.deployStatePath);
+  const state = readJsonIfExists<DeployState>(paths.deployStatePath);
+  if (initialized && (!state || !isSlotSeeded(slotDirFor(paths, state.lastKnownGoodSlot)))) {
+    throw new Error("The previous deploy state or last-known-good slot is missing.");
+  }
+  const previous = state?.lastKnownGoodSlot ?? "blue";
+  const slot = oppositeSlot(previous);
+  const installDeps = options.installDeps ?? true;
+  seedSlot(options.repoRoot, slotDirFor(paths, previous), { installDeps, forceResync: false });
+  seedSlot(options.repoRoot, slotDirFor(paths, slot), { installDeps, forceResync: true });
+  return { slot, previous };
+}
+
+export function activateSlot(
+  runtimeDir: string,
+  slot: SlotName,
+  restoring = false,
+): { slot: SlotName; generation: number } {
+  const paths = getWatchdogPaths(runtimeDir);
+  if (!isSlotSeeded(slotDirFor(paths, slot))) {
+    throw new Error(`Cannot activate unseeded slot "${slot}".`);
+  }
+  const state = loadOrInitDeployState(paths);
+  const generation = state.generation + 1;
+  writeJsonAtomic(paths.deployStatePath, {
+    ...state,
+    activeSlot: slot,
+    lastKnownGoodSlot: restoring ? slot : state.lastKnownGoodSlot,
+    generation,
+    updatedAt: Date.now(),
+  });
+  removeFileIfExists(paths.restartFlagPath);
+  removeFileIfExists(paths.swapSuccessNoticePath);
+  switchCurrentSymlink(paths, slot);
+  return { slot, generation };
+}
+
 const isMain =
   process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
@@ -203,5 +248,15 @@ if (isMain) {
   const runtimeDir = resolve(process.env.PHOENIX_RUNTIME_DIR ?? join(repoRoot, "runtime"));
   const forceResync = process.argv.includes("--force");
 
-  bootstrapSlots({ runtimeDir, repoRoot, installDeps: true, forceResync });
+  const action = process.argv[2];
+  if (action === "--stage-candidate") {
+    console.log(`PHOENIX_SLOT_RESULT=${JSON.stringify(stageCandidate({ runtimeDir, repoRoot }))}`);
+  } else if (action === "--activate-slot" || action === "--restore-slot") {
+    const slot = process.argv[3];
+    if (slot !== "blue" && slot !== "green") throw new Error("Expected blue or green.");
+    const result = activateSlot(runtimeDir, slot, action === "--restore-slot");
+    console.log(`PHOENIX_SLOT_RESULT=${JSON.stringify(result)}`);
+  } else {
+    bootstrapSlots({ runtimeDir, repoRoot, installDeps: true, forceResync });
+  }
 }

@@ -137,6 +137,33 @@ export class WatchdogSupervisor {
     return { ...this.state };
   }
 
+  getReadiness(): { ok: boolean; slot: SlotName; generation: number } {
+    const { activeSlot: slot, generation } = this.state;
+    const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
+    return {
+      ok: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb),
+      slot,
+      generation,
+    };
+  }
+
+  private hasFreshHeartbeat(hb: HeartbeatPayload | undefined): hb is HeartbeatPayload {
+    const child = this.child;
+    return (
+      child?.pid !== undefined &&
+      child.exitCode === null &&
+      child.signalCode === null &&
+      this.childStartedAt !== null &&
+      hb?.status === "ready" &&
+      hb.pid === child.pid &&
+      hb.slot === this.state.activeSlot &&
+      hb.generation === this.state.generation &&
+      hb.ts >= this.childStartedAt &&
+      hb.ts <= Date.now() &&
+      Date.now() - hb.ts <= this.config.heartbeatStaleMs
+    );
+  }
+
   getSnapshot(): WatchdogSnapshot {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
     const now = Date.now();
@@ -148,7 +175,7 @@ export class WatchdogSupervisor {
       deployState: { ...this.state },
       process: {
         pid: this.child?.pid ?? null,
-        healthy: this.childHealthy,
+        healthy: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb),
         startedAt: this.childStartedAt,
         uptimeMs: this.childStartedAt !== null ? Math.max(0, now - this.childStartedAt) : 0,
         consecutiveCrashes: this.consecutiveCrashes,
@@ -421,6 +448,7 @@ export class WatchdogSupervisor {
     });
 
     const spawnedPid = child.pid;
+    let lastFreshHeartbeatAt = Date.now();
 
     this.bootTimer = setTimeout(() => {
       if (this.stopping || this.child !== child || this.childHealthy) return;
@@ -437,9 +465,8 @@ export class WatchdogSupervisor {
     this.pollTimer = setInterval(() => {
       if (this.stopping || this.child !== child || spawnedPid === undefined) return;
       const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
-      if (hb === undefined) return;
-
-      if (hb.pid === spawnedPid && hb.generation === generation && hb.slot === activeSlot) {
+      if (this.hasFreshHeartbeat(hb)) {
+        lastFreshHeartbeatAt = hb.ts;
         if (!this.childHealthy) {
           this.childHealthy = true;
           this.consecutiveCrashes = 0;
@@ -475,13 +502,13 @@ export class WatchdogSupervisor {
           this.emitStatus();
           return;
         }
-
-        const ageMs = Date.now() - hb.ts;
-        if (ageMs > this.config.heartbeatStaleMs) {
-          this.log(`Heartbeat stale (${ageMs}ms > ${this.config.heartbeatStaleMs}ms). Restarting.`);
-          this.appendLog(`\n[watchdog] Heartbeat stale (${ageMs}ms).\n`);
-          child.kill("SIGKILL");
-        }
+      } else if (
+        this.childHealthy &&
+        Date.now() - lastFreshHeartbeatAt > this.config.heartbeatStaleMs
+      ) {
+        this.log("Heartbeat missing, invalid, or stale. Restarting.");
+        this.appendLog("\n[watchdog] Heartbeat missing, invalid, or stale.\n");
+        child.kill("SIGKILL");
       }
     }, this.config.heartbeatPollMs);
     this.pollTimer.unref();

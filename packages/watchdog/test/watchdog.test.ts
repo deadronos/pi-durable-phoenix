@@ -54,7 +54,7 @@ function writeHealthyMockAgent(
   writeFileSync(
     join(slotDir, "src/index.ts"),
     `
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dataDir = process.env.PHOENIX_DATA_DIR!;
@@ -62,10 +62,9 @@ const slot = process.env.PHOENIX_SLOT!;
 const generation = Number(process.env.PHOENIX_GENERATION!);
 
 const beat = () => {
-  writeFileSync(
-    join(dataDir, "heartbeat.json"),
-    JSON.stringify({ pid: process.pid, slot, generation, ts: Date.now(), status: "ready" }),
-  );
+  const temp = join(dataDir, "heartbeat.tmp");
+  writeFileSync(temp, JSON.stringify({ pid: process.pid, slot, generation, ts: Date.now(), status: "ready" }));
+  renameSync(temp, join(dataDir, "heartbeat.json"));
 };
 
 beat();

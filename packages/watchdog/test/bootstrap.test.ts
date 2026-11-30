@@ -1,10 +1,24 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { bootstrapSlots, isSlotSeeded, SLOT_SEEDED_MARKER } from "../src/bootstrap.ts";
+import {
+  activateSlot,
+  bootstrapSlots,
+  isSlotSeeded,
+  SLOT_SEEDED_MARKER,
+  stageCandidate,
+} from "../src/bootstrap.ts";
 import { isAllowedHost } from "../src/dashboard.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -68,6 +82,23 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
       assert.deepEqual(afterResync.toSorted(), ["blue", "green"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stages a candidate and restores the previous slot without replacing its files", () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-candidate-"));
+    try {
+      const options = { runtimeDir, repoRoot, installDeps: false };
+      bootstrapSlots(options);
+      const oldFile = join(runtimeDir, "slots", "blue", "operator-edit");
+      writeFileSync(oldFile, "preserve");
+      assert.deepEqual(stageCandidate(options), { slot: "green", previous: "blue" });
+      assert.deepEqual(activateSlot(runtimeDir, "green"), { slot: "green", generation: 2 });
+      assert.deepEqual(activateSlot(runtimeDir, "blue", true), { slot: "blue", generation: 3 });
+      assert.equal(readFileSync(oldFile, "utf8"), "preserve");
+      assert.equal(readFileSync(join(runtimeDir, "current", "operator-edit"), "utf8"), "preserve");
+    } finally {
+      rmSync(runtimeDir, { recursive: true, force: true });
     }
   });
 

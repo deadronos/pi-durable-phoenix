@@ -206,7 +206,7 @@ export interface CronExtensionDeps {
     entryId: EntryId,
     context: Context,
   ) => Promise<string>;
-  onProactiveMessage: (text: string) => Promise<void>;
+  onProactiveMessage: (text: string, id: string) => Promise<void>;
 }
 
 export function extractTextFromEntryRecord(
@@ -397,7 +397,7 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
           const alreadyNotified = await runtime.memo<boolean>(`notified:${runAt}`, context);
           if (!alreadyNotified) {
             const prefix = job.id === "heartbeat" ? "💓 [Heartbeat]" : `⏰ [${job.name}]`;
-            await deps.onProactiveMessage(`${prefix}\n${text}`);
+            await deps.onProactiveMessage(`${prefix}\n${text}`, `cron:${runtime.taskId}:${runAt}`);
             await runtime.memo(`notified:${runAt}`, true, context);
           }
         }

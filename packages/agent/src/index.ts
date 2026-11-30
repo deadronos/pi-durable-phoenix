@@ -1,9 +1,20 @@
-import { createTelegramBridge, type TelegramBridge } from "@pi-phoenix/channel-telegram";
-import { loadAgentConfig, SWAP_EXIT_CODE } from "@pi-phoenix/core";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import {
+  createTelegramBridge,
+  enqueueTelegramMessage,
+  type TelegramBridge,
+  TelegramDeliveryQueue,
+} from "@pi-phoenix/channel-telegram";
+import { loadAgentConfig, redactText, SWAP_EXIT_CODE } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "./runtime.ts";
 
 async function main(): Promise<void> {
   const config = loadAgentConfig();
+  mkdirSync(config.dataDir, { recursive: true });
+  const delivery = config.headless
+    ? undefined
+    : new TelegramDeliveryQueue(join(config.dataDir, "telegram.sqlite"));
   let shuttingDown = false;
   let telegram: TelegramBridge | undefined;
   let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
@@ -21,11 +32,11 @@ async function main(): Promise<void> {
     }, 4_000);
     forceExitTimer.unref();
     try {
-      if (telegram !== undefined) {
-        await telegram.stop();
-      }
-      if (runtime !== undefined) {
-        await runtime.close();
+      try {
+        await telegram?.stop();
+      } finally {
+        await runtime?.close();
+        delivery?.close();
       }
     } finally {
       clearTimeout(forceExitTimer);
@@ -35,6 +46,11 @@ async function main(): Promise<void> {
 
   runtime = await createPhoenixRuntime({
     config,
+    onProactiveMessage:
+      delivery === undefined
+        ? undefined
+        : async (text, id) =>
+            enqueueTelegramMessage(delivery, id, config.allowedTelegramUserId, text),
     onSwapRequested: (flag) => {
       console.log(
         `[pi-phoenix] Swap requested to slot "${flag.targetSlot}" (${flag.reason}). Scheduling clean exit.`,
@@ -53,10 +69,13 @@ async function main(): Promise<void> {
     void shutdown(0);
   });
 
-  if (!config.headless) {
-    telegram = createTelegramBridge(config, runtime);
+  if (delivery !== undefined) {
+    telegram = createTelegramBridge(config, runtime, delivery, (error) => {
+      const message = error instanceof Error ? error.message : String(error);
+      console.error("[pi-phoenix] Telegram polling stopped:", redactText(message));
+      void shutdown(1);
+    });
     await telegram.start();
-    runtime.setProactiveHandler((message) => telegram!.sendOwnerMessage(message));
     runtime.setApprovalHandler((request) => telegram!.sendApprovalPrompt(request));
   } else {
     console.log(

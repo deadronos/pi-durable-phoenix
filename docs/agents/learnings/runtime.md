@@ -11,3 +11,6 @@ Note: the harness exposes no conversation-deletion API, so a retention "delete" 
 
 2026-12-01T18:40Z [sessions, lease, ordering]
 Symptom: after a subagent finished, `SessionLeaseDoc.holder` stayed set and the task never reached its terminal commit. Cause: `afterRun` awaited `onReport()`, which calls `prompt()` into the main session — and the main session was busy with the very turn that spawned the subagent, so delivery queued and the await blocked before `releaseLease`. Fix (#44): release the lease, run post-settle hooks and commit terminal first, then deliver the report fire-and-forget with error logging. Related: the budget gate is pre-turn, so one admitted run can overshoot its token budget (documented, not enforced mid-run).
+
+2026-11-30T18:43Z [headless, readiness]
+Symptom: a fresh idle headless container logged Ready, then repeatedly exited with code 0 while Docker reported healthy. Cause: unreferenced timers did not keep Node alive without Telegram polling, and the health endpoint only reflected dashboard availability. Fix (#26): keep the worker heartbeat referenced and require a fresh heartbeat from the live child for readiness. An unreadable heartbeat makes readiness fail immediately, but the supervisor waits until the stale deadline before killing the worker. Use atomic heartbeat writes in test fixtures too.

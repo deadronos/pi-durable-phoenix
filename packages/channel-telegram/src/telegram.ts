@@ -15,7 +15,8 @@ import {
   sanitizePersonaName,
   type UserRole,
 } from "@pi-phoenix/core";
-import { Bot, type Context as GrammyContext, InlineKeyboard } from "grammy";
+import { Bot, type Context as GrammyContext, GrammyError, InlineKeyboard } from "grammy";
+import type { TelegramDeliveryQueue, TelegramInput } from "./delivery.ts";
 
 export interface CronJobSummary {
   id: string;
@@ -162,6 +163,17 @@ export async function sendChunked(
   }
 }
 
+export function enqueueTelegramMessage(
+  queue: TelegramDeliveryQueue,
+  id: string,
+  chatId: number,
+  text: string,
+): void {
+  queue.enqueueMessage(id, chatId, splitTelegramMessage(redactText(text)));
+}
+
+class TelegramInputPersistenceError extends Error {}
+
 export interface TelegramBridge {
   readonly bot: Bot;
   start(): Promise<void>;
@@ -177,6 +189,8 @@ interface PhoenixContext extends GrammyContext {
 export function createTelegramBridge(
   config: AgentConfig,
   runtime: PhoenixChannelRuntime,
+  queue: TelegramDeliveryQueue,
+  onPollingError: (error: unknown) => void,
 ): TelegramBridge {
   const bot = new Bot<PhoenixContext>(config.telegramBotToken);
 
@@ -602,28 +616,13 @@ export function createTelegramBridge(
     await ctx.reply(result);
   });
 
-  bot.command("steer", async (ctx) => {
+  bot.command("steer", (ctx) => {
     const text = ctx.match?.trim();
-    if (!text) {
-      await ctx.reply("Usage: /steer <message to inject into the current run>");
-      return;
-    }
-    const chatId = ctx.chat.id;
-    const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
-    const requestId = `tg:${chatId}:${ctx.message?.message_id ?? Date.now()}`;
-    void (async () => {
-      try {
-        const reply = await runtime.prompt(text, {
-          requestId,
-          whenBusy: "steer",
-          conversationId: conv.id,
-        });
-        await sendChunked((chunk) => bot.api.sendMessage(chatId, chunk), reply);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await bot.api.sendMessage(chatId, `Error: ${message}`).catch(() => undefined);
-      }
-    })();
+    if (!text)
+      return ctx
+        .reply("Usage: /steer <message to inject into the current run>")
+        .then(() => undefined);
+    persistInput(ctx, text, "steer");
   });
 
   bot.command("usage", async (ctx) => {
@@ -711,117 +710,176 @@ export function createTelegramBridge(
       .catch(() => undefined);
   });
 
-  bot.on("message:text", async (ctx) => {
-    const text = ctx.message.text.trim();
-    if (!text || text.startsWith("/")) return;
+  const inFlight = new Set<string>();
+  const retryAt = new Map<string, number>();
+  let deliveryTimer: NodeJS.Timeout | undefined;
+  let startPromise: Promise<void> | undefined;
+  let stopping = false;
 
+  function persistInput(ctx: PhoenixContext, text: string, whenBusy: TelegramInput["whenBusy"]) {
+    if (!ctx.chat || !ctx.message || !ctx.phoenixAccess || stopping) return;
     const chatId = ctx.chat.id;
-    const access = ctx.phoenixAccess!;
-    const requestId = `tg:${chatId}:${ctx.message.message_id}`;
+    try {
+      queue.enqueueInput({
+        id: `tg:${chatId}:${ctx.message.message_id}`,
+        chatId,
+        userId: ctx.phoenixAccess.userId,
+        text,
+        whenBusy,
+      });
+    } catch (error) {
+      // Fail polling before grammY advances its offset past an input we could not store.
+      throw new TelegramInputPersistenceError("Unable to persist Telegram input", { cause: error });
+    }
+  }
 
-    // Run the durable prompt detached from grammY's sequential update loop so
-    // inline approval buttons (callback_query), /abort, /steer, and /status
-    // remain immediately responsive while a turn is running or parked on a signal.
-    void (async () => {
-      const conv = await runtime.conversationForUser(access);
-      const tgConfig = runtime.configStore.get().telegram;
-      const liveProgressEnabled = tgConfig?.liveProgress ?? true;
-      const throttleMs = tgConfig?.progressThrottleMs ?? 1_500;
-
-      const typingTimer = setInterval(() => {
-        void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
-      }, 4_000);
-      void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
-
-      let statusMessageId: number | undefined;
-      let lastProgressSentAt = 0;
-      let lastProgressText = "";
-      let progressChain: Promise<void> = Promise.resolve();
-
-      const onProgress = liveProgressEnabled
-        ? (statusText: string) => {
-            const now = Date.now();
-            if (statusText === lastProgressText) return;
-            if (statusMessageId !== undefined && now - lastProgressSentAt < throttleMs) return;
-            lastProgressText = statusText;
-            lastProgressSentAt = now;
-            const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
-            progressChain = progressChain.then(async () => {
-              try {
-                if (statusMessageId === undefined) {
-                  const sent = await bot.api.sendMessage(chatId, safeText);
-                  statusMessageId = sent.message_id;
-                } else {
-                  await bot.api.editMessageText(chatId, statusMessageId, safeText);
-                }
-              } catch {
-                // Ignore Telegram edit rate limits or deleted message errors
-              }
-            });
-          }
-        : undefined;
-
-      try {
-        const answer = await runtime.prompt(text, {
-          requestId,
-          whenBusy: "followUp",
-          conversationId: conv.id,
-          onProgress,
-        });
-        await progressChain;
-        const chunks = splitTelegramMessage(answer);
-        if (statusMessageId !== undefined && chunks.length === 1) {
-          try {
-            await bot.api.editMessageText(chatId, statusMessageId, chunks[0]!);
-            return;
-          } catch {
-            // Fall back to sending a fresh reply below
-          }
-        }
-        if (statusMessageId !== undefined) {
-          await bot.api.deleteMessage(chatId, statusMessageId).catch(() => undefined);
-        }
-        await sendChunked((chunk) => bot.api.sendMessage(chatId, chunk), answer);
-      } catch (error) {
-        await progressChain;
-        const message = error instanceof Error ? error.message : String(error);
-        // Finalize the live message instead of leaving it stale or silently deleting it.
-        const failureText = redactAndClamp(`⏹ Failed: ${message}`, LIVE_MESSAGE_MAX_CHARS);
-        if (statusMessageId !== undefined) {
-          await bot.api
-            .editMessageText(chatId, statusMessageId, failureText)
-            .catch(() => bot.api.sendMessage(chatId, failureText).catch(() => undefined));
-        } else {
-          await bot.api.sendMessage(chatId, failureText).catch(() => undefined);
-        }
-      } finally {
-        clearInterval(typingTimer);
-      }
-    })();
+  bot.on("message:text", (ctx) => {
+    const text = ctx.message.text.trim();
+    if (text && !text.startsWith("/")) persistInput(ctx, text, "followUp");
   });
+
+  async function generateReply(input: TelegramInput, initialProgressId: number | null) {
+    const { chatId, id } = input;
+    let progressId = initialProgressId;
+    let lastProgressSentAt = 0;
+    let lastProgressText = "";
+    let progressChain = Promise.resolve();
+    const settings = runtime.configStore.get().telegram;
+    const type = () => {
+      if (!stopping) void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
+    };
+    const typingTimer = setInterval(type, 4_000);
+    type();
+
+    const onProgress = (statusText: string) => {
+      const now = Date.now();
+      if (
+        stopping ||
+        statusText === lastProgressText ||
+        (progressId !== null && now - lastProgressSentAt < (settings?.progressThrottleMs ?? 1_500))
+      )
+        return;
+      lastProgressText = statusText;
+      lastProgressSentAt = now;
+      const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
+      progressChain = progressChain.then(async () => {
+        if (stopping) return;
+        try {
+          if (progressId === null) {
+            const sent = await bot.api.sendMessage(chatId, safeText);
+            if (stopping) return;
+            progressId = sent.message_id;
+            queue.saveProgress(id, progressId);
+          } else {
+            await bot.api.editMessageText(chatId, progressId, safeText);
+          }
+        } catch {
+          // Live status is best-effort. The durable final reply still runs.
+        }
+      });
+    };
+
+    let answer: string;
+    try {
+      const access = runtime.resolveTelegramUser(input.userId);
+      if (!access.allowed) {
+        answer = "This request was canceled because your access changed.";
+      } else {
+        const conversation = await runtime.conversationForUser(access);
+        if (stopping) return undefined;
+        answer = await runtime.prompt(input.text, {
+          requestId: id,
+          conversationId: conversation.id,
+          whenBusy: input.whenBusy,
+          onProgress:
+            input.whenBusy === "followUp" && (settings?.liveProgress ?? true)
+              ? onProgress
+              : undefined,
+        });
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      answer = redactAndClamp(`⏹ Failed: ${message}`, LIVE_MESSAGE_MAX_CHARS);
+    } finally {
+      clearInterval(typingTimer);
+    }
+
+    await progressChain;
+    if (stopping) return undefined;
+    const chunks = splitTelegramMessage(redactText(answer));
+    queue.saveReply(id, chunks);
+    return { chunks, progressId };
+  }
+
+  async function deliver(item: ReturnType<TelegramDeliveryQueue["pending"]>[number]) {
+    const reply = item.input === null ? item : await generateReply(item.input, item.progressId);
+    if (!reply?.chunks) return;
+
+    for (let index = item.nextChunk; index < reply.chunks.length; index++) {
+      if (stopping) return;
+      const chunk = reply.chunks[index]!;
+      if (index === 0 && reply.progressId !== null) {
+        try {
+          await bot.api.editMessageText(item.chatId, reply.progressId, chunk);
+        } catch (error) {
+          if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
+          // Repeating a confirmed edit is safe. Fall back to a new message if the
+          // old progress message was removed or can no longer be edited.
+          if (!error.description.includes("message is not modified")) {
+            await bot.api.sendMessage(item.chatId, chunk);
+          }
+        }
+      } else {
+        await bot.api.sendMessage(item.chatId, chunk);
+      }
+      if (!stopping) queue.confirmChunk(item.id, index);
+    }
+  }
+
+  function drain() {
+    if (stopping) return;
+    for (const item of queue.pending()) {
+      if (inFlight.has(item.id) || (retryAt.get(item.id) ?? 0) > Date.now()) continue;
+      inFlight.add(item.id);
+      void deliver(item)
+        .then(() => retryAt.delete(item.id))
+        .catch((error: unknown) => {
+          const retryAfter =
+            error instanceof GrammyError ? error.parameters.retry_after : undefined;
+          retryAt.set(item.id, Date.now() + Math.max(5, retryAfter ?? 0) * 1_000);
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`[pi-phoenix] Telegram delivery pending: ${redactText(message)}`);
+        })
+        .finally(() => inFlight.delete(item.id));
+    }
+  }
 
   bot.catch((err) => {
+    if (err.error instanceof TelegramInputPersistenceError) throw err.error;
     console.error("[pi-phoenix] Telegram bot error:", err.error);
   });
-
-  let startPromise: Promise<void> | undefined;
 
   return {
     bot,
     async start() {
       await bot.init();
-      startPromise = bot.start({
-        drop_pending_updates: false,
-        onStart: (botInfo) => {
-          console.log(`[pi-phoenix] Telegram polling active as @${botInfo.username}`);
-        },
-      });
+      startPromise = bot
+        .start({
+          drop_pending_updates: false,
+          onStart: (botInfo) => {
+            console.log(`[pi-phoenix] Telegram polling active as @${botInfo.username}`);
+          },
+        })
+        .catch(onPollingError);
+      deliveryTimer = setInterval(drain, 1_000);
+      deliveryTimer.unref();
+      drain();
     },
     async stop() {
+      stopping = true;
+      clearInterval(deliveryTimer);
       await bot.stop();
-      if (startPromise !== undefined) {
-        await startPromise.catch(() => undefined);
-      }
+      await startPromise;
     },
     async sendOwnerMessage(text: string) {
       await sendChunked((chunk) => bot.api.sendMessage(config.allowedTelegramUserId, chunk), text);
