@@ -77,6 +77,24 @@ Formatting is Phoenix policy, but keep it at the channel edge and read only intr
 - `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
   through durable tasks), so it is the one place allowed to append display-only text.
 
+## 6. Thinking levels: choose, detect, report
+
+Pi AI owns the ground truth for reasoning capability:
+
+- `model.reasoning: boolean` — whether the model reasons at all.
+- `model.thinkingLevelMap` — provider/model-specific mapping; **`null` marks a level unsupported**.
+- `getSupportedThinkingLevels(model)` / `clampThinkingLevel(model, level)` (`@earendil-works/pi-ai/models`)
+  — the supported list and pi's clamp rule (prefer stronger, then weaker, then `off`).
+
+Phoenix policy is only _which_ level to ask for: `model.thinkingLevel` in `phoenix.config.json`
+(`off|minimal|low|medium|high|xhigh|max`). At configure time the runtime resolves the requested level
+against the selected model with `resolveThinkingLevel()` (`packages/core/src/thinking.ts`), logs a
+one-line warning when it had to clamp, and `/status` prints the effective level plus what the model
+supports — so an unsupported choice is visible instead of silently ignored.
+
+`thinkingLevel` **generates** reasoning; `telegram.showThinking` only **displays** it. Do not
+conflate them, and do not add a second capability table — read it from the model.
+
 ## 6. Known traps (each cost a real debugging session)
 
 - `defineDoc` needs **type aliases**, not interfaces, for record types.

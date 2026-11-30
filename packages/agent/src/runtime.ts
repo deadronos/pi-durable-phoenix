@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
@@ -26,6 +27,9 @@ import {
   type AgentConfig,
   appendAuditEvent,
   type BackupEntry,
+  describeThinking,
+  resolveThinkingLevel,
+  type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
   buildDeployReport,
   ConversationPersonaDoc,
@@ -166,6 +170,7 @@ export interface PhoenixRuntime {
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  thinking(): ThinkingResolution;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -687,6 +692,17 @@ export async function createPhoenixRuntime(
     return (await harness.conversation(conversationId, BACKGROUND_CONTEXT)) ?? root;
   };
 
+  const resolveModelThinking = (behavior: PhoenixBehaviorConfig): ThinkingResolution => {
+    const provider = behavior.model.provider;
+    const modelId = behavior.model.modelId;
+    const model = (options.models ?? builtinModels()).getModel(provider, modelId);
+    const supported =
+      model === undefined
+        ? []
+        : (getSupportedThinkingLevels(model) as ThinkingResolution["supported"]);
+    return resolveThinkingLevel(behavior.model.thinkingLevel, supported);
+  };
+
   const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
     const target = await resolveConversation(promptOptions?.conversationId);
     // Hot-zone check before every turn: mtime scan only, so an edited tool module is
@@ -706,6 +722,15 @@ export async function createPhoenixRuntime(
       buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
       BACKGROUND_CONTEXT,
     );
+
+    // Report (and apply) the level the selected model actually supports, instead of letting a
+    // provider silently ignore an unsupported one.
+    const thinking = resolveModelThinking(behavior);
+    if (thinking.clamped) {
+      console.warn(
+        `[pi-phoenix] Thinking level: ${describeThinking(thinking)} — using ${thinking.effective}.`,
+      );
+    }
 
     let stopProgressWatch: (() => void) | undefined;
     if (promptOptions?.onProgress) {
@@ -849,6 +874,10 @@ export async function createPhoenixRuntime(
 
     pruneSessions(pruneOptions) {
       return sessionManager.pruneSessions(pruneOptions);
+    },
+
+    thinking() {
+      return resolveModelThinking(configStore.get());
     },
 
     hotZoneStatus() {

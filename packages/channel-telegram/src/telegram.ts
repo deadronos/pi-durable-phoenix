@@ -106,6 +106,7 @@ export interface PhoenixChannelRuntime {
   sessions?(): Promise<SessionSummaryPayload[]>;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
+  thinking?(): { requested: string; effective: string; supported: string[]; clamped: boolean };
   leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{
     plan: { archive: string[]; delete: string[]; protected: string[] };
@@ -234,6 +235,14 @@ export function createTelegramBridge(
         `Role: ${access.role} | Persona: ${persona}`,
         `Slot: ${config.slot} (gen ${config.generation}) | Staging: ${oppositeSlot(config.slot)}`,
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        ...(() => {
+          const thinking = runtime.thinking?.();
+          if (thinking === undefined) return [];
+          const suffix = thinking.clamped
+            ? ` (requested ${thinking.requested}; supports ${thinking.supported.join("/")})`
+            : ` (supports ${thinking.supported.join("/")})`;
+          return [`Thinking: ${thinking.effective}${suffix}`];
+        })(),
       ].join("\n"),
     );
   });

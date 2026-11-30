@@ -24,6 +24,7 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 ## Live Progress & Output Redaction
 
 - `formatLiveStatus()` (`packages/agent/src/runtime.ts`) turns `pi.live` into the Telegram progress line: run/compaction/approval/retry state plus the **tail of the running tool's retained output** (last 8 lines, 160 chars each, `droppedLines` summarised as `(+N earlier lines)`).
+- Thinking levels are resolved against the selected model (`resolveThinkingLevel`, `/status` shows the effective level and the supported set).
 - `Telegram` progress edits are clamped to 3 500 chars; on failure or abort the live message is **finalised** (`⏹ Failed: …`) instead of being deleted, so a turn never leaves a stale "thinking" bubble.
 - Everything user-visible is redacted first (`redactText`/`redactAndClamp`) and only then split/truncated — redacting after a split can leave a secret fragment no pattern matches.
 - Reasoning is **not** displayed: `LiveState.generation.message` carries `thinking` parts, but showing them is opt-in work (issue #23) because reasoning routinely contains secrets.
