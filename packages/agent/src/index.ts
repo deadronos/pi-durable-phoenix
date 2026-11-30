@@ -1,7 +1,6 @@
-import { loadAgentConfig } from "./config.ts";
-import { SWAP_EXIT_CODE } from "./ipc.ts";
+import { createTelegramBridge, type TelegramBridge } from "@pi-phoenix/channel-telegram";
+import { loadAgentConfig, SWAP_EXIT_CODE } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "./runtime.ts";
-import { createTelegramBridge, type TelegramBridge } from "./telegram.ts";
 
 async function main(): Promise<void> {
   const config = loadAgentConfig();

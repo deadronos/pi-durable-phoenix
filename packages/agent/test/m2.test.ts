@@ -10,9 +10,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { AgentConfig } from "../src/config.ts";
+import { type AgentConfig, MemoryManager } from "@pi-phoenix/core";
 import { isWithinQuietHours, nextScheduleTimeMs, validateScheduleExpression } from "../src/cron.ts";
-import { MemoryManager } from "../src/memory.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {

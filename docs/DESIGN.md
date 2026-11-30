@@ -174,3 +174,16 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
 - **FTS5 Structured Memory (`packages/agent/src/memory.ts`):**
   - Indexes `MEMORY.md` and `memory/YYYY-MM-DD.md` into `runtime/data/memory.sqlite` using Node's native `node:sqlite` FTS5 (`porter unicode61` tokenizer), re-indexing incrementally by `mtimeMs`.
   - Exposes `memory_search`, `memory_write`, and `memory_read` (`owner`-only), plus a `CompactionTask` `beforeCompact` hook that records a pre-compaction checkpoint in today's daily log.
+
+---
+
+## 9. Modular Packages, Hot-Loadable Plugins, MCP & Code Mode (M3)
+
+- **Workspace Packages:**
+  - `@pi-phoenix/core` — IPC protocol, `phoenix.config.json` schema/store, personas, RBAC roles, and FTS5 memory manager.
+  - `@pi-phoenix/channel-telegram` — Grammy Telegram bridge decoupled via `PhoenixChannelRuntime`.
+  - `@pi-phoenix/agent` — Pi Durable harness boot, durable cron, lifecycle tools, plugin loader, MCP bridge, and Code Mode.
+  - `@pi-phoenix/watchdog` — Zero-dependency, root-owned Blue/Green supervisor & Web UI Dashboard.
+- **Hot-Loadable Plugins (`packages/agent/src/plugins.ts`):** Discovers `.ts`/`.mjs`/`.js` files or folder modules under `~/workspace/plugins`, hot-reloading them live via `registry.install()` / `registry.uninstall()` without restarting.
+- **MCP Stdio Bridge (`packages/agent/src/mcp.ts`) & Tool Search:** Connects configured stdio MCP servers (`mcp.servers` in `phoenix.config.json`), registers them as namespaced deferred Pi Durable extensions (`mcp__<server>__<tool>`), and pairs with `createToolSearchExtension()` so large toolsets stay deferred until needed.
+- **Code Mode (`codemode.enabled` in `phoenix.config.json`):** Installs `createCodemodeExtension({ sandbox: new CodemodeSandbox(...) })` so the agent can execute crash-resumable QuickJS scripts orchestrating multiple tools in a single turn.

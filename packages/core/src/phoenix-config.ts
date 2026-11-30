@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {
+  arr,
   bool,
   compile,
   int,
@@ -38,6 +39,16 @@ export const UserRuleSchema = obj({
   note: opt(str()),
 });
 export type UserRule = Static<typeof UserRuleSchema>;
+
+export const McpServerConfigSchema = obj({
+  enabled: bool(),
+  command: str({ minLength: 1 }),
+  args: opt(arr(str())),
+  env: opt(map(str())),
+  description: opt(str()),
+  deferred: opt(bool()),
+});
+export type McpServerConfig = Static<typeof McpServerConfigSchema>;
 
 export const PhoenixConfigSchema = obj({
   version: lit(1),
@@ -88,6 +99,23 @@ export const PhoenixConfigSchema = obj({
           endHour: int({ minimum: 0, maximum: 23 }),
         }),
       ),
+    }),
+  ),
+  plugins: opt(
+    obj({
+      dir: opt(str({ minLength: 1 })),
+      disabled: opt(arr(str())),
+    }),
+  ),
+  codemode: opt(
+    obj({
+      enabled: bool(),
+      memoryLimitMb: opt(int({ minimum: 32, maximum: 2048 })),
+    }),
+  ),
+  mcp: opt(
+    obj({
+      servers: map(McpServerConfigSchema),
     }),
   ),
 });
@@ -152,6 +180,19 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
       enabled: false,
       intervalMs: 1_800_000,
       deliverToTelegram: true,
+    },
+    plugins: {
+      dir: agentConfig.workspaceDir
+        ? join(agentConfig.workspaceDir, "plugins")
+        : join(agentConfig.dataDir, "plugins"),
+      disabled: [],
+    },
+    codemode: {
+      enabled: false,
+      memoryLimitMb: 256,
+    },
+    mcp: {
+      servers: {},
     },
   };
 }

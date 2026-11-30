@@ -13,9 +13,11 @@ import {
   type TaskId,
 } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
-import type { PersonaManager } from "./personas.ts";
-import type { PhoenixConfigStore } from "./phoenix-config.ts";
-import { ConversationRoleDoc } from "./roles.ts";
+import {
+  ConversationRoleDoc,
+  type PersonaManager,
+  type PhoenixConfigStore,
+} from "@pi-phoenix/core";
 
 export type CronJobRecord = {
   id: string;
