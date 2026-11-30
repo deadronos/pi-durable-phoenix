@@ -55,6 +55,7 @@ export interface PhoenixSessionsApi {
     maxTurns?: number;
   }): Promise<SessionRecord>;
   leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
+  breakLease(reason?: string): Promise<{ released: string | null }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<{
     plan: { archive: string[]; delete: string[]; protected: string[] };
     applied: boolean;
@@ -525,6 +526,33 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
     },
   });
 
+  const subagentLeaseBreak = defineTool({
+    name: "subagent_lease_break",
+    description:
+      "Clear the staging write lease when its holder is wedged (parked at a turn boundary or dead). Records the reason on the previous holder. Use sparingly: a live holder should finish on its own when the foreground turn yields.",
+    parameters: obj({
+      reason: opt(str({ description: "Why the lease is being cleared (recorded on the holder)." })),
+    }),
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const reason = args.reason?.trim() || "force-released by operator";
+      const result = await sessionsApi.breakLease(reason);
+      return {
+        output: [
+          {
+            type: "text",
+            text:
+              result.released === null
+                ? "No staging lease is held."
+                : `Cleared the staging lease held by ${result.released} (${reason}).`,
+          },
+        ],
+      };
+    },
+  });
+
   const subagentPrune = defineTool({
     name: "subagent_prune",
     description:
@@ -746,6 +774,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       subagentSteer,
       subagentClose,
       subagentPrune,
+      subagentLeaseBreak,
     ],
     hooks: [
       hook(ToolTask, {

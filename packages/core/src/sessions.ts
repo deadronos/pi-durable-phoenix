@@ -11,6 +11,12 @@ const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export type SessionKind = "main" | "worker" | "task";
 export type SessionState = "idle" | "running" | "waiting" | "done" | "failed" | "archived";
 
+/**
+ * Where a busy session actually is. Background task phases only run when the foreground
+ * turn yields, so "running" can mean "parked at the turn boundary" — surface that.
+ */
+export type SessionPhase = "queued" | "awaiting-run" | null;
+
 export interface SessionKeyParts {
   agent: string;
   session: string;
@@ -43,6 +49,8 @@ export type SessionRecord = {
   maxTurns: number | null;
   /** Durable task that drives this session (null for `main`). */
   taskId: string | null;
+  /** Parked position of a busy session (null when idle/done). */
+  phase: SessionPhase;
   /** When the conversation was last compacted (never overwrites the summary fields). */
   lastCompactedAt: number | null;
   /** Total worker usage at the last confirmed warm-worker compaction. */

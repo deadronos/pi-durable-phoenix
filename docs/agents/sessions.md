@@ -104,6 +104,25 @@ further spawns are refused with a message telling the caller to close one first.
   `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
   report back; only `main` writes them.
 
+## Turn-boundary scheduling & the lease break (P5)
+
+Background task phases make progress **when the foreground turn yields**. A spawn whose model call
+finishes mid-turn keeps `state: running` until the turn ends, holding the staging lease meanwhile —
+measured at ~90 s between the answer being committed and the session row being written. This is a
+scheduling property, not a deadlock:
+
+- `SessionRecord.phase` makes it visible: `awaiting-run` (submitted, waiting for its turn) or
+  `queued` (refused the staging lease). `/agents` renders `running (awaiting-run)`.
+- Because the lease is held across that window, a second worker waits. When a holder is wedged or
+  dead, clear it explicitly: `subagent_lease_break` tool, or `/agents lease` to inspect and
+  `/agents lease --break` to release. The previous holder gets `lastError = "staging lease
+  force-released …"` in its row.
+- Reports therefore arrive as their own turns, after the foreground turn that spawned the worker.
+
+True parallel background progress needs harness-level concurrency or per-worker worktrees (the
+audit's `pi-env` pilot), not a shorter lease: the worker legitimately needs the lease while its own
+turn writes.
+
 ## Retention (P4)
 
 `sessions.retention` in `phoenix.config.json` (hot-reloaded; defaults from `DEFAULT_SESSION_RETENTION`):

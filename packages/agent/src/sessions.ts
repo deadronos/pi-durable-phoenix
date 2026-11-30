@@ -440,6 +440,7 @@ export class SessionManager {
       updatedAt: now,
       lastSummary: null,
       lastError: null,
+      phase: null,
       lastCompactedAt: null,
       taskId: null,
       budgetTokens: null,
@@ -515,6 +516,7 @@ export class SessionManager {
         parentKey: MAIN_SESSION_KEY,
         kind: "task",
         state: "running",
+        phase: "awaiting-run",
         title: input.title?.trim() || task.slice(0, 80),
         task,
         persona,
@@ -585,6 +587,26 @@ export class SessionManager {
     return { ok: true };
   }
 
+  /**
+   * Clear a wedged lease. Used by the operator lever when a holder is parked at the turn
+   * boundary (or died) and blocks every other worker from writing the staging slot.
+   */
+  async breakLease(reason = "force-released by operator"): Promise<{ released: string | null }> {
+    return this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionLeaseDoc);
+      const holder = doc.lease.holder;
+      if (holder === null) return { released: null };
+      const sessions = await tx.doc(SessionsDoc);
+      const record = sessions.sessions[holder];
+      if (record !== undefined) {
+        record.lastError = `staging lease ${reason}`;
+        record.updatedAt = Date.now();
+      }
+      doc.lease = { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 };
+      return { released: holder };
+    }, BACKGROUND_CONTEXT);
+  }
+
   async leaseStatus(): Promise<{ holder: string | null; expiresAt: number }> {
     const doc = await this.harness.snapshot(SessionLeaseDoc, BACKGROUND_CONTEXT);
     return { holder: doc?.lease.holder ?? null, expiresAt: doc?.lease.expiresAt ?? 0 };
@@ -608,6 +630,7 @@ export class SessionManager {
         parentKey: MAIN_SESSION_KEY,
         kind: "worker",
         state: "idle",
+        phase: null,
         title: "warm worker",
         task: "",
         persona: this.defaultPersona,
