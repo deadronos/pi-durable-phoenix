@@ -1,8 +1,9 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { bootstrapSlots } from "./bootstrap.ts";
+import { createDashboardServer, type DashboardServer } from "./dashboard.ts";
 import {
   type DeployState,
   getWatchdogPaths,
@@ -35,6 +36,30 @@ export interface WatchdogConfig {
   silent?: boolean;
 }
 
+export interface WatchdogSnapshot {
+  deployState: DeployState;
+  process: {
+    pid: number | null;
+    healthy: boolean;
+    startedAt: number | null;
+    uptimeMs: number;
+    consecutiveCrashes: number;
+  };
+  heartbeat: (HeartbeatPayload & { ageMs: number }) | null;
+  pendingSwap: { fromSlot: SlotName; toSlot: SlotName; reason: string; generation: number } | null;
+  slots: {
+    blue: { exists: boolean; path: string };
+    green: { exists: boolean; path: string };
+  };
+  lastCrashLog: string | null;
+  recentLogs: string[];
+  serverTime: number;
+}
+
+export type WatchdogEvent =
+  | { type: "status"; snapshot: WatchdogSnapshot }
+  | { type: "log"; line: string; ts: number };
+
 interface PendingSwap {
   fromSlot: SlotName;
   toSlot: SlotName;
@@ -43,6 +68,7 @@ interface PendingSwap {
 }
 
 const MAX_LOG_CHARS = 24_000;
+const MAX_RECENT_LOG_LINES = 200;
 
 export class WatchdogSupervisor {
   readonly paths: WatchdogPaths;
@@ -62,8 +88,16 @@ export class WatchdogSupervisor {
   private state: DeployState;
   private child: ChildProcess | undefined;
   private childHealthy = false;
+  private childStartedAt: number | null = null;
   private pendingSwap: PendingSwap | undefined;
+  private manualAction:
+    | { kind: "swap"; targetSlot: SlotName; reason: string }
+    | { kind: "restart" }
+    | { kind: "rollback"; reason: string }
+    | undefined;
   private logBuffer = "";
+  private recentLogs: string[] = [];
+  private listeners = new Set<(event: WatchdogEvent) => void>();
   private pollTimer: NodeJS.Timeout | undefined;
   private bootTimer: NodeJS.Timeout | undefined;
   private restartTimer: NodeJS.Timeout | undefined;
@@ -102,6 +136,84 @@ export class WatchdogSupervisor {
     return { ...this.state };
   }
 
+  getSnapshot(): WatchdogSnapshot {
+    const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
+    const now = Date.now();
+    const lastCrashLog = existsSync(this.paths.lastCrashLogPath)
+      ? readFileSync(this.paths.lastCrashLogPath, "utf8").slice(-8_000)
+      : null;
+
+    return {
+      deployState: { ...this.state },
+      process: {
+        pid: this.child?.pid ?? null,
+        healthy: this.childHealthy,
+        startedAt: this.childStartedAt,
+        uptimeMs: this.childStartedAt !== null ? Math.max(0, now - this.childStartedAt) : 0,
+        consecutiveCrashes: this.consecutiveCrashes,
+      },
+      heartbeat: hb !== undefined ? { ...hb, ageMs: Math.max(0, now - hb.ts) } : null,
+      pendingSwap: this.pendingSwap !== undefined ? { ...this.pendingSwap } : null,
+      slots: {
+        blue: { exists: existsSync(this.paths.blueDir), path: this.paths.blueDir },
+        green: { exists: existsSync(this.paths.greenDir), path: this.paths.greenDir },
+      },
+      lastCrashLog,
+      recentLogs: [...this.recentLogs],
+      serverTime: now,
+    };
+  }
+
+  subscribe(listener: (event: WatchdogEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  triggerManualSwap(reason = "Manual swap from dashboard"): { targetSlot: SlotName } {
+    const targetSlot = oppositeSlot(this.state.activeSlot);
+    this.log(`Manual swap requested -> "${targetSlot}" (${reason}).`);
+    this.manualAction = { kind: "swap", targetSlot, reason };
+    if (this.child !== undefined && this.child.exitCode === null) {
+      this.child.kill("SIGTERM");
+    } else {
+      this.executeSwap(this.state.activeSlot, targetSlot, reason);
+    }
+    return { targetSlot };
+  }
+
+  triggerManualRestart(): void {
+    this.log(`Manual restart requested for slot "${this.state.activeSlot}".`);
+    this.manualAction = { kind: "restart" };
+    if (this.child !== undefined && this.child.exitCode === null) {
+      this.child.kill("SIGTERM");
+    } else {
+      this.state = {
+        ...this.state,
+        generation: this.state.generation + 1,
+        updatedAt: Date.now(),
+      };
+      writeJsonAtomic(this.paths.deployStatePath, this.state);
+      this.spawnActiveSlot();
+    }
+  }
+
+  triggerManualRollback(reason = "Manual rollback from dashboard"): { targetSlot: SlotName } {
+    const targetSlot =
+      this.state.lastKnownGoodSlot !== this.state.activeSlot
+        ? this.state.lastKnownGoodSlot
+        : oppositeSlot(this.state.activeSlot);
+    this.log(`Manual rollback requested -> "${targetSlot}" (${reason}).`);
+    this.manualAction = { kind: "rollback", reason };
+    if (this.child !== undefined && this.child.exitCode === null) {
+      this.child.kill("SIGTERM");
+    } else {
+      this.executeSwap(this.state.activeSlot, targetSlot, reason);
+    }
+    return { targetSlot };
+  }
+
   start(): void {
     this.stopping = false;
     this.spawnActiveSlot();
@@ -131,9 +243,37 @@ export class WatchdogSupervisor {
     });
   }
 
+  private emit(event: WatchdogEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch {
+        // Never allow a dashboard subscriber error to crash the supervisor.
+      }
+    }
+  }
+
+  private emitStatus(): void {
+    this.emit({ type: "status", snapshot: this.getSnapshot() });
+  }
+
+  private pushLogLines(text: string): void {
+    const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+    const ts = Date.now();
+    for (const line of lines) {
+      this.recentLogs.push(line);
+      if (this.recentLogs.length > MAX_RECENT_LOG_LINES) {
+        this.recentLogs.shift();
+      }
+      this.emit({ type: "log", line, ts });
+    }
+  }
+
   private log(message: string): void {
+    const formatted = `[watchdog] ${message}`;
+    this.pushLogLines(formatted);
     if (!this.config.silent) {
-      console.log(`[watchdog] ${message}`);
+      console.log(formatted);
     }
   }
 
@@ -157,11 +297,44 @@ export class WatchdogSupervisor {
     if (this.logBuffer.length > MAX_LOG_CHARS) {
       this.logBuffer = this.logBuffer.slice(-MAX_LOG_CHARS);
     }
+    this.pushLogLines(chunk);
   }
 
   private captureCrashLog(header: string): void {
     const content = `${header}\nTimestamp: ${new Date().toISOString()}\n\n${this.logBuffer.trim() || "(no output captured)"}\n`;
     writeFileSync(this.paths.lastCrashLogPath, content, "utf8");
+  }
+
+  private executeSwap(fromSlot: SlotName, toSlot: SlotName, reason: string): void {
+    const nextGeneration = this.state.generation + 1;
+    this.pendingSwap = {
+      fromSlot,
+      toSlot,
+      reason,
+      generation: nextGeneration,
+    };
+    this.state = {
+      ...this.state,
+      activeSlot: toSlot,
+      generation: nextGeneration,
+      updatedAt: Date.now(),
+      lastSwapReason: reason,
+      lastSwapAt: Date.now(),
+    };
+    writeJsonAtomic(this.paths.deployStatePath, this.state);
+
+    const successNotice: SwapSuccessNotice = {
+      slot: toSlot,
+      generation: nextGeneration,
+      reason,
+      swappedAt: Date.now(),
+    };
+    writeJsonAtomic(this.paths.swapSuccessNoticePath, successNotice);
+
+    this.log(
+      `Executing atomic swap: "${fromSlot}" -> "${toSlot}" (gen ${nextGeneration}): ${reason}`,
+    );
+    this.spawnActiveSlot();
   }
 
   private spawnActiveSlot(): void {
@@ -176,6 +349,7 @@ export class WatchdogSupervisor {
 
     switchCurrentSymlink(this.paths, activeSlot);
     this.childHealthy = false;
+    this.childStartedAt = Date.now();
     this.logBuffer = "";
 
     this.log(
@@ -196,6 +370,7 @@ export class WatchdogSupervisor {
       },
     });
     this.child = child;
+    this.emitStatus();
 
     child.stdout?.on("data", (buf: Buffer) => {
       const text = buf.toString("utf8");
@@ -247,6 +422,7 @@ export class WatchdogSupervisor {
           } else {
             this.log(`Slot "${activeSlot}" (gen ${generation}) is healthy (pid=${spawnedPid}).`);
           }
+          this.emitStatus();
           return;
         }
 
@@ -263,6 +439,7 @@ export class WatchdogSupervisor {
     child.once("exit", (code, signal) => {
       if (this.child === child) {
         this.child = undefined;
+        this.childStartedAt = null;
       }
       this.clearTimers();
       if (this.stopping) return;
@@ -280,40 +457,38 @@ export class WatchdogSupervisor {
     const exitDesc = signal !== null ? `signal ${signal}` : `exit code ${String(code)}`;
     this.log(`Slot "${exitedSlot}" (gen ${exitedGeneration}) exited with ${exitDesc}.`);
 
-    // 1. Intentional blue/green swap request
+    // 0. Operator-initiated dashboard action
+    if (this.manualAction !== undefined) {
+      const action = this.manualAction;
+      this.manualAction = undefined;
+      if (action.kind === "swap") {
+        this.executeSwap(exitedSlot, action.targetSlot, action.reason);
+        return;
+      }
+      if (action.kind === "rollback") {
+        const target =
+          this.state.lastKnownGoodSlot !== exitedSlot
+            ? this.state.lastKnownGoodSlot
+            : oppositeSlot(exitedSlot);
+        this.executeSwap(exitedSlot, target, action.reason);
+        return;
+      }
+      this.state = {
+        ...this.state,
+        generation: this.state.generation + 1,
+        updatedAt: Date.now(),
+      };
+      writeJsonAtomic(this.paths.deployStatePath, this.state);
+      this.spawnActiveSlot();
+      return;
+    }
+
+    // 1. Intentional blue/green swap request from agent tool
     if (code === SWAP_EXIT_CODE) {
       const flag = readJsonIfExists<RestartFlagPayload>(this.paths.restartFlagPath);
       if (flag !== undefined) {
         removeFileIfExists(this.paths.restartFlagPath);
-        const nextGeneration = this.state.generation + 1;
-        this.pendingSwap = {
-          fromSlot: exitedSlot,
-          toSlot: flag.targetSlot,
-          reason: flag.reason,
-          generation: nextGeneration,
-        };
-        this.state = {
-          ...this.state,
-          activeSlot: flag.targetSlot,
-          generation: nextGeneration,
-          updatedAt: Date.now(),
-          lastSwapReason: flag.reason,
-          lastSwapAt: Date.now(),
-        };
-        writeJsonAtomic(this.paths.deployStatePath, this.state);
-
-        const successNotice: SwapSuccessNotice = {
-          slot: flag.targetSlot,
-          generation: nextGeneration,
-          reason: flag.reason,
-          swappedAt: Date.now(),
-        };
-        writeJsonAtomic(this.paths.swapSuccessNoticePath, successNotice);
-
-        this.log(
-          `Executing atomic swap: "${exitedSlot}" -> "${flag.targetSlot}" (gen ${nextGeneration}): ${flag.reason}`,
-        );
-        this.spawnActiveSlot();
+        this.executeSwap(exitedSlot, flag.targetSlot, flag.reason);
         return;
       }
     }
@@ -359,6 +534,8 @@ export class WatchdogSupervisor {
     // 3. Ordinary crash of lastKnownGoodSlot -> restart with capped exponential backoff
     this.consecutiveCrashes += 1;
     this.captureCrashLog(`[WATCHDOG CRASH] Slot "${exitedSlot}" exited (${exitDesc}).`);
+    this.emitStatus();
+
     const backoffMs = Math.min(
       this.config.maxBackoffMs,
       this.config.initialBackoffMs * 2 ** (this.consecutiveCrashes - 1),
@@ -378,10 +555,10 @@ export class WatchdogSupervisor {
   }
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number): number {
+function parseNonNegativeInt(raw: string | undefined, fallback: number): number {
   if (raw === undefined || raw.trim() === "") return fallback;
   const parsed = Number.parseInt(raw, 10);
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 const isMain =
@@ -395,13 +572,24 @@ if (isMain) {
   const supervisor = new WatchdogSupervisor({
     runtimeDir,
     templateAgentDir,
-    bootGraceMs: parsePositiveInt(process.env.PHOENIX_BOOT_GRACE_MS, 15_000),
-    heartbeatStaleMs: parsePositiveInt(process.env.PHOENIX_HEARTBEAT_STALE_MS, 15_000),
+    bootGraceMs: parseNonNegativeInt(process.env.PHOENIX_BOOT_GRACE_MS, 15_000) || 15_000,
+    heartbeatStaleMs: parseNonNegativeInt(process.env.PHOENIX_HEARTBEAT_STALE_MS, 15_000) || 15_000,
   });
 
+  const dashboardPort = parseNonNegativeInt(process.env.PHOENIX_DASHBOARD_PORT, 3030);
+  const dashboardHost = process.env.PHOENIX_DASHBOARD_HOST?.trim() || "127.0.0.1";
+  let dashboard: DashboardServer | undefined;
+
+  if (dashboardPort > 0) {
+    dashboard = createDashboardServer(supervisor, { host: dashboardHost, port: dashboardPort });
+    void dashboard.start().then((addr) => {
+      console.log(`[watchdog] Dashboard listening at http://${addr.host}:${addr.port}`);
+    });
+  }
+
   const handleSignal = (sig: NodeJS.Signals) => {
-    console.log(`[watchdog] Received ${sig}, stopping child...`);
-    void supervisor.stop().finally(() => process.exit(0));
+    console.log(`[watchdog] Received ${sig}, shutting down...`);
+    void Promise.all([supervisor.stop(), dashboard?.stop()]).finally(() => process.exit(0));
   };
 
   process.on("SIGINT", () => handleSignal("SIGINT"));

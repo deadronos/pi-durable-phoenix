@@ -1,0 +1,21 @@
+services:
+  phoenix:
+    build: .
+    container_name: pi-phoenix
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      PHOENIX_RUNTIME_DIR: /app/runtime
+      PHOENIX_DASHBOARD_HOST: 0.0.0.0
+      PHOENIX_DASHBOARD_PORT: 3030
+    ports:
+      # Bound to localhost only by default; use docker-compose.tailscale.yml for private Tailnet HTTPS.
+      - "127.0.0.1:3030:3030"
+    volumes:
+      - phoenix_runtime:/app/runtime
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  phoenix_runtime:

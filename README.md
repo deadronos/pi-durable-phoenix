@@ -38,11 +38,28 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the full architecture, lifecycle flows,
    pnpm start
    ```
 
-5. **Run checks & tests:**
+5. **Open the Watchdog Dashboard:**
+   Visit `http://127.0.0.1:3030` for live Blue/Green slot status, streaming logs, crash diagnostics, and manual Swap / Restart / Rollback controls.
+
+6. **Run checks & tests:**
    ```bash
    pnpm check   # TypeScript 7 typecheck + oxlint + oxfmt --check
-   pnpm test    # End-to-end Pi Durable + Blue/Green Watchdog tests
+   pnpm test    # End-to-end Pi Durable + Blue/Green Watchdog + Dashboard tests
    ```
+
+## Docker & Tailscale Deployment
+
+Running `pi-phoenix` in Docker isolates the host OS from self-modification tool calls while persisting `runtime/` (Blue/Green slots + SQLite) in a named Docker volume:
+
+```bash
+# Local Docker (dashboard bound to 127.0.0.1:3030 only)
+docker compose up -d --build
+
+# Private Tailnet HTTPS via Tailscale sidecar (zero host ports exposed)
+# Set TS_AUTHKEY in .env first, then:
+docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --build
+# Dashboard is now available privately at https://pi-phoenix.<your-tailnet>.ts.net
+```
 
 ## Telegram Commands
 
