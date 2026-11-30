@@ -7,3 +7,46 @@ procps
 less
 gh
 btop
+
+# --- Diagnostics (tier 1) -------------------------------------------------------
+# sqlite3: inspect agent.sqlite / deploy-history without node one-liners.
+sqlite3
+# iproute2 (ss, ip): answer "what is listening on :3030" directly.
+iproute2
+# lsof: port owners, deleted-but-open files, fd leaks.
+lsof
+# strace: hung-watchdog / zombie-healthy analysis.
+strace
+# psmisc (pstree, killall), netcat-openbsd: process tree + raw port probes.
+psmisc
+netcat-openbsd
+# iputils-ping: reachability checks before blaming the app.
+iputils-ping
+# zip: unzip is present, zip was not; needed to hand out artifacts.
+zip
+# nano: the owner has no editor when shelling in for one-off debug.
+nano
+# tree, pv, ncdu: cheap quality of life.
+tree
+pv
+ncdu
+
+# --- Diagnostics (tier 2) -------------------------------------------------------
+# bind9-dnsutils (dig, host, nslookup): provider/DNS failures were undiagnosable.
+# (Debian 13 no longer ships the `dnsutils` metapackage.)
+bind9-dnsutils
+# zstd: compress large logs before reading them.
+zstd
+# fd-find: friendlier than `rg --files | xargs` for some scans.
+fd-find
+# moreutils (ts, sponge): timestamp long-running output.
+moreutils
+# yq: YAML (compose files, workflows). Debian's yq is the jq-syntax wrapper, not
+# mikefarah's Go yq — dot paths read the same, operators differ.
+yq
+
+# Deliberately NOT installed:
+#   chromium + playwright (672 MB): dashboard/SSE auth is verifiable with curl -N -H 'Cookie: …'.
+#   shellcheck (39 MB): belongs in CI, not the image.
+#   htop (btop covers it), vim-tiny, python3-pip, git-delta (no visual diffs here).
+#   restic: backup strategy is a separate decision.

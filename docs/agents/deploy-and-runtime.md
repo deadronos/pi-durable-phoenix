@@ -50,7 +50,20 @@ Check the reported slot and generation against the activation output. Watchdog c
 - **`NODE_ENV=production` in Docker:** `Dockerfile` sets `ENV NODE_ENV=production`. Any `pnpm install` invoked at runtime (such as `seedSlot()` in `bootstrap.ts`) must override `NODE_ENV=development` (and unset `npm_config_production`) or pnpm will omit `devDependencies` (`oxlint`, `oxfmt`, `typescript`).
 - **No `.git` in `/app`:** The Docker image copies source files without `.git`. `deploy-report.ts` resolves git metadata from the workspace clone under `PHOENIX_WORKSPACE_DIR` (`/home/phoenix/workspace/pi-durable-phoenix`), probing one directory level down.
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`), `phoenix_home` (`/home/phoenix`), `phoenix_opt` (`/opt/phoenix`), `phoenix_pnpm_store` (`/pnpm-store`). Rebuilding the image leaves the persistent slots in place. Use the staged redeploy above to update agent code and toolchain while preserving the previous slot. `bootstrap.ts --force` replaces both slots and is reserved for an intentional reset.
-- **Custom system packages:** Persist container `apt` installs in `/app/runtime/data/init.sh` (replayed by `deploy/entrypoint.sh` on boot) or add to `deploy/apt-packages.txt`.
+- **Custom system packages:** Persist container `apt` installs in `/app/runtime/data/init.sh` (replayed by `deploy/entrypoint.sh` on boot) or add to `deploy/apt-packages.txt`. Prefer the image file for anything you want on every boot; `init.sh` costs boot time and hides the dependency.
+
+### Baked diagnostics tooling (#55)
+
+`deploy/apt-packages.txt` ships the build/run essentials (`git curl wget jq rg gh sudo procps less btop`) plus a diagnostics tier that exists purely so failures are _observable_:
+
+- `sqlite3` — read `agent.sqlite` / sessions / `deploy-history.jsonl` neighbours without node one-liners.
+- `iproute2` (`ss`, `ip`), `lsof`, `strace`, `psmisc`, `netcat-openbsd`, `iputils-ping` — ports, sockets, fds, hung processes.
+- `bind9-dnsutils` (`dig`/`host`) — provider/DNS failures. Debian 13 dropped the `dnsutils` metapackage.
+- `zip` (only `unzip` existed), `nano` (no editor at all), `tree`, `pv`, `ncdu`, `zstd`, `fd-find`, `moreutils`, `yq`.
+
+Deliberately excluded, with the reasoning recorded in the file itself: chromium+Playwright (672 MB — verify dashboard/SSE auth with `curl -N -H 'Cookie: …'` instead), `shellcheck` (CI's job), `htop`/`vim-tiny`/`python3-pip`/`git-delta` (redundant), `restic` (backup strategy is a separate decision).
+
+Debian's `yq` is the jq-syntax wrapper (3.4.3), **not** mikefarah's Go `yq` — dot paths read the same, operators do not.
 
 ## Optional Pi Env Workspace Pilot
 
