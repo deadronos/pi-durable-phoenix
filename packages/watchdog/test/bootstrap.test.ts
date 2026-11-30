@@ -35,12 +35,20 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
       assert.ok(existsSync(join(blueDir, "package.json")));
       const slotPkg = JSON.parse(readFileSync(join(blueDir, "package.json"), "utf8")) as {
         private?: boolean;
+        scripts?: Record<string, string>;
         devDependencies?: Record<string, string>;
       };
       assert.equal(slotPkg.private, true);
       assert.ok(typeof slotPkg.devDependencies?.oxlint === "string");
       assert.ok(typeof slotPkg.devDependencies?.oxfmt === "string");
       assert.ok(typeof slotPkg.devDependencies?.typescript === "string");
+      // Agent guidance travels with the slot (issue #22): AGENTS.md, docs/, scripts/
+      assert.ok(existsSync(join(blueDir, "AGENTS.md")));
+      assert.ok(existsSync(join(blueDir, "docs", "agents", "architecture.md")));
+      assert.ok(existsSync(join(blueDir, "docs", "DESIGN.md")));
+      assert.ok(existsSync(join(blueDir, "scripts", "check-agent-docs.ts")));
+      assert.ok(typeof slotPkg.scripts?.["docs:check"] === "string");
+
       assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "channel-telegram", "src", "index.ts")));
@@ -61,6 +69,27 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("copies AGENTS.md and scripts into the runtime image (issue #22)", () => {
+    const dockerfile = readFileSync(join(repoRoot, "Dockerfile"), "utf8");
+    const copyLines = dockerfile
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("COPY "));
+
+    assert.ok(
+      copyLines.some((line) => /^COPY\s+AGENTS\.md\s/.test(line)),
+      "Dockerfile must COPY AGENTS.md so the progressive-disclosure docs reach /app",
+    );
+    assert.ok(
+      copyLines.some((line) => /^COPY\s+scripts\s/.test(line)),
+      "Dockerfile must COPY scripts/ so `pnpm docs:check` works inside the container",
+    );
+    assert.ok(
+      copyLines.some((line) => /^COPY\s+docs\s/.test(line)),
+      "Dockerfile must COPY docs/ for the AGENTS.md links to resolve",
+    );
   });
 
   it("validates Host headers properly for loopback, tailnet IPs, IPv6, and missing Host", () => {

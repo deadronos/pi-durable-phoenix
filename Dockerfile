@@ -45,6 +45,10 @@ RUN pnpm install --frozen-lockfile
 
 COPY packages ./packages
 COPY docs ./docs
+# Agent entrypoint + the docs drift check it points at must exist inside the container,
+# otherwise `pnpm docs:check` fails with MODULE_NOT_FOUND where the agent actually runs.
+COPY AGENTS.md ./AGENTS.md
+COPY scripts ./scripts
 COPY deploy/entrypoint.sh /usr/local/bin/phoenix-entrypoint.sh
 RUN chmod +x /usr/local/bin/phoenix-entrypoint.sh
 

@@ -62,6 +62,9 @@ function buildSlotPackageJson(repoRoot: string): string {
       version: "0.1.0",
       private: true,
       type: "module",
+      scripts: {
+        "docs:check": "node scripts/check-agent-docs.ts",
+      },
       devDependencies,
     },
     null,
@@ -97,11 +100,21 @@ function seedSlot(
     writeFileSync(join(tmpDir, "pnpm-workspace.yaml"), SLOT_WORKSPACE_YAML, "utf8");
     writeFileSync(join(tmpDir, "package.json"), buildSlotPackageJson(repoRoot), "utf8");
 
-    for (const rootFile of ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json"]) {
+    // AGENTS.md is the entry point of the progressive-disclosure docs; docs/ and scripts/
+    // travel with it so its links resolve and `pnpm docs:check` runs inside the slot.
+    for (const rootFile of ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json", "AGENTS.md"]) {
       const from = join(repoRoot, rootFile);
       const to = join(tmpDir, rootFile);
       if (existsSync(from)) {
         cpSync(from, to);
+      }
+    }
+
+    for (const dir of ["docs", "scripts"]) {
+      const from = join(repoRoot, dir);
+      const to = join(tmpDir, dir);
+      if (existsSync(from)) {
+        cpSync(from, to, { recursive: true });
       }
     }
 
