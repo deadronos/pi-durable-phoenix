@@ -82,6 +82,14 @@ export const PhoenixConfigSchema = obj({
     defer: opt(arr(str())),
     /** Never installed at all: exact names or `prefix*` (applied at boot). */
     without: opt(arr(str())),
+    /** Repetition guard for identical tool calls (#70). Unset = defaults 3 / 6 / no ignores. */
+    loopGuard: opt(
+      obj({
+        softAfter: int({ minimum: 2, maximum: 50 }),
+        hardAfter: int({ minimum: 2, maximum: 100 }),
+        ignore: opt(arr(str())),
+      }),
+    ),
   }),
   roles: obj({
     allowlistOnly: bool(),
@@ -205,6 +213,7 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
       bashTimeoutMs: 120_000,
       defer: [],
       without: [],
+      loopGuard: { softAfter: 3, hardAfter: 6, ignore: [] },
     },
     roles: {
       allowlistOnly: true,

@@ -66,6 +66,7 @@ import {
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
+  describeLoopGuard,
   describeToolUsage,
   summarizeToolUsage,
   ToolUsageDoc,
@@ -94,6 +95,7 @@ import {
   type SkillSummary,
 } from "./skills.ts";
 import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
+import { createLoopGuardExtension } from "./loop-guard.ts";
 
 export interface UsageSnapshot {
   updatedAt: string;
@@ -197,6 +199,8 @@ export interface PhoenixRuntime {
   thinking(): ThinkingResolution;
   toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
   toolUsage(): Promise<string | null>;
+  /** `{ soft, hard }` when the loop guard fired in this process, else null. */
+  loopGuardStats(): { soft: number; hard: number } | null;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
   createBackup(): BackupEntry;
@@ -442,6 +446,8 @@ export async function createPhoenixRuntime(
   // Tool-call counters (#66): memory only, flushed by the heartbeat pass. A commit per tool call
   // would add durable writes to every single call, which is not worth a diagnostic metric.
   const toolCounters: ToolUsageState = { calls: {}, nested: {}, updatedAt: 0 };
+  const loopGuard = createLoopGuardExtension(configStore);
+
   const toolUsageExtension = defineExtension({
     name: "phoenix-tool-usage",
     hooks: [
@@ -465,6 +471,7 @@ export async function createPhoenixRuntime(
     memoryExt,
     skillsExtension,
     toolUsageExtension,
+    loopGuard.extension,
     toolSearchExt,
     approvalExt,
   ];
@@ -698,6 +705,8 @@ export async function createPhoenixRuntime(
       for (const [name, count] of Object.entries(toolCounters.nested)) {
         doc.nested[name] = count;
       }
+      const guardStats = loopGuard.stats();
+      if (guardStats !== null) doc.guards = guardStats;
       doc.updatedAt = toolCounters.updatedAt;
     }, BACKGROUND_CONTEXT);
   };
@@ -1009,6 +1018,10 @@ export async function createPhoenixRuntime(
       return resolveModelThinking(configStore.get());
     },
 
+    loopGuardStats() {
+      return loopGuard.stats();
+    },
+
     async toolUsage() {
       // Merge the durable counters with what this process has seen since the last flush.
       const stored = await harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
@@ -1023,7 +1036,13 @@ export async function createPhoenixRuntime(
       for (const [name, count] of Object.entries(toolCounters.nested)) {
         merged.nested[name] = Math.max(merged.nested[name] ?? 0, count);
       }
-      return describeToolUsage(summarizeToolUsage(merged));
+      const parts = [
+        describeToolUsage(summarizeToolUsage(merged)),
+        loopGuard.stats() === null
+          ? null
+          : describeLoopGuard(loopGuard.stats() ?? { soft: 0, hard: 0 }),
+      ].filter((part): part is string => part !== null);
+      return parts.length === 0 ? null : parts.join(" · ");
     },
 
     toolExposure() {
