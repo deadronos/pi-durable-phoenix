@@ -72,6 +72,7 @@ export {
   UserRuleSchema,
   validatePhoenixConfig,
 } from "./phoenix-config.ts";
+export { redactAndClamp, redactSecrets, redactText, type RedactionResult } from "./redact.ts";
 export {
   ConversationRoleDoc,
   evaluateToolPermission,

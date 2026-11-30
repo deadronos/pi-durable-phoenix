@@ -7,6 +7,8 @@ import {
   formatDeployReport,
   type MemoryManager,
   oppositeSlot,
+  redactAndClamp,
+  redactText,
   type PersonaManager,
   type PhoenixConfigStore,
   type ResolvedUserAccess,
@@ -124,11 +126,15 @@ export function splitTelegramMessage(text: string): string[] {
   return chunks;
 }
 
-async function sendChunked(
+/** Live-progress messages are clamped well below Telegram's 4096 limit. */
+const LIVE_MESSAGE_MAX_CHARS = 3_500;
+
+export async function sendChunked(
   replyFn: (chunk: string) => Promise<unknown>,
   text: string,
 ): Promise<void> {
-  for (const chunk of splitTelegramMessage(text)) {
+  // Redact before splitting so a secret can never be split across two messages.
+  for (const chunk of splitTelegramMessage(redactText(text))) {
     await replyFn(chunk);
   }
 }
@@ -645,13 +651,14 @@ export function createTelegramBridge(
             if (statusMessageId !== undefined && now - lastProgressSentAt < throttleMs) return;
             lastProgressText = statusText;
             lastProgressSentAt = now;
+            const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
             progressChain = progressChain.then(async () => {
               try {
                 if (statusMessageId === undefined) {
-                  const sent = await bot.api.sendMessage(chatId, statusText);
+                  const sent = await bot.api.sendMessage(chatId, safeText);
                   statusMessageId = sent.message_id;
                 } else {
-                  await bot.api.editMessageText(chatId, statusMessageId, statusText);
+                  await bot.api.editMessageText(chatId, statusMessageId, safeText);
                 }
               } catch {
                 // Ignore Telegram edit rate limits or deleted message errors
@@ -683,11 +690,16 @@ export function createTelegramBridge(
         await sendChunked((chunk) => bot.api.sendMessage(chatId, chunk), answer);
       } catch (error) {
         await progressChain;
-        if (statusMessageId !== undefined) {
-          await bot.api.deleteMessage(chatId, statusMessageId).catch(() => undefined);
-        }
         const message = error instanceof Error ? error.message : String(error);
-        await bot.api.sendMessage(chatId, `Error: ${message}`).catch(() => undefined);
+        // Finalize the live message instead of leaving it stale or silently deleting it.
+        const failureText = redactAndClamp(`⏹ Failed: ${message}`, LIVE_MESSAGE_MAX_CHARS);
+        if (statusMessageId !== undefined) {
+          await bot.api
+            .editMessageText(chatId, statusMessageId, failureText)
+            .catch(() => bot.api.sendMessage(chatId, failureText).catch(() => undefined));
+        } else {
+          await bot.api.sendMessage(chatId, failureText).catch(() => undefined);
+        }
       } finally {
         clearInterval(typingTimer);
       }
@@ -729,7 +741,7 @@ export function createTelegramBridge(
         config.allowedTelegramUserId,
         [
           `🔐 Approval required for tool \`${request.toolName}\`:`,
-          request.summary,
+          redactAndClamp(request.summary, LIVE_MESSAGE_MAX_CHARS),
           "",
           `Expires in ~${secondsLeft}s (auto-denied on timeout).`,
         ].join("\n"),
