@@ -476,3 +476,41 @@ describe("Warm worker & lease (P3)", () => {
     }
   });
 });
+
+describe("Turn-boundary visibility & lease break (#50)", () => {
+  it("marks a spawned session awaiting-run and records a lease break", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-session-phase-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([fauxAssistantMessage("phase check")]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+
+      const spawned = await runtime.spawnSubagent({ task: "Phase probe" });
+      assert.equal(spawned.phase, "awaiting-run", "a fresh spawn is parked awaiting its run");
+
+      // The driver takes the lease; break it as an operator would for a wedged holder.
+      const lease = await runtime.leaseStatus();
+      if (lease.holder !== null) {
+        const broken = await runtime.breakLease("test break");
+        assert.equal(broken.released, lease.holder);
+        assert.equal((await runtime.leaseStatus()).holder, null);
+      }
+
+      // Breaking with no holder is a no-op, not an error.
+      const again = await runtime.breakLease("nothing to do");
+      assert.equal(again.released, null);
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -36,6 +36,7 @@ export interface ApprovalPromptPayload {
 export interface SessionSummaryPayload {
   key: string;
   state: string;
+  phase: string | null;
   kind: string;
   title: string;
   model: { provider: string; modelId: string } | null;
@@ -104,6 +105,8 @@ export interface PhoenixChannelRuntime {
   };
   sessions?(): Promise<SessionSummaryPayload[]>;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  breakLease?(reason?: string): Promise<{ released: string | null }>;
+  leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{
     plan: { archive: string[]; delete: string[]; protected: string[] };
     applied: boolean;
@@ -283,6 +286,28 @@ export function createTelegramBridge(
       return;
     }
     const match = (ctx.match ?? "").trim();
+    if (match.startsWith("lease")) {
+      if (runtime.breakLease === undefined) {
+        await ctx.reply("Lease controls are not available in this build.");
+        return;
+      }
+      if (!match.includes("--break")) {
+        const lease = await runtime.leaseStatus?.();
+        await ctx.reply(
+          lease === undefined || lease.holder === null
+            ? "No staging lease is held."
+            : `Staging lease held by ${lease.holder} (expires in ${String(Math.max(0, Math.round((lease.expiresAt - Date.now()) / 1000)))}s). Use /agents lease --break to clear a wedged one.`,
+        );
+        return;
+      }
+      const result = await runtime.breakLease("force-released via /agents lease --break");
+      await ctx.reply(
+        result.released === null
+          ? "No staging lease is held."
+          : `🧹 Cleared the staging lease held by ${result.released}.`,
+      );
+      return;
+    }
     if (match === "prune" || match === "prune --dry-run") {
       if (runtime.pruneSessions === undefined) {
         await ctx.reply("Retention is not available in this build.");
@@ -313,7 +338,7 @@ export function createTelegramBridge(
       const age = Math.max(0, Math.round((Date.now() - session.updatedAt) / 60_000));
       return [
         `• ${session.key}`,
-        `  ${session.state} · ${session.kind} · ${model} · ${String(age)}m ago`,
+        `  ${session.state}${session.phase === null ? "" : ` (${session.phase})`} · ${session.kind} · ${model} · ${String(age)}m ago`,
         detail === null ? null : `  ${detail.slice(0, 120)}`,
       ]
         .filter((line): line is string => line !== null)

@@ -157,6 +157,7 @@ export interface PhoenixRuntime {
     maxTurns?: number;
   }): Promise<SessionRecord>;
   leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
+  breakLease(reason?: string): Promise<{ released: string | null }>;
   steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   closeSession(
     key: string,
@@ -415,6 +416,8 @@ export async function createPhoenixRuntime(
       if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
       return sessionManagerRef.spawnWarm(input);
     },
+    breakLease: async (reason) =>
+      sessionManagerRef === undefined ? { released: null } : sessionManagerRef.breakLease(reason),
     leaseStatus: async () =>
       sessionManagerRef === undefined
         ? { holder: null, expiresAt: 0 }
@@ -804,6 +807,10 @@ export async function createPhoenixRuntime(
 
     leaseStatus() {
       return sessionManager.leaseStatus();
+    },
+
+    breakLease(reason) {
+      return sessionManager.breakLease(reason);
     },
 
     steerSession(key, message) {

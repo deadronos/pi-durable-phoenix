@@ -84,6 +84,7 @@ export {
   type SessionKeyParts,
   type SessionKind,
   type SessionModelRef,
+  type SessionPhase,
   type SessionRecord,
   SessionsDoc,
   type SessionState,
