@@ -93,9 +93,11 @@ further spawns are refused with a message telling the caller to close one first.
   successive tasks reuse via `subagent_spawn({ warm: true })`: the conversation (and its context)
   stays, only the task text and run bookkeeping reset. It is created lazily with the default model,
   the staging `cwd` and the same persona files; a busy worker refuses the spawn instead of queueing.
-- **Compaction** — after a run settles, `maybeCompact()` compacts an _idle_ worker when
-  `usedTokens >= 60%` of its token budget (never while `running`/`waiting`), recording the reason in
-  `lastSummary`. `main` is never compacted this way.
+- **Compaction** — after a run settles, `maybeCompact()` compacts an _idle worker_ once the
+  conversation passes an **absolute token threshold** (default 20 000; `budgetTokens` is _not_ used
+  for this), never while `running`/`waiting` and never `main`. Compaction is recorded in
+  `lastCompactedAt` and must not overwrite `lastSummary`/`lastError`, which stay the run's outcome.
+  Other session kinds compact only when explicitly forced.
 - **Staging write lease** — `SessionLeaseDoc` holds a single lease (`holder`, `expiresAt`,
   `renewedAt`), decided by the pure `decideLease()` rule. The task's `run` phase acquires it before
   submitting; a refused session becomes `waiting`, sleeps 15 s and retries. The lease is released on
