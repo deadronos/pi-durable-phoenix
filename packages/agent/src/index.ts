@@ -119,6 +119,8 @@ async function main(): Promise<void> {
     });
     await telegram.start();
     runtime.setApprovalHandler((request) => telegram!.sendApprovalPrompt(request));
+    // Config rejections happen while nobody is asking a question, so they need an unprompted path.
+    runtime.setOwnerNotifier((text) => telegram!.sendOwnerMessage(text));
   } else {
     console.log(
       `[pi-phoenix] Started in headless mode (slot=${config.slot}, gen=${config.generation}).`,

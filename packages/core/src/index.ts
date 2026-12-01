@@ -68,7 +68,7 @@ export {
   readAuditEvents,
   type SqliteIntegrityResult,
 } from "./backups.ts";
-export { mergeSectionDefaults } from "./phoenix-config.ts";
+export { type ConfigHealth, type ConfigRejection, mergeSectionDefaults } from "./phoenix-config.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
   buildDeployReport,

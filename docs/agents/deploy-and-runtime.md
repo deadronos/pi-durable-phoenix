@@ -83,6 +83,25 @@ readiness.
 - Slots carry `AGENTS.md` + `docs/` + `scripts/` and a `docs:check` script in their root `package.json`, so a self-editing agent can read the guidance and validate its own doc updates before `phoenix_request_swap`.
 - Regression guard: `packages/watchdog/test/bootstrap.test.ts` asserts both the seeded slot contents and the `COPY` lines in the `Dockerfile`. Adding a new root-level doc or script means adding it in three places: `Dockerfile`, `seedSlot()`, and that test.
 
+## When the Config File Is Wrong (#57 follow-up)
+
+A rejected `phoenix.config.json` used to be a `console.warn` and nothing else: the agent kept running
+with **built-in defaults** — model, personas, roles and tool settings all reverted — and nobody was
+told. Two changes:
+
+- **It is visible.** `PhoenixConfigStore.health()` reports `{ ok, errors, checkedAt, effective }`,
+  `/status` prints a `Config: ⚠️ INVALID` line with the first errors, and a Telegram notice goes to the
+  owner once per distinct error signature (an editor saving the same broken file does not spam). An
+  `"type":"error"` audit event lands in `deploy-history.jsonl`.
+- **What "effective" means.** `defaults` = the file was rejected at boot and built-in defaults are in
+  effect; `previous` = the file became invalid while running, so the last valid values stay in effect.
+  Fixing the file clears it on the next mtime change — no restart needed.
+
+**Nested sections are partial-friendly.** Every field whose consumer resolves its own default is
+optional, so `"vnc": { "password": "…" }` is valid instead of rejecting the whole file. Fields that
+change behaviour by _existing_ (a heartbeat interval, a retention policy, an MCP server's command)
+stay required — those should not be guessed.
+
 ## Backups (#57)
 
 Scheduled backups were **silently disabled for months**: `maybeRunScheduledBackup()` gated on

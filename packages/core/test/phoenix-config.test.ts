@@ -8,6 +8,8 @@ import {
   mergeSectionDefaults,
   type PhoenixBehaviorConfig,
   PhoenixConfigStore,
+  resolveDesktopConfig,
+  validatePhoenixConfig,
 } from "@pi-phoenix/core";
 
 function tempConfigDir(): { dir: string; dataDir: string; cleanup: () => void } {
@@ -82,6 +84,85 @@ describe("section defaults at load (#57)", () => {
     assert.equal(merged.desktop.geometry, "1280x800x24", "unspecified fields still get defaults");
     assert.equal(merged.tools.untrusted?.enabled, false, "nested object merges, file wins");
     assert.equal(merged.tools.loopGuard?.softAfter, 3, "nested defaults fill the gaps");
+  });
+
+  it("accepts a partial nested section without invalidating the whole file", () => {
+    // The owner wrote `"vnc": { "password": "Alberich" }` and the entire config was rejected because
+    // `vnc.enabled` was required. Every nested field whose consumer resolves a default is optional now.
+    const defaults = createDefaultPhoenixConfig({
+      dataDir: "/tmp/x/data",
+      workspaceDir: "/tmp/x/workspace",
+      allowedTelegramUserId: 0,
+      provider: "test",
+      modelId: "test-model",
+    } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+    const partial = {
+      version: 1,
+      model: { provider: "p", modelId: "m" },
+      harness: defaults.harness,
+      tools: {
+        enableCodingTools: true,
+        enableShell: true,
+        enableCustomTools: true,
+        bashTimeoutMs: 1000,
+        untrusted: {},
+        loopGuard: {},
+      },
+      roles: { allowlistOnly: true, defaultRole: "guest", users: {} },
+      personas: { defaultPersona: "main" },
+      desktop: { enabled: true, vnc: { password: "Alberich" } },
+    };
+    const result = validatePhoenixConfig(partial);
+    assert.equal(result.ok, true, result.ok ? "" : result.errors.join("; "));
+    const resolved = resolveDesktopConfig(partial.desktop);
+    assert.equal(resolved.vnc.password, "Alberich");
+    assert.equal(resolved.vnc.enabled, true, "an omitted enabled still means enabled");
+    assert.equal(resolved.vnc.port, 5900);
+  });
+
+  it("reports health and fires the rejection hook for an invalid file", () => {
+    const t = tempConfigDir();
+    const rejections: Array<{ errors: string[]; effective: string }> = [];
+    try {
+      const agentConfig = {
+        dataDir: t.dataDir,
+        workspaceDir: join(t.dir, "workspace"),
+        allowedTelegramUserId: 0,
+        provider: "test",
+        modelId: "test-model",
+      } as Parameters<typeof createDefaultPhoenixConfig>[0];
+      const store = new PhoenixConfigStore(agentConfig, {
+        onRejected: (rejection) => rejections.push(rejection),
+      });
+      assert.equal(store.health().ok, true);
+
+      // A syntactically valid file with a wrong type: the classic hand-edit mistake.
+      writeFileSync(
+        store.configPath,
+        `${JSON.stringify({ ...createDefaultPhoenixConfig(agentConfig), roles: "owner" }, null, 2)}\n`,
+        "utf8",
+      );
+      const reloaded = store.get();
+      const health = store.health();
+      assert.equal(health.ok, false);
+      assert.equal(health.effective, "previous", "an invalid reload keeps the last valid values");
+      assert.ok(health.errors.length > 0);
+      assert.equal(reloaded.model.modelId, "test-model", "the previous config is still in effect");
+      assert.equal(rejections.length, 1);
+      assert.equal(rejections[0]?.effective, "previous");
+
+      // Fixing the file clears the state.
+      writeFileSync(
+        store.configPath,
+        `${JSON.stringify(createDefaultPhoenixConfig(agentConfig), null, 2)}\n`,
+        "utf8",
+      );
+      store.get();
+      assert.equal(store.health().ok, true);
+      assert.deepEqual(store.health().errors, []);
+    } finally {
+      t.cleanup();
+    }
   });
 
   it("does not invent a sessions retention default", () => {

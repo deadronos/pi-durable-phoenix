@@ -229,6 +229,10 @@ Retention counts sets, not files, so a restore cannot end up with `agent.sqlite`
 `memory.sqlite` from Monday. `/status` reports the age of the newest set, because the failure mode
 that hid for months was silence, not an error.
 
+Config validity is part of the same story: `PhoenixConfigStore.health()` exposes whether the file on
+disk is actually in effect, and a rejection is reported to the owner instead of degrading silently to
+defaults.
+
 The enabling fix lives in config loading, not here: `mergeSectionDefaults()` gives every `opt(...)`
 section its documented default, and `PhoenixConfigStore.get()` returns `ResolvedPhoenixConfig` with
 those sections non-optional. Only sections with a _documented_ default are merged — `sessions` is
