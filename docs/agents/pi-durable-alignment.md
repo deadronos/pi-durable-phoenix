@@ -78,6 +78,14 @@ Formatting is Phoenix policy, but keep it at the channel edge and read only intr
 - `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
   through durable tasks), so it is the one place allowed to append display-only text.
 
+## 6b. Message origin: project upstream provenance, do not invent a field
+
+Upstream already stamps `EntryRecord.byTaskId` on anything durable work appends, and exposes no
+`source`/`origin`/`author` field. Phoenix therefore records identity in an entry's own `data`
+(kind `phoenix.channel_input`) and projects it into the model-facing text — the durable entry is the
+source of truth, the `[from …]` prefix is a rendering. If a future pi-durable release adds first-class
+provenance, delete our projection and read theirs; do not keep both.
+
 ## 6a. Tool exposure: use upstream's flags, do not re-implement filtering
 
 Upstream owns exposure: `deferred: true` on a registration hides a tool until `modelTools` (array or

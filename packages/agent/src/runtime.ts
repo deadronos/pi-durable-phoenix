@@ -75,8 +75,10 @@ import {
   describeToolUsage,
   summarizeToolUsage,
   ToolUsageDoc,
+  type MessageOrigin,
   type ToolExposurePolicy,
   type ToolUsageState,
+  withOriginMarker,
 } from "@pi-phoenix/core";
 import {
   ApprovalManager,
@@ -89,7 +91,6 @@ import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./
 import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
-import { controlUiPromptEntry } from "./control-ui-provenance.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
@@ -104,6 +105,7 @@ import {
 } from "./skills.ts";
 import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
+import { originEntry } from "./control-ui-provenance.ts";
 
 export interface UsageSnapshot {
   updatedAt: string;
@@ -327,6 +329,14 @@ export function formatLiveStatus(
   if (thinking === "") return base;
   // Reasoning is redacted at the Telegram choke point; only a tail is shown.
   return `${base}\n  🧠 ${thinkingTail(thinking)}`;
+}
+
+/** Channel + role of a submitted turn (#76), inferred from the request-id convention channels use. */
+function promptOrigin(requestId: string | undefined, role: UserRole): MessageOrigin {
+  if (requestId?.startsWith("web:") || requestId?.startsWith("browser:")) {
+    return { source: "browser", role };
+  }
+  return { source: "telegram", role };
 }
 
 function summarizeUsage(usage: UsageState, activeTasks: number): UsageSnapshot {
@@ -876,12 +886,15 @@ export async function createPhoenixRuntime(
     }
 
     try {
+      // #76: mark where the turn came from. The channel is inferred from the request-id convention
+      // the channels already use; the role comes from this conversation's role doc.
+      const origin = promptOrigin(promptOptions?.requestId, role);
       const submission = await target.submit(
         {
           type: "input",
-          content,
+          content: withOriginMarker(content, origin),
           requestId: promptOptions?.requestId,
-          entry: controlUiPromptEntry(promptOptions?.requestId),
+          entry: originEntry(origin),
           whenBusy: promptOptions?.whenBusy ?? "followUp",
         },
         BACKGROUND_CONTEXT,

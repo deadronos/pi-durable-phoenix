@@ -18,9 +18,10 @@ import {
   textOf,
   type PersonaManager,
   type PhoenixConfigStore,
+  withOriginMarker,
 } from "@pi-phoenix/core";
 
-import { controlUiInputEntry } from "./control-ui-provenance.ts";
+import { originEntry } from "./control-ui-provenance.ts";
 
 export type CronJobRecord = {
   id: string;
@@ -343,9 +344,10 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
         await runtime.commit(async (tx) => {
           await targetConv.admit(tx, {
             type: "input",
-            content: promptToSend,
+            // #76: a scheduled trigger must not read like something the owner typed.
+            content: withOriginMarker(promptToSend, { source: "cron", jobId: String(job.id) }),
             requestId: `cron:${job.id}:${runAt}`,
-            entry: controlUiInputEntry("cron"),
+            entry: originEntry({ source: "cron", jobId: String(job.id) }),
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key },
           });

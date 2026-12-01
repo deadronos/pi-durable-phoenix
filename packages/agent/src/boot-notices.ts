@@ -7,6 +7,8 @@ import {
   type EntryId,
   type Harness,
 } from "@earendil-works/pi-durable";
+import { withOriginMarker } from "@pi-phoenix/core";
+import { originEntry } from "./control-ui-provenance.ts";
 
 export type BootNotice = {
   id: string;
@@ -67,7 +69,8 @@ export function createBootNoticeTask(
           }
           await conversation.admit(tx, {
             type: "input",
-            content: prompt,
+            content: withOriginMarker(prompt, { source: "system", reason: "boot" }),
+            entry: originEntry({ source: "system", reason: "boot" }),
             requestId: id,
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key: "answered" },

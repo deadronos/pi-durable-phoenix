@@ -217,6 +217,26 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## Message origin (#76)
+
+Every admitted input carries where it came from, in two places with one source of truth:
+
+- **Durably**, on the entry: kind `phoenix.channel_input` with `data = { source, role?, sessionKey?,
+  jobId?, reason? }` (`packages/core/src/origin.ts`, written by `originEntry()` in
+  `packages/agent/src/control-ui-provenance.ts`). Legacy entries with a bare source string still
+  read, so the Control UI transcript keeps working. Upstream's `EntryRecord.byTaskId` remains the
+  authoritative marker for anything durable work appended — this is the human/session identity on top.
+- **In-band**, as a text prefix the model actually sees: `[from user:owner via telegram]`,
+  `[from agent:main:subagent-xy]`, `[from cron:<jobId>]`, `[from system:boot]`. Applied with
+  `withOriginMarker()`, which replaces a stale marker instead of stacking.
+
+Applied at the admission sites we own: subagent reports, cron triggers, boot/wake-up notices, and
+`runtime.prompt()` (channel inferred from the `tg:`/`web:` request-id convention, role from the
+conversation's role doc).
+
+**Markers are advisory.** The authorisation boundary is `byTaskId` + `ConversationRoleDoc` + the role
+gate in `roles.ts`: text that merely claims `[from user:owner]` is data, never permission (#61).
+
 ## Loop guard
 
 A repetition loop is the same tool called with the same arguments and unchanged output. Two

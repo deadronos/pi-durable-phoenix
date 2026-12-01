@@ -102,6 +102,7 @@ flowchart TD
   chan --> rt["packages/agent/src/runtime.ts<br/>prompt(): resolve conversation, persona, model, thinking level"]
   rt --> conv["conversation.submit()<br/>(whenBusy: steer | followUp)"]
   conv --> run["Harness run<br/>packages/harness (#tool loop, retry, compaction)"]
+  conv -.->|"entry data: phoenix.channel_input<br/>{source, role, sessionKey}<br/>+ text prefix [from …]"| origin["core/src/origin.ts"]
   run --> model["pi-ai model request<br/>system prompt: persona files + tool schemas"]
   model -->|tool calls| tt["ToolTask"]
   tt --> hooks{"beforeTool hooks"}

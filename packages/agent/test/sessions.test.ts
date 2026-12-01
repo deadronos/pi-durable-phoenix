@@ -224,6 +224,14 @@ describe("Durable subagents (P2)", () => {
           `report:${report.id}`,
         );
         assert.ok(submission, "the parent report must be admitted by settlement");
+        // #76: the model must be able to tell a machine report from an owner turn, and the
+        // durable entry must carry the full origin (channel + session), not just the channel.
+        assert.ok(submission.entry !== undefined, "the admitted report must have an entry");
+        const reportEntry = await tx.entry(submission.entry);
+        assert.ok(reportEntry, "the admitted report entry must be readable");
+        const data = reportEntry.data as { source?: string; sessionKey?: string } | undefined;
+        assert.equal(data?.source, "subagent");
+        assert.equal(data?.sessionKey, spawned.key);
       }, BACKGROUND_CONTEXT);
 
       await runtime.close();
