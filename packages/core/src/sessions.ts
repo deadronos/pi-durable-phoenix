@@ -58,6 +58,15 @@ export type SessionRecord = {
   lastCompactedAt: number | null;
   /** Total worker usage at the last confirmed warm-worker compaction. */
   compactedUsageTokens?: number;
+  /**
+   * "I assert this task does not write to the staging slot."
+   *
+   * Read-only sessions skip the global staging write lease (sessions.ts), which is what lets several
+   * of them run at once: the lease exists to stop two *writers* colliding, and reviews/research never
+   * write. The assertion is by the caller and cannot be fully enforced — `bash` can write anything —
+   * so a read-only worker that writes anyway loses the protection the lease would have given it.
+   */
+  readOnly?: boolean;
   /** Accounting written after each settled run. */
   usedTokens: number;
   costUsd: number;

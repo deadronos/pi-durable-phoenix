@@ -202,6 +202,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     budgetTokens?: number;
     usdBudget?: number;
     maxTurns?: number;
+    /** Skips the staging write lease so several read-only workers run at once (#101). */
+    readOnly?: boolean;
   }): Promise<SessionRecord>;
   spawnWarmSubagent(input: {
     task: string;

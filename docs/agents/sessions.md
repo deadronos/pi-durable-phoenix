@@ -243,3 +243,21 @@ Reasoning stays off by default: it routinely contains keys, env dumps and file c
 ## Not yet
 
 - Cross-agent/cross-container session sync (deliberately out of scope).
+
+## Read-only workers and the write lease (#101)
+
+Every subagent run used to take the **global staging write lease** at run start, regardless of what the
+task did. The lease exists to stop two _writers_ from colliding in the staging slot, so serialising
+reviews and research on it meant "parallel" subagents ran one at a time — and a stalled worker held the
+lease until TTL expiry, blocking everyone.
+
+`subagent_spawn({ readOnly: true })` marks a task that never writes to the slot. Such a session skips
+both the lease wait and the lease acquisition, so several of them run at once. The assertion is the
+caller's: `bash` can still write anything, so a read-only worker that writes anyway loses the
+protection the lease would have given it. Use it for reviews, research and lookups; not for anything
+that edits files or requests a swap.
+
+Runs are also accounted for when settling **fails**: `afterRun` wraps its body, and on a throw it still
+increments `turns`, records `Settle failed: …` in `lastError` and releases the lease. Before that, a
+failed settle left the session parked at `running` with `turns: 0` and no error — the worker had done
+the work, and nothing said so.

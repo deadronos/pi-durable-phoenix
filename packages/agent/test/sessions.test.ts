@@ -620,3 +620,50 @@ describe("Turn-boundary visibility & lease break (#50)", () => {
     }
   });
 });
+
+describe("Read-only parallelism (#101)", () => {
+  it("a read-only session does not wait for, or take, the staging lease", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-sessions-ro-"));
+    const config = makeTempConfig(dir);
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    faux.setResponses([fauxAssistantMessage("looked it up")]);
+    const runtime = await createPhoenixRuntime({
+      config,
+      models,
+      onSwapRequested: () => undefined,
+    });
+    try {
+      // Someone else holds the write lease: a read-only worker must not care.
+      await runtime.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionLeaseDoc);
+        const now = Date.now();
+        doc.lease = { holder: "other", acquiredAt: now, renewedAt: now, expiresAt: now + 60_000 };
+      }, BACKGROUND_CONTEXT);
+
+      const worker = await runtime.spawnSubagent({ task: "Read only", readOnly: true });
+      const deadline = Date.now() + 2_000;
+      let state = "running";
+      while (Date.now() < deadline) {
+        const current = (await runtime.sessions()).find((session) => session.key === worker.key);
+        state = current?.state ?? state;
+        if (state !== "running" && state !== "waiting") break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      assert.notEqual(state, "waiting", "a read-only worker must not queue on the write lease");
+      assert.equal(
+        (await runtime.leaseStatus()).holder,
+        "other",
+        "and it must not have taken the lease",
+      );
+      const record = (await runtime.sessions()).find((session) => session.key === worker.key);
+      assert.equal(record?.readOnly, true);
+      assert.ok((record?.turns ?? 0) >= 1, "the run is accounted for");
+      assert.equal(record?.state, "done");
+    } finally {
+      await runtime.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
