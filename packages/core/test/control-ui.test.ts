@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  deriveSessionTitle,
   isControlUiSessionKey,
+  normalizeControlUiActionRequest,
+  normalizeControlUiPromptRequest,
   normalizeControlUiTranscriptRequest as normalize,
 } from "../src/control-ui.ts";
 import { nextSessionKey } from "../src/sessions.ts";
@@ -33,4 +36,64 @@ it("accepts long stored subagent keys but rejects route delimiters", () => {
   for (const key of ["12", " agent:main:main", "agent:main:../main", "agent:main:other%2Fmain"]) {
     assert.equal(isControlUiSessionKey(key), false);
   }
+});
+
+describe("Control UI chat contract", () => {
+  it("derives deterministic bounded session titles", () => {
+    const prompt = `Investigate ${"deploy failure ".repeat(10)}`;
+    const title = deriveSessionTitle(prompt);
+    assert.equal(title.length, 80);
+    assert.equal(title.endsWith("…"), true);
+    assert.equal(deriveSessionTitle(prompt), title);
+    assert.equal(deriveSessionTitle("  Fix   the\nflaky test  "), "Fix the flaky test");
+    assert.equal(deriveSessionTitle("   "), "New chat");
+  });
+
+  it("accepts only owner-safe prompt requests", () => {
+    assert.deepEqual(
+      normalizeControlUiPromptRequest("agent:main:main", {
+        requestId: "web:1",
+        text: "Deploy the staging slot",
+      }),
+      {
+        sessionKey: "agent:main:main",
+        requestId: "web:1",
+        text: "Deploy the staging slot",
+        mode: "followUp",
+      },
+    );
+    assert.equal(
+      normalizeControlUiPromptRequest("agent:main:main", {
+        requestId: "web:1",
+        text: "stop",
+        mode: "steer",
+      })?.mode,
+      "steer",
+    );
+    for (const value of [
+      { requestId: "", text: "x" },
+      { requestId: "has space", text: "x" },
+      { requestId: "web:1", text: "   " },
+      { requestId: "web:1", text: "x", mode: "reject" },
+    ]) {
+      assert.equal(normalizeControlUiPromptRequest("agent:main:main", value), undefined);
+    }
+    assert.equal(
+      normalizeControlUiPromptRequest("agent:main:../main", { requestId: "web:1", text: "x" }),
+      undefined,
+    );
+  });
+
+  it("keeps rejection out of browser action requests", () => {
+    assert.deepEqual(normalizeControlUiActionRequest({ action: "abort" }, "web:1"), {
+      action: "abort",
+    });
+    assert.deepEqual(normalizeControlUiActionRequest({ action: "approve", allow: true }, "ap:1"), {
+      action: "approve",
+      requestId: "ap:1",
+      allow: true,
+    });
+    assert.equal(normalizeControlUiActionRequest({ action: "approve", allow: true }), undefined);
+    assert.equal(normalizeControlUiActionRequest({ action: "reject" }, "ap:1"), undefined);
+  });
 });

@@ -1,7 +1,11 @@
+import { defineDoc } from "@earendil-works/pi-durable";
+
 import type { SessionKind, SessionModelRef, SessionPhase, SessionState } from "./sessions.ts";
 
 export const CONTROL_UI_TRANSCRIPT_LIMIT = 50;
 export const CONTROL_UI_SOCKET_NAME = "phoenix-control.sock";
+export const CONTROL_UI_TITLE_LIMIT = 80;
+export const CONTROL_UI_REQUEST_ID_PATTERN = /^[\x21-\x7e]{1,128}$/;
 
 export type ControlUiCapabilities = {
   sessionsRead: boolean;
@@ -53,6 +57,114 @@ export type ControlUiTranscriptPage = {
 export type ControlUiSessionSnapshot = { sessions: ControlUiSession[] };
 
 export type ControlUiTranscriptRequest = { limit?: number; before?: string };
+
+/** Composer mode. Rejecting a busy send is a server policy, never a browser choice. */
+export type ControlUiPromptMode = "followUp" | "steer";
+
+export type ControlUiPromptRequest = {
+  sessionKey: string;
+  requestId: string;
+  text: string;
+  mode: ControlUiPromptMode;
+};
+
+export type ControlUiPromptResult = {
+  requestId: string;
+  sessionKey: string;
+  taskId: string;
+};
+
+export type ControlUiSessionCreateRequest = { title?: string };
+
+export type ControlUiActionRequest =
+  | { action: "abort" }
+  | { action: "compact"; instructions?: string }
+  | { action: "approve"; requestId: string; allow: boolean; reason?: string };
+
+/** One browser prompt admitted into a conversation, kept for dedupe and mirroring. */
+export type ControlUiPromptRecord = {
+  requestId: string;
+  taskId: string;
+  sessionKey: string;
+  source: "browser" | "telegram";
+  settled: boolean;
+  createdAt: number;
+  settledAt: number | null;
+};
+
+export const ControlUiPromptDoc = defineDoc<{ requests: Record<string, ControlUiPromptRecord> }>({
+  kind: "phoenix.control_ui_prompts",
+  version: 1,
+  scope: "session",
+  initial: () => ({ requests: {} }),
+  checkpointWhen: () => false,
+});
+
+/** Bounded, deterministic session title from the first prompt. No model call. */
+export function deriveSessionTitle(prompt: string): string {
+  const title = prompt.replaceAll(/\s+/g, " ").trim();
+  if (title === "") return "New chat";
+  if (title.length <= CONTROL_UI_TITLE_LIMIT) return title;
+  return `${title.slice(0, CONTROL_UI_TITLE_LIMIT - 1)}…`;
+}
+
+export function isControlUiRequestId(value: unknown): value is string {
+  return typeof value === "string" && CONTROL_UI_REQUEST_ID_PATTERN.test(value);
+}
+
+function isPromptMode(value: unknown): value is ControlUiPromptMode {
+  return value === "followUp" || value === "steer";
+}
+
+export function normalizeControlUiPromptRequest(
+  sessionKey: string,
+  value: unknown,
+): ControlUiPromptRequest | undefined {
+  if (!isControlUiSessionKey(sessionKey)) return undefined;
+  const body =
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const { requestId, text, mode } = body;
+  if (!isControlUiRequestId(requestId)) return undefined;
+  if (typeof text !== "string" || text.trim() === "") return undefined;
+  const promptMode = mode === undefined ? "followUp" : mode;
+  if (!isPromptMode(promptMode)) return undefined;
+  return { sessionKey, requestId, text, mode: promptMode };
+}
+
+export function normalizeControlUiSessionCreateRequest(
+  value: unknown,
+): ControlUiSessionCreateRequest {
+  const body =
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const title = typeof body.title === "string" ? body.title.replaceAll(/\s+/g, " ").trim() : "";
+  return title === "" ? {} : { title: title.slice(0, CONTROL_UI_TITLE_LIMIT) };
+}
+
+export function normalizeControlUiActionRequest(
+  value: unknown,
+  requestId?: string,
+): ControlUiActionRequest | undefined {
+  const body =
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const action = body.action;
+  if (action === "abort") return { action: "abort" };
+  if (action === "compact") {
+    const instructions =
+      typeof body.instructions === "string" && body.instructions.trim() !== ""
+        ? body.instructions
+        : undefined;
+    return instructions === undefined ? { action: "compact" } : { action: "compact", instructions };
+  }
+  if (action === "approve") {
+    if (!isControlUiRequestId(requestId) || typeof body.allow !== "boolean") return undefined;
+    const reason =
+      typeof body.reason === "string" && body.reason.trim() !== "" ? body.reason : undefined;
+    return reason === undefined
+      ? { action: "approve", requestId, allow: body.allow }
+      : { action: "approve", requestId, allow: body.allow, reason };
+  }
+  return undefined;
+}
 
 export function normalizeControlUiTranscriptRequest(value?: unknown): {
   limit: number;
