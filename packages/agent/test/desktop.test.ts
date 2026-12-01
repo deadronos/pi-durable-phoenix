@@ -293,4 +293,21 @@ describe("desktop lifecycle (#78)", () => {
       h.cleanup();
     }
   });
+
+  it("kills the window manager and panel on stop, so panels cannot accumulate", async () => {
+    const h = harness();
+    try {
+      await h.desktop.ensureStarted();
+      await h.desktop.stop();
+      const pkills = h.calls.filter((c) => c.command === "pkill").map((c) => c.args.join(" "));
+      for (const name of ["xfwm4", "xfce4-panel", "Xvfb", "x11vnc"]) {
+        assert.ok(
+          pkills.includes(`-x ${name}`),
+          `stop must kill ${name}; got ${JSON.stringify(pkills)}`,
+        );
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
 });
