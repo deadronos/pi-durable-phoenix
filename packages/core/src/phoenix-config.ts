@@ -206,7 +206,7 @@ export function getPhoenixConfigPath(dataDir: string): string {
   return join(dataDir, "phoenix.config.json");
 }
 
-export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBehaviorConfig {
+export function createDefaultPhoenixConfig(agentConfig: AgentConfig): ResolvedPhoenixConfig {
   const users: Record<string, UserRule> = {};
   if (agentConfig.allowedTelegramUserId > 0) {
     users[String(agentConfig.allowedTelegramUserId)] = {
@@ -310,6 +310,70 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
   };
 }
 
+/**
+ * Sections the schema declares as `opt(...)`: absent in the file means "unset", not "disabled".
+ *
+ * Consumers used to restate their own defaults, and the ones that gated on the section existing
+ * (`backups.enabled`) silently degraded to off — scheduled backups never ran for months (#57).
+ * Merging the documented defaults here fixes that whole class at one place. Nested objects merge one
+ * level deeper (`tools.untrusted`, `desktop.vnc`, `sessions.retention`); arrays and scalars in the
+ * file win outright.
+ */
+const MERGED_SECTIONS = [
+  "tools",
+  "heartbeat",
+  "plugins",
+  "codemode",
+  "desktop",
+  "mcp",
+  "approvals",
+  "backups",
+  "telegram",
+] as const;
+// `sessions` is deliberately absent: `createDefaultPhoenixConfig()` documents no retention default,
+// and its consumer already falls back to DEFAULT_SESSION_RETENTION explicitly. Injecting one here
+// would start pruning sessions for configs that never asked for it — a behaviour change, not a fix.
+
+/**
+ * What `PhoenixConfigStore` actually hands out: every `opt(...)` section is present because
+ * {@link mergeSectionDefaults} ran at load. Consumers can read `cfg.backups.enabled` without a
+ * `?? default` that silently drifts from the documented default.
+ */
+export type ResolvedPhoenixConfig = PhoenixBehaviorConfig & {
+  [K in (typeof MERGED_SECTIONS)[number]]: NonNullable<PhoenixBehaviorConfig[K]>;
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export function mergeSectionDefaults(
+  value: PhoenixBehaviorConfig,
+  defaults: PhoenixBehaviorConfig,
+): ResolvedPhoenixConfig {
+  const merged: Record<string, unknown> = { ...value };
+  const source = value as unknown as Record<string, unknown>;
+  const base = defaults as unknown as Record<string, unknown>;
+  for (const section of MERGED_SECTIONS) {
+    const fromFile = source[section];
+    const fromDefaults = base[section];
+    if (!isPlainObject(fromDefaults)) continue;
+    if (!isPlainObject(fromFile)) {
+      merged[section] = fromDefaults;
+      continue;
+    }
+    const sectionMerged: Record<string, unknown> = { ...fromDefaults, ...fromFile };
+    for (const [key, defaultValue] of Object.entries(fromDefaults)) {
+      const fileValue = fromFile[key];
+      if (isPlainObject(defaultValue) && isPlainObject(fileValue)) {
+        sectionMerged[key] = { ...defaultValue, ...fileValue };
+      }
+    }
+    merged[section] = sectionMerged;
+  }
+  return merged as unknown as ResolvedPhoenixConfig;
+}
+
 export function validatePhoenixConfig(
   raw: unknown,
 ): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
@@ -338,7 +402,7 @@ export function resolvePersonasDir(
 export class PhoenixConfigStore {
   readonly configPath: string;
   private readonly agentConfig: AgentConfig;
-  private current: PhoenixBehaviorConfig;
+  private current: ResolvedPhoenixConfig;
   private lastMtimeMs = 0;
 
   constructor(agentConfig: AgentConfig) {
@@ -347,7 +411,7 @@ export class PhoenixConfigStore {
     this.current = this.loadOrInit();
   }
 
-  private loadOrInit(): PhoenixBehaviorConfig {
+  private loadOrInit(): ResolvedPhoenixConfig {
     if (!existsSync(this.configPath)) {
       const defaults = createDefaultPhoenixConfig(this.agentConfig);
       writeJsonAtomic(this.configPath, defaults);
@@ -360,13 +424,13 @@ export class PhoenixConfigStore {
     this.lastMtimeMs = this.readMtimeMs();
 
     if (parsed.ok) {
-      const merged = this.ensureOwnerPresent(parsed.value);
+      const merged = this.normalize(parsed.value);
       // Keep model in sync if model-config.json override is newer than phoenix.config.json
       const modelOverridePath = join(this.agentConfig.dataDir, "model-config.json");
       if (existsSync(modelOverridePath)) {
         const overrideMtime = statSync(modelOverridePath).mtimeMs;
         if (overrideMtime > this.lastMtimeMs) {
-          const synced: PhoenixBehaviorConfig = {
+          const synced: ResolvedPhoenixConfig = {
             ...merged,
             model: {
               ...merged.model,
@@ -388,7 +452,14 @@ export class PhoenixConfigStore {
     return createDefaultPhoenixConfig(this.agentConfig);
   }
 
-  private ensureOwnerPresent(cfg: PhoenixBehaviorConfig): PhoenixBehaviorConfig {
+  /** Validate → merge section defaults → ensure the owner is present. */
+  private normalize(cfg: PhoenixBehaviorConfig): ResolvedPhoenixConfig {
+    return this.ensureOwnerPresent(
+      mergeSectionDefaults(cfg, createDefaultPhoenixConfig(this.agentConfig)),
+    );
+  }
+
+  private ensureOwnerPresent(cfg: ResolvedPhoenixConfig): ResolvedPhoenixConfig {
     if (this.agentConfig.allowedTelegramUserId <= 0) {
       return cfg;
     }
@@ -396,7 +467,7 @@ export class PhoenixConfigStore {
     if (cfg.roles.users[ownerKey]?.role === "owner") {
       return cfg;
     }
-    const updated: PhoenixBehaviorConfig = {
+    const updated: ResolvedPhoenixConfig = {
       ...cfg,
       roles: {
         ...cfg.roles,
@@ -426,14 +497,14 @@ export class PhoenixConfigStore {
   /**
    * Returns the latest valid behavior config, automatically reloading from disk when modified.
    */
-  get(): PhoenixBehaviorConfig {
+  get(): ResolvedPhoenixConfig {
     const mtime = this.readMtimeMs();
     if (mtime > 0 && mtime !== this.lastMtimeMs) {
       const raw = readJsonIfExists<unknown>(this.configPath);
       const parsed = validatePhoenixConfig(raw);
       this.lastMtimeMs = mtime;
       if (parsed.ok) {
-        this.current = this.ensureOwnerPresent(parsed.value);
+        this.current = this.normalize(parsed.value);
       } else {
         console.warn(
           `[pi-phoenix] Ignored invalid phoenix.config.json reload: ${parsed.errors.join("; ")}`,
@@ -448,13 +519,13 @@ export class PhoenixConfigStore {
    */
   update(
     updater: (prev: PhoenixBehaviorConfig) => PhoenixBehaviorConfig,
-  ): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
+  ): { ok: true; value: ResolvedPhoenixConfig } | { ok: false; errors: string[] } {
     const candidate = updater(this.get());
     const parsed = validatePhoenixConfig(candidate);
     if (!parsed.ok) {
       return parsed;
     }
-    const normalized = this.ensureOwnerPresent(parsed.value);
+    const normalized = this.normalize(parsed.value);
     writeJsonAtomic(this.configPath, normalized);
     this.lastMtimeMs = this.readMtimeMs();
     this.current = normalized;

@@ -127,6 +127,12 @@ export interface PhoenixChannelRuntime {
   }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
+  backupStatus?(): {
+    sets: number;
+    newestAt: string | null;
+    ageHours: number | null;
+    enabled: boolean;
+  };
   listSkills?(): Promise<
     {
       name: string;
@@ -354,6 +360,17 @@ export function createTelegramBridge(
             ]
           : []),
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        // Backups used to fail silently (#57): make staleness visible where the owner already looks.
+        ...(() => {
+          const backups = runtime.backupStatus?.();
+          if (backups === undefined) return [];
+          if (!backups.enabled) return ["Backups: disabled in phoenix.config.json"];
+          if (backups.newestAt === null)
+            return ["Backups: none yet (scheduled backup has not run)"];
+          return [
+            `Backups: ${String(backups.sets)} set(s), newest ${String(backups.ageHours)}h ago`,
+          ];
+        })(),
       ].join("\n"),
     );
   });

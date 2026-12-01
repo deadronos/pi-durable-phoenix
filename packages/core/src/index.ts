@@ -54,11 +54,21 @@ export {
   appendAuditEvent,
   type AuditEvent,
   type BackupEntry,
+  type BackupManifestFile,
+  type BackupSet,
+  type BackupSource,
+  type BackupSourceKind,
+  checkSqliteIntegrity,
+  createBackupSet,
   createSqliteBackup,
+  listBackupSets,
   listBackups,
+  pruneBackupSets,
   pruneBackups,
   readAuditEvents,
+  type SqliteIntegrityResult,
 } from "./backups.ts";
+export { mergeSectionDefaults } from "./phoenix-config.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
   buildDeployReport,

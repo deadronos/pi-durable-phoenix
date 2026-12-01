@@ -1,0 +1,99 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+import {
+  createDefaultPhoenixConfig,
+  mergeSectionDefaults,
+  type PhoenixBehaviorConfig,
+  PhoenixConfigStore,
+} from "@pi-phoenix/core";
+
+function tempConfigDir(): { dir: string; dataDir: string; cleanup: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-config-merge-"));
+  const dataDir = join(dir, "runtime", "data");
+  return { dir, dataDir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+describe("section defaults at load (#57)", () => {
+  it("enables scheduled backups for a valid-but-partial config file", () => {
+    // This is the exact bug: the file is valid, it simply has no `backups` section, and the
+    // scheduler gated on `cfg?.enabled` so it never ran — for months, silently.
+    const t = tempConfigDir();
+    try {
+      const store = new PhoenixConfigStore({
+        dataDir: t.dataDir,
+        workspaceDir: join(t.dir, "workspace"),
+        allowedTelegramUserId: 0,
+        provider: "test",
+        modelId: "test-model",
+      } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+      const defaults = createDefaultPhoenixConfig({
+        dataDir: t.dataDir,
+        workspaceDir: join(t.dir, "workspace"),
+        allowedTelegramUserId: 0,
+        provider: "test",
+        modelId: "test-model",
+      } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+      // Write a config that is valid but omits every optional section.
+      const partial = {
+        version: 1,
+        model: defaults.model,
+        harness: defaults.harness,
+        tools: defaults.tools,
+        roles: defaults.roles,
+        personas: defaults.personas,
+      };
+      writeFileSync(store.configPath, `${JSON.stringify(partial, null, 2)}\n`, "utf8");
+
+      const loaded = store.get();
+      assert.equal(loaded.backups.enabled, true, "the scheduler must see enabled: true");
+      assert.equal(loaded.backups.intervalHours, 24);
+      assert.equal(loaded.backups.retainCount, 7);
+      assert.equal(loaded.telegram.progressThrottleMs, 1_500);
+      assert.equal(loaded.tools.untrusted?.enabled, true);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  it("lets the file win over the defaults, including nested sections", () => {
+    const defaults = createDefaultPhoenixConfig({
+      dataDir: "/tmp/x/data",
+      workspaceDir: "/tmp/x/workspace",
+      allowedTelegramUserId: 0,
+      provider: "test",
+      modelId: "test-model",
+    } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+    const merged = mergeSectionDefaults(
+      {
+        ...defaults,
+        backups: { enabled: false, intervalHours: 6, retainCount: 3 },
+        desktop: { enabled: true, persist: false },
+        tools: { ...defaults.tools, untrusted: { enabled: false } },
+      } as PhoenixBehaviorConfig,
+      defaults,
+    );
+    assert.equal(merged.backups.enabled, false, "an explicit off stays off");
+    assert.equal(merged.backups.intervalHours, 6);
+    assert.equal(merged.desktop.enabled, true);
+    assert.equal(merged.desktop.persist, false);
+    assert.equal(merged.desktop.geometry, "1280x800x24", "unspecified fields still get defaults");
+    assert.equal(merged.tools.untrusted?.enabled, false, "nested object merges, file wins");
+    assert.equal(merged.tools.loopGuard?.softAfter, 3, "nested defaults fill the gaps");
+  });
+
+  it("does not invent a sessions retention default", () => {
+    // Injecting one would start pruning sessions for configs that never asked for it.
+    const defaults = createDefaultPhoenixConfig({
+      dataDir: "/tmp/x/data",
+      workspaceDir: "/tmp/x/workspace",
+      allowedTelegramUserId: 0,
+      provider: "test",
+      modelId: "test-model",
+    } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+    const merged = mergeSectionDefaults(defaults, defaults);
+    assert.equal(merged.sessions, undefined);
+  });
+});

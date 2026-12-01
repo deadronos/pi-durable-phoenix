@@ -217,6 +217,23 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## Backups (#57)
+
+`packages/core/src/backups.ts` snapshots a **set** — `agent.sqlite`, `memory.sqlite`,
+`telegram.sqlite`, `phoenix.config.json` — under one stamp, with `VACUUM INTO` per database (WAL-safe
+while the agent writes), a `backup-<stamp>.json` manifest, and `PRAGMA integrity_check` on every copy
+it produces. A copy that fails the check is deleted and the call throws: an unverified backup is a
+hypothesis, and a plausible-looking corrupt file is worse than no file.
+
+Retention counts sets, not files, so a restore cannot end up with `agent.sqlite` from Tuesday and
+`memory.sqlite` from Monday. `/status` reports the age of the newest set, because the failure mode
+that hid for months was silence, not an error.
+
+The enabling fix lives in config loading, not here: `mergeSectionDefaults()` gives every `opt(...)`
+section its documented default, and `PhoenixConfigStore.get()` returns `ResolvedPhoenixConfig` with
+those sections non-optional. Only sections with a _documented_ default are merged — `sessions` is
+excluded on purpose, since injecting a retention policy would prune data nobody asked to prune.
+
 ## Shared headless desktop (#78)
 
 `packages/core/src/desktop.ts` holds policy and command shapes; `packages/agent/src/desktop.ts` owns

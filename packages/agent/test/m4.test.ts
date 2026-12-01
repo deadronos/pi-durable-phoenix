@@ -12,7 +12,8 @@ import {
 import {
   type AgentConfig,
   PhoenixConfigStore,
-  pruneBackups,
+  listBackupSets,
+  pruneBackupSets,
   readAuditEvents,
 } from "@pi-phoenix/core";
 import { type ApprovalRequest, checkApprovalRequired } from "../src/approvals.ts";
@@ -218,19 +219,25 @@ describe("M4: Approval Gates, Live Progress, Usage & SQLite Backups", () => {
 
       // Create two more with tiny delay so timestamps differ
       await new Promise((r) => setTimeout(r, 15));
-      const b2 = runtime.createBackup();
+      runtime.createBackup();
       await new Promise((r) => setTimeout(r, 15));
       const b3 = runtime.createBackup();
 
       assert.ok(existsSync(b3.path));
-      const backups = runtime.listBackups();
-      assert.equal(backups.length, 2, "Expected retainCount=2 to prune oldest backup");
-      assert.equal(backups[0]?.name, b3.name);
-      assert.equal(backups[1]?.name, b2.name);
+      // A backup is now a *set* (#57): agent + memory + telegram sqlite files and the config, all
+      // sharing one stamp, so retention counts sets rather than individual files.
+      const sets = listBackupSets(join(dir, "runtime", "backups"));
+      assert.equal(sets.length, 2, "Expected retainCount=2 to prune the oldest set");
+      assert.match(b3.name, /^agent-/, "createBackup returns the agent snapshot of the newest set");
+      const status = runtime.backupStatus();
+      assert.equal(status.sets, 2);
+      assert.equal(status.enabled, true);
+      assert.equal(typeof status.ageHours, "number");
 
       // Extra prune call with retainCount=1
-      const pruned = pruneBackups(join(dir, "runtime", "backups"), 1);
-      assert.equal(pruned.length, 1);
+      const pruned = pruneBackupSets(join(dir, "runtime", "backups"), 1);
+      assert.ok(pruned.length >= 1);
+      assert.equal(listBackupSets(join(dir, "runtime", "backups")).length, 1);
 
       const audit = readAuditEvents(join(cfg.dataDir, "deploy-history.jsonl"), 10);
       assert.ok(audit.length >= 3);
