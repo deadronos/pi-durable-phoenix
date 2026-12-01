@@ -29,9 +29,12 @@
     <key>KeepAlive</key>
     <true/>
 
+    <!-- Logs list pending request IDs and digests. Keep them in a user-owned directory:
+         files under /tmp are world-readable on macOS. Create it first:
+         mkdir -p ~/Library/Logs/pi-phoenix -->
     <key>StandardOutPath</key>
-    <string>/tmp/pi-phoenix-deploy-broker.log</string>
+    <string>/Users/YOUR_USER/Library/Logs/pi-phoenix/deploy-broker.log</string>
     <key>StandardErrorPath</key>
-    <string>/tmp/pi-phoenix-deploy-broker.err.log</string>
+    <string>/Users/YOUR_USER/Library/Logs/pi-phoenix/deploy-broker.err.log</string>
   </dict>
 </plist>

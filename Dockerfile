@@ -65,7 +65,10 @@ COPY deploy/entrypoint.sh /usr/local/bin/phoenix-entrypoint.sh
 RUN chmod +x /usr/local/bin/phoenix-entrypoint.sh
 
 # Create non-root phoenix user with passwordless sudo inside the container.
-# Watchdog source under /app/packages/watchdog stays owned by root:root.
+# Image code (including /app/packages/watchdog) stays owned by root:root, but this is NOT an
+# isolation boundary: phoenix has NOPASSWD:ALL sudo, and deploy/entrypoint.sh runs
+# /app/runtime/data/init.sh as root on every boot. The Watchdog is crash supervision inside one
+# shared privilege boundary — see docs/agents/architecture.md and deploy-and-runtime.md.
 RUN groupadd --system --gid 1001 phoenix \
   && useradd --system --uid 1001 --gid phoenix --create-home --shell /bin/bash phoenix \
   && echo "phoenix ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/phoenix \

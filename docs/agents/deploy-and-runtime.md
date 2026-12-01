@@ -28,8 +28,10 @@ Check the reported slot and generation against the activation output. Watchdog c
   node deploy/host-deploy-broker.ts --approve <id> <digest>
   ```
 
-- The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in the host Git metadata directory. A commit SHA must be reachable from `origin/main` and match the actual checkout after the fast-forward. Restart any existing host broker watcher when upgrading so it uses the host approval workflow.
-- Host approvals run one deploy at a time. If the broker was forcibly terminated, inspect the current container and slot before removing the empty `phoenix-broker/deploy-active` directory under the host Git directory.
+- The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in `hostStateDir` (the host Git metadata directory, `phoenix-broker/`) and is never written to the bind-mounted queue, so nothing inside the container can rewrite it.
+- **Compose overlays are preserved.** Every `docker compose` call gets the files from `COMPOSE_FILE` as `-f` (or `composeFiles` when called as a library), in the order compose parses them. Recreating `phoenix` with only the base file would drop the Tailscale sidecar and publish host ports again (#110). Set the same `COMPOSE_FILE` for the broker process as you use manually.
+- **Requests are bounded at 64 KiB** (`MAX_REQUEST_BYTES`): an oversized `rebuild-request.json` is recorded as `rejected` and left in place instead of being parsed.
+- Host approvals run one deploy at a time via `phoenix-broker/deploy-active`. The lock records its owner PID; a lock whose PID is gone (host crash, `SIGKILL`) is recovered automatically on the next `--approve`, and an in-progress deploy is still refused. Only a lock directory with no owner file and a fresh mtime is treated as held.
 - With slot updates enabled, the broker preserves the previous slot, stages the new agent while the service is stopped, and checks readiness for the activated slot and generation. On failure it restores the prior slot and image, then waits for the restored worker before reporting a rollback.
 - Readiness requires a fresh heartbeat from the live worker in the expected slot and generation.
   An unreadable heartbeat fails readiness immediately. The watchdog gives an established worker
@@ -258,8 +260,15 @@ not as a sandbox.
 `docker-compose.yml` publishes `127.0.0.1:5901` (host) → container `5900`. From the host:
 
 ```bash
-ssh -L 5901:127.0.0.1:5901 <host>          # or: tailscale serve --tcp 5900 tcp://127.0.0.1:5901
+ssh -L 5901:127.0.0.1:5901 <host>
 vncviewer 127.0.0.1:5901                   # password: /app/runtime/data/desktop/vnc.pass
+```
+
+With the Tailscale overlay the `ports:` publish is reset to empty, so that host port does not exist.
+`phoenix` shares the sidecar's network namespace, so serve the loopback listener from the sidecar:
+
+```bash
+docker exec -it pi-phoenix-tailscale tailscale serve --tcp 5900 tcp://127.0.0.1:5900
 ```
 
 The host side is deliberately not 5900: macOS ships Screen Sharing on 5900, so publishing it fails

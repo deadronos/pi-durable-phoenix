@@ -10,11 +10,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
-  rmdirSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -54,8 +57,19 @@ export interface BrokerCommandRunner {
 
 export interface BrokerOptions {
   repoRoot: string;
+  /** Bind-mounted request/result queue. Writable from inside the container. */
   brokerDir: string;
-  hostStateDir?: string;
+  /**
+   * Host-only state (cooldown history, deploy lock). Required on purpose: falling back to
+   * `brokerDir` would let anything with container write access rewrite the cooldown history.
+   */
+  hostStateDir: string;
+  /**
+   * Compose files to pass as `-f` in order, mirroring how an overlay deployment was started
+   * (`docker compose -f docker-compose.yml -f docker-compose.tailscale.yml …`). Defaults to
+   * `COMPOSE_FILE` from the environment, then to "no -f", which makes compose read its defaults.
+   */
+  composeFiles?: string[];
   containerName?: string;
   approval?: HostApproval;
   allowedRefs?: string[];
@@ -139,14 +153,154 @@ function defaultRunner(): BrokerCommandRunner {
   };
 }
 
+/** A rebuild request is a small JSON object; anything bigger is not one. */
+export const MAX_REQUEST_BYTES = 64 * 1024;
+
+/**
+ * Read the request with a hard byte cap. The bound is enforced twice — on `fstat` size and on the
+ * bytes actually read — because the file can grow between the two (it is written by another process).
+ */
 function readRequest(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error("Deploy request must be a regular file.");
-    return readFileSync(fd, "utf8");
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Deploy request must be a regular file.");
+    if (stat.size > MAX_REQUEST_BYTES) {
+      throw new Error(`Deploy request is larger than ${String(MAX_REQUEST_BYTES)} bytes.`);
+    }
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_REQUEST_BYTES) + 1);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const chunk = readSync(fd, buffer, filled, buffer.length - filled, filled);
+      if (chunk === 0) break;
+      filled += chunk;
+    }
+    if (filled > MAX_REQUEST_BYTES) {
+      throw new Error(`Deploy request is larger than ${String(MAX_REQUEST_BYTES)} bytes.`);
+    }
+    return buffer.subarray(0, filled).toString("utf8");
   } finally {
     closeSync(fd);
   }
+}
+
+/**
+ * Compose files to reproduce the operator's own invocation. `COMPOSE_FILE` is how an overlay
+ * deployment (e.g. `docker-compose.tailscale.yml`) tells every `docker compose` call to include it;
+ * ignoring it here would recreate `phoenix` without the Tailscale sidecar and publish host ports.
+ */
+export function composeFilesFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = env.COMPOSE_FILE?.trim();
+  if (!raw) return [];
+  const separator =
+    env.COMPOSE_PATH_SEPARATOR?.trim() || (process.platform === "win32" ? ";" : ":");
+  return raw
+    .split(separator)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+export interface DeployLockOwner {
+  pid: number;
+  host?: string;
+  startedAt?: number;
+}
+
+export interface DeployLockOptions {
+  pid?: number;
+  /** Liveness probe for a recorded owner PID. Defaults to `process.kill(pid, 0)`. */
+  isAlive?: (pid: number) => boolean;
+  now?: () => number;
+  /** A lock directory with no owner file younger than this is treated as held, not stale. */
+  graceMs?: number;
+  host?: string;
+}
+
+export interface DeployLock {
+  path: string;
+  /** Set when a lock left behind by a dead process had to be removed. */
+  recoveredStaleOwner: DeployLockOwner | null;
+  release(): void;
+}
+
+function defaultIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readLockOwner(lockPath: string): DeployLockOwner | null {
+  try {
+    const parsed = JSON.parse(
+      readFileSync(join(lockPath, "owner.json"), "utf8"),
+    ) as DeployLockOwner;
+    if (typeof parsed?.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Take the single-deploy lock. `mkdir` is the atomic primitive (it fails with EEXIST for everyone
+ * but one caller), but a directory alone cannot tell a crashed deploy from a running one: the owner
+ * PID is written inside it, and a lock whose owner is gone is recovered instead of blocking every
+ * future deploy until someone notices (#110).
+ */
+export function acquireDeployLock(lockPath: string, options: DeployLockOptions = {}): DeployLock {
+  const pid = options.pid ?? process.pid;
+  const isAlive = options.isAlive ?? defaultIsAlive;
+  const now = options.now ?? Date.now;
+  const graceMs = options.graceMs ?? 10_000;
+  let recoveredStaleOwner: DeployLockOwner | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      mkdirSync(lockPath);
+      writeJsonAtomic(join(lockPath, "owner.json"), {
+        pid,
+        host: options.host ?? hostname(),
+        startedAt: now(),
+      });
+      return {
+        path: lockPath,
+        recoveredStaleOwner,
+        release() {
+          rmSync(lockPath, { recursive: true, force: true });
+        },
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      const owner = readLockOwner(lockPath);
+      if (owner !== null && isAlive(owner.pid)) {
+        throw new Error(
+          `Another deploy (pid ${String(owner.pid)} on ${owner.host ?? "this host"}) holds ${lockPath}.`,
+          { cause: error },
+        );
+      }
+      let ageMs = Number.POSITIVE_INFINITY;
+      try {
+        ageMs = now() - statSync(lockPath).mtimeMs;
+      } catch {
+        // Vanished between EEXIST and stat: the owner released it, retry the mkdir.
+      }
+      if (owner === null && ageMs < graceMs) {
+        throw new Error(`${lockPath} is held but its owner file is not written yet.`, {
+          cause: error,
+        });
+      }
+      // Owner is gone (or never recorded, past the grace window): drop it and retry once.
+      recoveredStaleOwner = owner;
+      rmSync(lockPath, { recursive: true, force: true });
+    }
+  }
+  throw new Error(`Could not acquire ${lockPath}; another deploy won the race.`);
 }
 
 function requestDigest(content: string): string {
@@ -165,7 +319,7 @@ function isSlot(value: unknown): value is SlotName {
 }
 
 function recordResult(options: BrokerOptions, result: BrokerRebuildResult): void {
-  const historyDir = options.hostStateDir ?? options.brokerDir;
+  const historyDir = options.hostStateDir;
   mkdirSync(historyDir, { recursive: true });
   appendFileSync(join(historyDir, "broker-history.jsonl"), `${JSON.stringify(result)}\n`, "utf8");
   writeJsonAtomic(join(options.brokerDir, "rebuild-result.json"), result);
@@ -203,6 +357,12 @@ export async function processPendingRebuild(
     return null;
   }
 
+  if (typeof options.hostStateDir !== "string" || options.hostStateDir.trim() === "") {
+    throw new Error(
+      "hostStateDir is required: cooldown history must not fall back to the container-writable broker queue.",
+    );
+  }
+
   const now = options.now ?? Date.now;
   const runner = options.runner ?? defaultRunner();
   const containerName = options.containerName ?? "pi-phoenix";
@@ -211,7 +371,22 @@ export async function processPendingRebuild(
   const cooldownMs = options.cooldownMs ?? 60_000;
   const healthTimeoutMs = options.healthTimeoutMs ?? 45_000;
 
-  const requested = readRequest(requestPath);
+  let requested: string;
+  try {
+    requested = readRequest(requestPath);
+  } catch (error) {
+    // An oversized or unreadable request is refused, not processed, and the file is left alone
+    // so the owner can inspect it.
+    const res: BrokerRebuildResult = {
+      id: `rejected-${String(now())}`,
+      status: "rejected",
+      ref: "",
+      summary: `Request rejected: ${error instanceof Error ? error.message : String(error)}`,
+      completedAt: now(),
+    };
+    recordResult(options, res);
+    return res;
+  }
   if (requestDigest(requested) !== options.approval.digest) return null;
   let req: BrokerRebuildRequest;
   try {
@@ -269,7 +444,7 @@ export async function processPendingRebuild(
     return reject("Request rejected: stale request exceeded maxAgeMs.");
   }
 
-  const lastBuildAt = readLastSuccessTimestamp(options.hostStateDir ?? options.brokerDir);
+  const lastBuildAt = readLastSuccessTimestamp(options.hostStateDir);
   if (lastBuildAt > 0 && now() - lastBuildAt < cooldownMs) {
     return reject(`Request rejected: rebuild cooldown (${Math.round(cooldownMs / 1000)}s) active.`);
   }
@@ -330,8 +505,13 @@ export async function processPendingRebuild(
     );
   }
 
+  const composeFiles = options.composeFiles ?? composeFilesFromEnv();
   const compose = (...args: string[]) =>
-    runner.exec("docker", ["compose", ...args], options.repoRoot);
+    runner.exec(
+      "docker",
+      ["compose", ...composeFiles.flatMap((file) => ["-f", file]), ...args],
+      options.repoRoot,
+    );
   const bootstrap = (...args: string[]) =>
     readSlotResult(
       compose(
@@ -463,12 +643,12 @@ if (isMain) {
       }).trim();
       const hostStateDir = join(gitDir, "phoenix-broker");
       mkdirSync(hostStateDir, { recursive: true });
-      const lock = join(hostStateDir, "deploy-active");
-      try {
-        mkdirSync(lock);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        throw new Error(`Another deploy holds ${lock}.`, { cause: error });
+      const lock = acquireDeployLock(join(hostStateDir, "deploy-active"));
+      if (lock.recoveredStaleOwner !== null) {
+        const owner = lock.recoveredStaleOwner;
+        console.error(
+          `[deploy-broker] Recovered a stale deploy lock left by pid ${String(owner.pid)}.`,
+        );
       }
       let result: BrokerRebuildResult | null;
       try {
@@ -478,9 +658,10 @@ if (isMain) {
           hostStateDir,
           allowedRefs,
           approval,
+          composeFiles: composeFilesFromEnv(),
         });
       } finally {
-        rmdirSync(lock);
+        lock.release();
       }
       if (!result) {
         console.error("[deploy-broker] No pending request matches the approved ID and digest.");
