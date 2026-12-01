@@ -105,6 +105,7 @@ import {
 } from "./skills.ts";
 import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
+import { createUntrustedExtension } from "./untrusted.ts";
 import { originEntry } from "./control-ui-provenance.ts";
 
 export interface UsageSnapshot {
@@ -469,6 +470,7 @@ export async function createPhoenixRuntime(
   // would add durable writes to every single call, which is not worth a diagnostic metric.
   const toolCounters: ToolUsageState = { calls: {}, nested: {}, updatedAt: 0 };
   const loopGuard = createLoopGuardExtension(configStore);
+  const untrusted = createUntrustedExtension(configStore);
 
   const toolUsageExtension = defineExtension({
     name: "phoenix-tool-usage",
@@ -494,6 +496,7 @@ export async function createPhoenixRuntime(
     skillsExtension,
     toolUsageExtension,
     loopGuard.extension,
+    untrusted.extension,
     toolSearchExt,
     approvalExt,
   ];

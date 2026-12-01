@@ -233,7 +233,12 @@ rl.on("line", (line) => {
 
       const reply = await runtime.prompt("Add 17 and 25", { requestId: "mcp-1" });
       assert.equal(reply, "The sum is 42.");
-      assert.equal(seenOutputs[0], "42");
+      // MCP output is external: since #61 it arrives inside the untrusted fence, so the value is
+      // present but no longer the whole string.
+      assert.match(
+        seenOutputs[0] ?? "",
+        /\[untrusted content begin tool=mcp__math_test__add_ints fetched=[^\]]+\]\n42\n\[untrusted content end\]/,
+      );
 
       store.update((prev) => ({
         ...prev,
