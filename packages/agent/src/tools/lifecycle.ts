@@ -441,6 +441,12 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
             "Reuse the warm worker conversation (agent:main:subagent-worker) instead of creating a new session — cheaper, but serial.",
         }),
       ),
+      readOnly: opt(
+        bool({
+          description:
+            "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing. Do not set it for tasks that edit files or request a swap.",
+        }),
+      ),
     }),
     execute: async (args) => {
       if (sessionsApi === undefined) {
@@ -482,6 +488,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           ...(args.budgetTokens !== undefined ? { budgetTokens: args.budgetTokens } : {}),
           ...(args.usdBudget !== undefined ? { usdBudget: args.usdBudget } : {}),
           ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
+          ...(args.readOnly === true ? { readOnly: true } : {}),
         });
         return {
           output: [

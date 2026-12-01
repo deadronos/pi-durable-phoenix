@@ -85,6 +85,12 @@ export interface SpawnSessionInput {
   budgetTokens?: number;
   usdBudget?: number;
   maxTurns?: number;
+  /**
+   * The task does not write to the staging slot, so this session skips the global write lease and can
+   * run alongside other read-only sessions (#101). Reviews, research and lookups qualify; anything
+   * that edits files or requests a swap does not.
+   */
+  readOnly?: boolean;
 }
 
 /** `chat-<slug>`, then `chat-<slug>-2`, … within the persisted key pattern. */
@@ -265,7 +271,12 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             return COMPLETED;
           }
 
-          if (await leaseHeldByOther(tx, lease.lease, sessions, record.key, now)) {
+          // Read-only workers never take the write lease: the lease stops two *writers* colliding, and
+          // serialising pure readers is why "parallel" reviews ran one at a time (#101).
+          if (
+            record.readOnly !== true &&
+            (await leaseHeldByOther(tx, lease.lease, sessions, record.key, now))
+          ) {
             record.state = "waiting";
             record.lastError = `waiting for the staging lease held by ${lease.lease.holder ?? "another session"}`;
             record.updatedAt = now;
@@ -286,12 +297,14 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key: runKey },
           });
-          lease.lease = {
-            holder: record.key,
-            acquiredAt: lease.lease.holder === record.key ? lease.lease.acquiredAt : now,
-            renewedAt: now,
-            expiresAt: now + LEASE_TTL_MS,
-          };
+          if (record.readOnly !== true) {
+            lease.lease = {
+              holder: record.key,
+              acquiredAt: lease.lease.holder === record.key ? lease.lease.acquiredAt : now,
+              renewedAt: now,
+              expiresAt: now + LEASE_TTL_MS,
+            };
+          }
           record.state = "running";
           record.lastError = null;
           record.updatedAt = now;
@@ -304,72 +317,94 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
       },
 
       afterRun: async (task, runtime, context) => {
-        // A steer admitted just before the run ended can start a follow-up in the same worker.
-        // Include that ordinary work in the staging lease lifetime as well.
-        const worker = await runtime.conversation(runtime.conversationId, context);
-        await worker?.waitForIdle(context);
-        const current = (await runtime.snapshot(SessionsDoc, context))?.sessions[task.input.key];
-        const conversationId = current?.conversationId ?? runtime.conversationId;
-        const settledState = await runtime.readSignal(
-          SubmissionSettled,
-          task.state.checkpoint.key,
-          context,
-        );
-        let summary = "Run did not settle before the task resumed";
-        let failed = true;
-        if (settledState?.kind === "value") {
-          const settled = settledState.value;
-          if (settled.status === "done" && settled.type === "input") {
-            failed = false;
-            summary =
-              settled.answer === undefined
-                ? ""
-                : await deps.readAssistantText(conversationId, settled.answer, context);
-          } else if (settled.status === "unanswered") {
-            summary = `Run ended unanswered (${settled.reason})`;
+        try {
+          // A steer admitted just before the run ended can start a follow-up in the same worker.
+          // Include that ordinary work in the staging lease lifetime as well.
+          const worker = await runtime.conversation(runtime.conversationId, context);
+          await worker?.waitForIdle(context);
+          const current = (await runtime.snapshot(SessionsDoc, context))?.sessions[task.input.key];
+          const conversationId = current?.conversationId ?? runtime.conversationId;
+          const settledState = await runtime.readSignal(
+            SubmissionSettled,
+            task.state.checkpoint.key,
+            context,
+          );
+          let summary = "Run did not settle before the task resumed";
+          let failed = true;
+          if (settledState?.kind === "value") {
+            const settled = settledState.value;
+            if (settled.status === "done" && settled.type === "input") {
+              failed = false;
+              summary =
+                settled.answer === undefined
+                  ? ""
+                  : await deps.readAssistantText(conversationId, settled.answer, context);
+            } else if (settled.status === "unanswered") {
+              summary = `Run ended unanswered (${settled.reason})`;
+            }
           }
-        }
 
-        const usageState = await runtime.snapshot(UsageDoc, conversationId, context);
-        const totals = usageTotals(usageState as Parameters<typeof usageTotals>[0]);
-        const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
-        const taskId = String(runtime.taskId);
-        let settledKey: string | undefined;
-        await runtime.commit(async (tx) => {
-          const sessions = await tx.doc(SessionsDoc);
-          const record = sessions.sessions[task.input.key];
-          if (record?.taskId !== taskId) return COMPLETED;
-          const lease = await tx.doc(SessionLeaseDoc);
-          // Old runtimes stored accounting before settling. Their persisted report is recovered at boot.
-          if (!isActive(record.state)) {
+          const usageState = await runtime.snapshot(UsageDoc, conversationId, context);
+          const totals = usageTotals(usageState as Parameters<typeof usageTotals>[0]);
+          const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
+          const taskId = String(runtime.taskId);
+          let settledKey: string | undefined;
+          await runtime.commit(async (tx) => {
+            const sessions = await tx.doc(SessionsDoc);
+            const record = sessions.sessions[task.input.key];
+            if (record?.taskId !== taskId) return COMPLETED;
+            const lease = await tx.doc(SessionLeaseDoc);
+            // Old runtimes stored accounting before settling. Their persisted report is recovered at boot.
+            if (!isActive(record.state)) {
+              releaseLease(lease, record.key);
+              return COMPLETED;
+            }
+            const now = runtime.now();
+            const report: SubagentReport = {
+              id: `${record.key}:task:${taskId}`,
+              key: record.key,
+              status: failed ? "failed" : "done",
+              summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
+              createdAt: now,
+              deliveredAt: null,
+            };
+            await admitReport(tx, main, report, now);
+            record.state = report.status;
+            normalizeSessionPhase(record);
+            record.turns += 1;
+            record.usedTokens = totals.tokens;
+            record.costUsd = totals.costUsd;
+            record.costKnown = totals.costKnown;
+            record.lastSummary = report.summary;
+            record.lastError = failed ? report.summary : null;
+            record.updatedAt = now;
             releaseLease(lease, record.key);
+            settledKey = record.key;
             return COMPLETED;
+          }, context);
+          if (settledKey !== undefined && deps.afterSettled !== undefined) {
+            await deps.afterSettled(settledKey);
           }
-          const now = runtime.now();
-          const report: SubagentReport = {
-            id: `${record.key}:task:${taskId}`,
-            key: record.key,
-            status: failed ? "failed" : "done",
-            summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
-            createdAt: now,
-            deliveredAt: null,
-          };
-          await admitReport(tx, main, report, now);
-          record.state = report.status;
-          normalizeSessionPhase(record);
-          record.turns += 1;
-          record.usedTokens = totals.tokens;
-          record.costUsd = totals.costUsd;
-          record.costKnown = totals.costKnown;
-          record.lastSummary = report.summary;
-          record.lastError = failed ? report.summary : null;
-          record.updatedAt = now;
-          releaseLease(lease, record.key);
-          settledKey = record.key;
-          return COMPLETED;
-        }, context);
-        if (settledKey !== undefined && deps.afterSettled !== undefined) {
-          await deps.afterSettled(settledKey);
+        } catch (err) {
+          // The worker already did the work. If settling throws, the run must still be accounted for
+          // and the lease released, or the session parks at `running` with turns=0 holding the lease
+          // until TTL expiry — exactly what the desktop-demo session did (#101).
+          const message = err instanceof Error ? err.message : String(err);
+          await runtime
+            .commit(async (tx) => {
+              const sessions = await tx.doc(SessionsDoc);
+              const record = sessions.sessions[task.input.key];
+              if (record === undefined) return;
+              const lease = await tx.doc(SessionLeaseDoc);
+              record.turns += 1;
+              record.state = "failed";
+              record.lastError = `Settle failed: ${message}`.slice(0, 400);
+              record.lastSummary = record.lastError;
+              record.updatedAt = runtime.now();
+              releaseLease(lease, record.key);
+            }, context)
+            .catch(() => undefined);
+          throw err;
         }
       },
     },
@@ -623,6 +658,7 @@ export class SessionManager {
         budgetTokens: input.budgetTokens ?? null,
         usdBudget: input.usdBudget ?? null,
         maxTurns: input.maxTurns ?? null,
+        ...(input.readOnly === true ? { readOnly: true } : {}),
         usedTokens: 0,
         costUsd: 0,
         costKnown: true,
