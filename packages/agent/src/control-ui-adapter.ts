@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   CONTROL_UI_SOCKET_NAME,
   isControlUiSessionKey,
+  normalizeControlUiActionRequest,
   normalizeControlUiPromptRequest,
   normalizeControlUiSessionCreateRequest,
   normalizeControlUiTranscriptRequest,
@@ -22,8 +23,12 @@ type AdapterRuntime = Pick<
   | "controlUiSnapshot"
   | "controlUiTranscript"
   | "controlUiObserve"
+  | "controlUiSessionConversationId"
   | "createChatSession"
   | "enqueueControlUiPrompt"
+  | "abort"
+  | "compact"
+  | "resolveApproval"
 > & { config: Pick<PhoenixRuntime["config"], "dataDir"> };
 
 type Body = { ok: true; value: unknown } | { ok: false; status: number; error: string };
@@ -211,6 +216,74 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
           return;
         }
         json(res, 202, await runtime.enqueueControlUiPrompt(request));
+        return;
+      }
+      const actionMatch = /^\/v1\/sessions\/([^/]+)\/actions\/(steer|abort|compact)$/.exec(path);
+      if (actionMatch !== null) {
+        let key = "";
+        try {
+          key = decodeURIComponent(actionMatch[1] ?? "");
+        } catch {
+          // Rejected below.
+        }
+        if (!isControlUiSessionKey(key)) {
+          json(res, 400, { error: "Invalid session key" });
+          return;
+        }
+        const conversationId = await runtime.controlUiSessionConversationId(key);
+        if (conversationId === undefined) {
+          json(res, 404, { error: "Unknown session" });
+          return;
+        }
+        if (actionMatch[2] === "steer") {
+          const request = normalizeControlUiPromptRequest(key, body.value);
+          if (request === undefined) {
+            json(res, 400, { error: "Invalid steer request" });
+            return;
+          }
+          json(res, 202, await runtime.enqueueControlUiPrompt({ ...request, mode: "steer" }));
+          return;
+        }
+        const action = normalizeControlUiActionRequest(body.value);
+        if (action?.action === "abort") {
+          await runtime.abort(conversationId);
+          json(res, 200, { ok: true });
+          return;
+        }
+        if (action?.action === "compact") {
+          json(res, 200, {
+            ok: true,
+            result: await runtime.compact(action.instructions, conversationId),
+          });
+          return;
+        }
+        json(res, 400, { error: "Invalid session action" });
+        return;
+      }
+      const approvalMatch = /^\/v1\/approvals\/([^/]+)$/.exec(path);
+      if (approvalMatch !== null) {
+        let requestId = "";
+        try {
+          requestId = decodeURIComponent(approvalMatch[1] ?? "");
+        } catch {
+          // Rejected below.
+        }
+        const action = normalizeControlUiActionRequest(body.value, requestId);
+        if (action?.action !== "approve") {
+          json(res, 400, { error: "Invalid approval decision" });
+          return;
+        }
+        const result = await runtime.resolveApproval(
+          action.requestId,
+          action.allow,
+          action.actor,
+          action.reason,
+        );
+        if (!result.ok) {
+          json(res, 409, { error: result.summary ?? "Approval could not be resolved" });
+          return;
+        }
+        json(res, 200, result);
         return;
       }
       missing(res);

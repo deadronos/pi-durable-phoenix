@@ -79,7 +79,7 @@ export type ControlUiSessionCreateRequest = { title?: string };
 export type ControlUiActionRequest =
   | { action: "abort" }
   | { action: "compact"; instructions?: string }
-  | { action: "approve"; requestId: string; allow: boolean; reason?: string };
+  | { action: "approve"; requestId: string; allow: boolean; actor: string; reason?: string };
 
 /** One browser prompt admitted into a conversation, kept for dedupe and mirroring. */
 export type ControlUiPromptRecord = {
@@ -148,7 +148,8 @@ export function normalizeControlUiActionRequest(
 ): ControlUiActionRequest | undefined {
   const body =
     typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
-  const action = body.action;
+  // Approval decisions are scoped by the route, so the body may omit the action.
+  const action = body.action ?? (requestId === undefined ? undefined : "approve");
   if (action === "abort") return { action: "abort" };
   if (action === "compact") {
     const instructions =
@@ -158,12 +159,20 @@ export function normalizeControlUiActionRequest(
     return instructions === undefined ? { action: "compact" } : { action: "compact", instructions };
   }
   if (action === "approve") {
-    if (!isControlUiRequestId(requestId) || typeof body.allow !== "boolean") return undefined;
+    if (
+      !isControlUiRequestId(requestId) ||
+      typeof body.allow !== "boolean" ||
+      typeof body.actor !== "string" ||
+      body.actor.trim() === "" ||
+      body.actor.length > 128
+    ) {
+      return undefined;
+    }
     const reason =
       typeof body.reason === "string" && body.reason.trim() !== "" ? body.reason : undefined;
     return reason === undefined
-      ? { action: "approve", requestId, allow: body.allow }
-      : { action: "approve", requestId, allow: body.allow, reason };
+      ? { action: "approve", requestId, allow: body.allow, actor: body.actor }
+      : { action: "approve", requestId, allow: body.allow, actor: body.actor, reason };
   }
   return undefined;
 }

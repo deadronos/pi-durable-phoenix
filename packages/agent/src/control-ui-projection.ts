@@ -4,6 +4,7 @@ import {
   AgentDoc,
   CompactionEntry,
   type Conversation,
+  type ConversationId,
   type ConversationView,
   type EntryId,
   type EntryRecord,
@@ -248,11 +249,11 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         sessionsRead: true,
         transcriptRead: true,
         events: true,
-        prompts: false,
-        steer: false,
-        cancel: false,
-        compact: false,
-        approvals: false,
+        prompts: true,
+        steer: true,
+        cancel: true,
+        compact: true,
+        approvals: true,
       };
     },
 
@@ -264,6 +265,10 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
       ]);
       return buildSnapshot(records, { usage, live, model: agent?.model });
+    },
+
+    async controlUiSessionConversationId(key: string): Promise<ConversationId | undefined> {
+      return (await conversationFor(key))?.id;
     },
 
     async controlUiTranscript(

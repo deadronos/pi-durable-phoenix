@@ -127,3 +127,40 @@ it("admits an independent chat prompt to its own conversation", async (t) => {
     "Shared Main stays untouched",
   );
 });
+
+it("admits an explicit steer and reports the mutation capabilities", async (t) => {
+  const { runtime } = await boot(t);
+  assert.deepEqual(runtime.controlUiCapabilities(), {
+    sessionsRead: true,
+    transcriptRead: true,
+    events: true,
+    prompts: true,
+    steer: true,
+    cancel: true,
+    compact: true,
+    approvals: true,
+  });
+
+  await runtime.enqueueControlUiPrompt({
+    sessionKey: MAIN_SESSION_KEY,
+    requestId: "web:steer-1",
+    text: "Steer toward the deploy logs",
+    mode: "steer",
+  });
+  await waitForSettled(runtime, "web:steer-1");
+  assert.equal(
+    (await transcriptTexts(runtime, MAIN_SESSION_KEY)).filter(
+      (text) => text === "Steer toward the deploy logs",
+    ).length,
+    1,
+  );
+  await assert.rejects(
+    runtime.enqueueControlUiPrompt({
+      sessionKey: "agent:main:chat-missing",
+      requestId: "web:missing-1",
+      text: "Nowhere",
+      mode: "followUp",
+    }),
+    /Unknown session/,
+  );
+});

@@ -88,12 +88,26 @@ describe("Control UI chat contract", () => {
     assert.deepEqual(normalizeControlUiActionRequest({ action: "abort" }, "web:1"), {
       action: "abort",
     });
-    assert.deepEqual(normalizeControlUiActionRequest({ action: "approve", allow: true }, "ap:1"), {
+    assert.deepEqual(
+      normalizeControlUiActionRequest({ action: "approve", allow: true, actor: "owner" }, "ap:1"),
+      {
+        action: "approve",
+        requestId: "ap:1",
+        allow: true,
+        actor: "owner",
+      },
+    );
+    assert.deepEqual(normalizeControlUiActionRequest({ allow: true, actor: "owner" }, "ap:1"), {
       action: "approve",
       requestId: "ap:1",
       allow: true,
+      actor: "owner",
     });
-    assert.equal(normalizeControlUiActionRequest({ action: "approve", allow: true }), undefined);
+    assert.equal(normalizeControlUiActionRequest({ allow: true }, "ap:1"), undefined);
+    assert.equal(
+      normalizeControlUiActionRequest({ action: "approve", allow: true, actor: "owner" }),
+      undefined,
+    );
     assert.equal(normalizeControlUiActionRequest({ action: "reject" }, "ap:1"), undefined);
   });
 });
