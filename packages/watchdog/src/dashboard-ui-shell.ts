@@ -148,11 +148,39 @@ export function renderDashboardShell(): string {
         </section>
 
       <section class="route-view container" id="route-chat" data-route-view="chat" aria-label="Chat" hidden>
-        <header><div class="brand"><h1>Chat</h1></div></header>
-        <section class="card">
-          <p class="muted">Browser chat is unavailable during the read-only phase. <a href="#route-sessions" data-route="sessions">Open Sessions</a> to view activity and transcripts.</p>
-          <button type="button" disabled>Chat unavailable</button>
-        </section>
+        <header>
+          <div class="brand"><h1>Chat</h1><span class="pill" id="chat-scope">Shared Main</span></div>
+          <div class="panel-header-controls">
+            <div class="field">
+              <label for="chat-session-select">Conversation</label>
+              <select id="chat-session-select"></select>
+            </div>
+            <button type="button" id="chat-new-session">New session</button>
+            <button type="button" id="chat-refresh">Refresh</button>
+          </div>
+        </header>
+        <p id="chat-status" class="muted session-status" role="status" aria-live="polite"></p>
+        <p id="chat-capability-note" class="muted">Chat needs the agent control adapter. <a href="#route-sessions" data-route="sessions">Open Sessions</a> to view activity and transcripts.</p>
+        <div class="chat-layout">
+          <section class="chat-thread" aria-label="Conversation">
+            <p id="chat-connection" class="muted session-status" role="status" aria-live="polite"></p>
+            <ol class="session-transcript" id="chat-transcript" aria-label="Messages"></ol>
+            <div id="chat-live" class="session-live" role="status" aria-live="polite"></div>
+            <form id="chat-composer" class="chat-composer" hidden>
+              <label for="chat-input">Message</label>
+              <textarea id="chat-input" rows="3" autocomplete="off" placeholder="Enter to send, Shift+Enter for a new line"></textarea>
+              <div class="panel-header-controls">
+                <button type="submit" id="chat-send" class="primary">Send</button>
+                <button type="button" id="chat-steer" disabled>Steer</button>
+                <button type="button" id="chat-stop" disabled>Stop</button>
+                <button type="button" id="chat-compact" disabled>Compact</button>
+                <button type="button" id="chat-approve" disabled>Approve</button>
+                <button type="button" id="chat-deny" disabled>Deny</button>
+                <span id="chat-draft-note" class="muted" role="status" aria-live="polite"></span>
+              </div>
+            </form>
+          </section>
+        </div>
       </section>
 
       <section class="route-view container" id="route-sessions" data-route-view="sessions" aria-label="Sessions" hidden>

@@ -204,12 +204,19 @@ export function isControlUiSessionKey(key: string): boolean {
   return /^agent:[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9-]{0,71}$/.test(key);
 }
 
+export type ControlUiPendingApproval = {
+  requestId: string;
+  toolName: string;
+  summary: string;
+};
+
 export type ControlUiLive = {
   status: "idle" | "running" | "waiting" | "retrying" | "compacting" | "approval";
   turn?: number;
   attempt?: number;
   retryAt?: number;
   error?: string;
+  approvals?: ControlUiPendingApproval[];
   tools: {
     name: string;
     status: "pending" | "running" | "sleeping" | "waiting" | "done";

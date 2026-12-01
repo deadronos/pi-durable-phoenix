@@ -1279,12 +1279,30 @@ describe("Control UI Shell Contract", () => {
     }
   });
 
-  it("keeps Chat and Automations unavailable and provides a read-only Sessions workspace", () => {
+  it("provides the Chat workspace and keeps Automations unavailable", () => {
     const html = renderDashboardHtml();
     const chat = routeHtml(html, "chat");
-    assert.match(chat, /read-only/);
-    assert.match(chat, /href="#route-sessions"/);
-    assert.match(chat, /disabled/);
+    assert.doesNotMatch(chat, /read-only/);
+    for (const id of [
+      "chat-session-select",
+      "chat-new-session",
+      "chat-transcript",
+      "chat-live",
+      "chat-composer",
+      "chat-input",
+      "chat-send",
+      "chat-steer",
+      "chat-stop",
+      "chat-compact",
+      "chat-approve",
+      "chat-deny",
+      "chat-draft-note",
+      "chat-capability-note",
+    ]) {
+      assert.match(chat, new RegExp(`id="${id}"`));
+    }
+    assert.match(chat, /Shift\+Enter/);
+    assert.match(chat, /aria-live="polite"/);
     const automations = routeHtml(html, "automations");
     assert.match(automations, /disabled/);
     assert.match(automations, /agent control adapter unavailable/);
@@ -1437,6 +1455,42 @@ describe("Control UI Shell Contract", () => {
     assert.match(el("sessions-filter-status").textContent, /No sessions recorded/);
     assert.equal(el("sessions-list").children.length, 0);
     await view.setActive(false);
+  });
+
+  it("gates chat controls on capabilities and sends durable prompts", () => {
+    const client = renderDashboardClient();
+    const chat = clientFunctions("function createChatView(", "const chatView =");
+    assert.match(chat, /"agent:main:main"/);
+    assert.match(chat, /"Shared Main"/);
+    assert.match(chat, /flags\.prompts/);
+    assert.match(chat, /flags\.steer/);
+    assert.match(chat, /flags\.cancel/);
+    assert.match(chat, /flags\.compact/);
+    assert.match(chat, /flags\.approvals/);
+    assert.match(chat, /baseUrl \+ "\/sessions", \{/);
+    assert.match(chat, /\/prompt/);
+    assert.match(chat, /\/actions\/steer/);
+    assert.match(chat, /\/actions\/abort/);
+    assert.match(chat, /\/actions\/compact/);
+    assert.match(chat, /\/approvals\//);
+    assert.match(chat, /mode: mode === "steer" \? "steer" : "followUp"/);
+    assert.match(chat, /event\.shiftKey/);
+    assert.match(chat, /enterSends/);
+    assert.match(chat, /preserveDrafts/);
+    assert.match(chat, /expandToolOutput/);
+    assert.match(chat, /showToolActivity/);
+    assert.match(chat, /DRAFT_STORAGE_KEY/);
+    assert.match(chat, /new EventSource\(url\)/);
+    assert.match(chat, /requestId/);
+    assert.match(client, /chatView\.setActive\(route === "chat"\)/);
+  });
+
+  it("defaults the chat workspace to Shared Main and reasoning off", () => {
+    const client = renderDashboardClient();
+    assert.match(client, /showReasoning: false/);
+    const chat = clientFunctions("function createChatView(", "const chatView =");
+    assert.match(chat, /const MAIN_KEY = "agent:main:main"/);
+    assert.match(chat, /session\.key === MAIN_KEY \? "Shared Main"/);
   });
 
   it("persists normalized chat presentation defaults", () => {

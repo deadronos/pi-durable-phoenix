@@ -50,7 +50,7 @@ export function renderDashboardSessionsClient(): string {
         function validSession(item) {
           return item && isText(item.key) && item.key.length > 0 && item.key.isWellFormed() &&
             isText(item.title) &&
-            ["main", "worker", "task"].includes(item.kind) &&
+            ["main", "worker", "task", "chat"].includes(item.kind) &&
             ["idle", "running", "waiting", "done", "failed", "archived"].includes(item.state) &&
             [null, "awaiting-run"].includes(item.phase) &&
             nullable(item.model, (model) => model && isText(model.provider) && isText(model.modelId)) &&
