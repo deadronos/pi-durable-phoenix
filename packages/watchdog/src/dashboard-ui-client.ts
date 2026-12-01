@@ -52,17 +52,43 @@ export function renderDashboardClient(): string {
         return [];
       }
 
-      function workspaceModeForRegions(regions) {
-        const collapsed = new Set(regions);
-        if (COLLAPSIBLE_REGIONS.every((region) => collapsed.has(region))) return "focus";
-        if (
-          !collapsed.has("primary-rail") &&
-          collapsed.has("context-rail") &&
-          collapsed.has("runtime-inspector")
-        ) {
-          return "compact";
+      function normalizeWorkspacePresentation(regions) {
+        const collapsed = new Set(
+          (Array.isArray(regions)
+            ? Array.from(new Set(regions.filter((item) => typeof item === "string")))
+            : []
+          ).filter((region) => COLLAPSIBLE_REGIONS.includes(region)),
+        );
+        const candidates = [
+          { mode: "expanded", collapsedRegions: [] },
+          { mode: "compact", collapsedRegions: ["context-rail", "runtime-inspector"] },
+          { mode: "focus", collapsedRegions: [...COLLAPSIBLE_REGIONS] },
+        ];
+        let nearest = candidates[0];
+        let nearestDistance = Number.POSITIVE_INFINITY;
+        let nearestCoverage = -1;
+        for (const candidate of candidates) {
+          const candidateRegions = new Set(candidate.collapsedRegions);
+          const distance =
+            COLLAPSIBLE_REGIONS.filter(
+              (region) => collapsed.has(region) !== candidateRegions.has(region),
+            ).length;
+          const coverage = COLLAPSIBLE_REGIONS.filter(
+            (region) => collapsed.has(region) && candidateRegions.has(region),
+          ).length;
+          if (
+            distance < nearestDistance ||
+            (distance === nearestDistance && coverage > nearestCoverage)
+          ) {
+            nearest = candidate;
+            nearestDistance = distance;
+            nearestCoverage = coverage;
+          }
         }
-        return "expanded";
+        return {
+          mode: nearest.mode,
+          collapsedRegions: [...nearest.collapsedRegions],
+        };
       }
 
       function renderAsyncState(target, state, safeMessage) {
@@ -138,14 +164,15 @@ export function renderDashboardClient(): string {
           const storedCollapsedRegions = normalizedStrings(parsed.collapsedRegions).filter(
             (region) => COLLAPSIBLE_REGIONS.includes(region),
           );
-          const collapsedRegions = Array.isArray(parsed.collapsedRegions)
+          const requestedRegions = Array.isArray(parsed.collapsedRegions)
             ? storedCollapsedRegions
             : regionsForWorkspaceMode(mode);
+          const presentation = normalizeWorkspacePresentation(requestedRegions);
           return {
             version: PREFERENCE_VERSION,
             theme: THEMES.includes(parsed.theme) ? parsed.theme : defaults.theme,
-            mode: workspaceModeForRegions(collapsedRegions),
-            collapsedRegions,
+            mode: presentation.mode,
+            collapsedRegions: presentation.collapsedRegions,
             collapsedPanels: normalizedStrings(parsed.collapsedPanels).filter((panel) =>
               COLLAPSIBLE_PANELS.includes(panel),
             ),
@@ -200,12 +227,6 @@ export function renderDashboardClient(): string {
           const activeRegion = target?.contains(document.activeElement) ? region : "";
           if (target) {
             target.hidden = collapsed;
-            target.removeAttribute("role");
-            target.removeAttribute("aria-modal");
-            if (usesMobileSheet && mobileOpen) {
-              target.setAttribute("role", "dialog");
-              target.setAttribute("aria-modal", "true");
-            }
           }
           for (const control of document.querySelectorAll('[data-collapse-region="' + region + '"]')) {
             control.setAttribute("aria-expanded", String(!collapsed));
@@ -244,20 +265,7 @@ export function renderDashboardClient(): string {
           }
         }
 
-        const isModalOpen = mobileOpenRegion !== null;
-        const workspace = document.querySelector(".control-ui-workspace");
-        if (workspace) {
-          workspace.inert = isModalOpen;
-          if (isModalOpen) workspace.setAttribute("aria-hidden", "true");
-          else workspace.removeAttribute("aria-hidden");
-        }
-        const backdrop = document.querySelector("[data-close-mobile-sheets]");
-        if (backdrop) backdrop.hidden = !isModalOpen;
-        if (isModalOpen) {
-          document.body.style.overflow = "hidden";
-        } else {
-          document.body.style.removeProperty("overflow");
-        }
+        syncModalShellState();
 
         applyChatDefaults();
       }
@@ -281,6 +289,48 @@ export function renderDashboardClient(): string {
         preferences.chatDefaults[key] =
           control.type === "checkbox" ? control.checked : control.value;
         savePreferences();
+      }
+
+      function syncModalShellState() {
+        const isModalOpen = mobileOpenRegion !== null;
+        const primary = document.getElementById("primary-rail");
+        const context = document.getElementById("context-rail");
+        const inspector = document.getElementById("runtime-inspector");
+        const workspace = document.querySelector(".control-ui-workspace");
+        const secondary = document.querySelector(".secondary-rails");
+        const setBackgroundState = (target, isBackground) => {
+          if (!target) return;
+          target.inert = isBackground;
+          if (isBackground) target.setAttribute("aria-hidden", "true");
+          else target.removeAttribute("aria-hidden");
+        };
+        const setDialogState = (target, isActiveSheet) => {
+          if (!target) return;
+          if (isActiveSheet) {
+            target.setAttribute("role", "dialog");
+            target.setAttribute("aria-modal", "true");
+          } else {
+            target.removeAttribute("role");
+            target.removeAttribute("aria-modal");
+          }
+        };
+
+        setBackgroundState(primary, isModalOpen && mobileOpenRegion !== "primary-rail");
+        setBackgroundState(workspace, isModalOpen);
+        setBackgroundState(secondary, isModalOpen && mobileOpenRegion === "primary-rail");
+        setBackgroundState(context, isModalOpen && mobileOpenRegion !== "context-rail");
+        setBackgroundState(inspector, isModalOpen && mobileOpenRegion !== "runtime-inspector");
+        setDialogState(primary, mobileOpenRegion === "primary-rail");
+        setDialogState(context, mobileOpenRegion === "context-rail");
+        setDialogState(inspector, mobileOpenRegion === "runtime-inspector");
+
+        const backdrop = document.querySelector("[data-close-mobile-sheets]");
+        if (backdrop) backdrop.hidden = !isModalOpen;
+        if (isModalOpen) {
+          document.body.style.overflow = "hidden";
+        } else {
+          document.body.style.removeProperty("overflow");
+        }
       }
 
       function setWorkspaceMode(mode) {
@@ -322,8 +372,9 @@ export function renderDashboardClient(): string {
         } else {
           collapsed.add(region);
         }
-        preferences.collapsedRegions = Array.from(collapsed);
-        preferences.mode = workspaceModeForRegions(preferences.collapsedRegions);
+        const presentation = normalizeWorkspacePresentation(Array.from(collapsed));
+        preferences.mode = presentation.mode;
+        preferences.collapsedRegions = presentation.collapsedRegions;
         applyPreferences();
         savePreferences();
         focusRegion(region, collapsing);
@@ -369,13 +420,34 @@ export function renderDashboardClient(): string {
         }
         const first = focusable[0];
         const last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) {
+        if (!target.contains(document.activeElement)) {
+          event.preventDefault();
+          first.focus();
+        } else if (event.shiftKey && document.activeElement === first) {
           event.preventDefault();
           last.focus();
         } else if (!event.shiftKey && document.activeElement === last) {
           event.preventDefault();
           first.focus();
         }
+      }
+
+      function handleMobileSheetBackdrop() {
+        closeMobileSheet();
+      }
+
+      function handleMobileSheetKeydown(event) {
+        if (event.key === "Escape" && mobileOpenRegion) {
+          event.preventDefault();
+          closeMobileSheet();
+          return;
+        }
+        trapMobileSheetFocus(event);
+      }
+
+      function handleMobileSheetRoute(route) {
+        closeMobileSheet();
+        setRoute(route);
       }
 
       function focusRegion(region, collapsing) {
@@ -434,21 +506,13 @@ export function renderDashboardClient(): string {
       }
       for (const link of document.querySelectorAll("[data-route]")) {
         link.addEventListener("click", () => {
-          closeMobileSheet();
-          setRoute(link.dataset.route);
+          handleMobileSheetRoute(link.dataset.route);
         });
       }
       for (const control of document.querySelectorAll("[data-close-mobile-sheets]")) {
-        control.addEventListener("click", () => closeMobileSheet());
+        control.addEventListener("click", handleMobileSheetBackdrop);
       }
-      document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && mobileOpenRegion) {
-          event.preventDefault();
-          closeMobileSheet();
-          return;
-        }
-        trapMobileSheetFocus(event);
-      });
+      document.addEventListener("keydown", handleMobileSheetKeydown);
       for (const query of [primarySheetQuery, secondarySheetQuery]) {
         query.addEventListener("change", () => {
           closeMobileSheet(false);
@@ -456,8 +520,7 @@ export function renderDashboardClient(): string {
         });
       }
       window.addEventListener("hashchange", () => {
-        closeMobileSheet();
-        setRoute(window.location.hash.replace(/^#route-/, ""));
+        handleMobileSheetRoute(window.location.hash.replace(/^#route-/, ""));
       });
 
       applyPreferences();
@@ -561,6 +624,13 @@ export function renderDashboardClient(): string {
           )
           .replaceAll(/\\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{8,}\\b/g, "[redacted]")
           .slice(0, 280);
+      }
+
+      function renderMutationFeedback(target, state, safeMessage) {
+        renderAsyncState(target, state, safeMessage);
+        if (target !== els.actionStatus) {
+          renderAsyncState(els.actionStatus, state, safeMessage);
+        }
       }
 
       async function responsePayload(res) {
@@ -730,42 +800,30 @@ export function renderDashboardClient(): string {
         };
       }
 
-      function mergeLogLines(current, incoming) {
+      function mergeReconnectLogLines(current, incoming) {
         const existing = current.filter((line) => typeof line === "string");
         const recent = incoming.filter((line) => typeof line === "string");
         if (recent.length === 0) return existing.slice(-200);
         if (existing.length === 0) return recent.slice(-200);
 
-        const containsSequence = (outer, inner) => {
-          if (inner.length > outer.length) return false;
-          for (let start = 0; start <= outer.length - inner.length; start += 1) {
-            if (inner.every((line, index) => outer[start + index] === line)) return true;
+        const maxOverlap = Math.min(existing.length, recent.length);
+        let overlap = 0;
+        for (let length = maxOverlap; length > 0; length -= 1) {
+          if (
+            existing
+              .slice(-length)
+              .every((line, index) => line === recent[index])
+          ) {
+            overlap = length;
+            break;
           }
-          return false;
-        };
-        if (containsSequence(existing, recent)) return existing.slice(-200);
-        if (containsSequence(recent, existing)) return recent.slice(-200);
-
-        const overlapLength = (left, right) => {
-          const max = Math.min(left.length, right.length);
-          for (let length = max; length > 0; length -= 1) {
-            const leftTail = left.slice(-length);
-            const rightHead = right.slice(0, length);
-            if (leftTail.every((line, index) => line === rightHead[index])) return length;
-          }
-          return 0;
-        };
-        const appendIncoming = overlapLength(existing, recent);
-        const prependIncoming = overlapLength(recent, existing);
-        let merged;
-        if (appendIncoming >= prependIncoming && appendIncoming > 0) {
-          merged = existing.concat(recent.slice(appendIncoming));
-        } else if (prependIncoming > 0) {
-          merged = recent.concat(existing.slice(prependIncoming));
-        } else {
-          merged = recent.concat(existing);
         }
-        return merged.slice(-200);
+        return existing.concat(recent.slice(overlap)).slice(-200);
+      }
+
+      function appendLiveLogLine(current, line) {
+        if (typeof line !== "string") return current.slice(-200);
+        return current.concat(line).slice(-200);
       }
 
       function parseLogEvent(data) {
@@ -779,6 +837,14 @@ export function renderDashboardClient(): string {
         } catch {
           return null;
         }
+      }
+
+      function handleLiveLogEvent(data) {
+        const line = parseLogEvent(data);
+        if (line === null) return false;
+        logLines = appendLiveLogLine(logLines, line);
+        renderLogs();
+        return true;
       }
 
       function renderSnapshot(snap) {
@@ -795,7 +861,7 @@ export function renderDashboardClient(): string {
         setKv(els.kvGreen, view.greenRows);
         setKv(els.kvRuntime, view.runtimeRows);
         els.attentionSummary.textContent = view.attention;
-        logLines = mergeLogLines(logLines, view.recentLogs);
+        logLines = mergeReconnectLogLines(logLines, view.recentLogs);
         renderLogs();
         if (view.lastCrashLog) {
           els.crashSection.hidden = false;
@@ -971,33 +1037,50 @@ export function renderDashboardClient(): string {
       });
 
       document.getElementById("btn-oc-cli").addEventListener("click", async () => {
-        renderAsyncState(els.ocFeedback, "loading", "Launching opencode auth login...");
+        renderMutationFeedback(
+          els.ocFeedback,
+          "loading",
+          "Launching opencode auth login...",
+        );
         try {
           const res = await apiFetch("/api/auth/opencode/cli", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({ subcommand: "login" }),
           });
-          const data = await res.json().catch(() => ({}));
-          if (!res.ok) {
-            await renderResponseFailure(
-              els.ocFeedback,
-              res,
-              typeof data.error === "string" ? data.error : "Unable to launch opencode CLI.",
-            );
-            return;
-          }
-          renderAsyncState(
-            els.ocFeedback,
-            data.started ? "ready" : "error",
-            data.started
-              ? "Started opencode auth login — check the Live Logs panel below."
-              : "Unable to launch opencode CLI.",
-          );
+          await renderOpenCodeCliResult(res);
         } catch {
-          renderAsyncState(els.ocFeedback, "error", "Unable to launch opencode CLI.");
+          renderMutationFeedback(
+            els.ocFeedback,
+            "error",
+            "OpenCode CLI failed: unable to reach the watchdog.",
+          );
         }
       });
+
+      async function renderOpenCodeCliResult(res) {
+        const data = await responsePayload(res);
+        if (!res.ok) {
+          const detail = safeServerDetail(data, "Unable to launch opencode CLI.");
+          renderMutationFeedback(
+            els.ocFeedback,
+            "error",
+            "OpenCode CLI failed (HTTP " + res.status + "): " + detail,
+          );
+          return false;
+        }
+        const started = Boolean(
+          data && typeof data === "object" && "started" in data && data.started === true,
+        );
+        renderMutationFeedback(
+          els.ocFeedback,
+          started ? "ready" : "error",
+          started
+            ? "OpenCode CLI started — check the Live Logs panel below."
+            : "OpenCode CLI did not start.",
+        );
+        return started;
+      }
 
       async function loadBehaviorConfig() {
         renderAsyncState(els.cfgFeedback, "loading", "Loading runtime config...");
@@ -1028,18 +1111,23 @@ export function renderDashboardClient(): string {
         void loadBehaviorConfig();
       });
 
-      document.getElementById("btn-config-save").addEventListener("click", async () => {
-        let parsed;
+      function parseRuntimeConfigEditor(value) {
         try {
-          parsed = JSON.parse(els.cfgEditor.value);
+          const parsed = JSON.parse(value);
+          if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("Configuration root must be a JSON object.");
+          }
+          return parsed;
         } catch (err) {
-          renderAsyncState(
-            els.cfgFeedback,
-            "error",
-            "Invalid JSON: " + (err instanceof Error ? err.message : String(err)),
-          );
-          return;
+          const detail = err instanceof Error ? err.message : String(err);
+          renderMutationFeedback(els.cfgFeedback, "error", "Invalid JSON: " + detail);
+          return null;
         }
+      }
+
+      document.getElementById("btn-config-save").addEventListener("click", async () => {
+        const parsed = parseRuntimeConfigEditor(els.cfgEditor.value);
+        if (parsed === null) return;
         renderAsyncState(els.cfgFeedback, "loading", "Saving phoenix.config.json...");
         renderAsyncState(els.actionStatus, "loading", "Saving runtime config...");
         try {
@@ -1261,14 +1349,7 @@ export function renderDashboardClient(): string {
           }
         });
         es.addEventListener("log", (e) => {
-          const line = parseLogEvent(e.data);
-          if (line === null) {
-            els.sseDot.className = "dot warn";
-            renderAsyncState(els.sseText, "error", "Ignored malformed live log event.");
-            return;
-          }
-          logLines = mergeLogLines(logLines, [line]);
-          renderLogs();
+          handleLiveLogEvent(e.data);
         });
       }
 

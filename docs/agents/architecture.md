@@ -31,7 +31,7 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 
 - **`dashboard-ui-shell.ts`** — Navigation HTML, persistent layout regions (primary rail, context rail, main workspace, runtime inspector), collapse controls, and restore entry points. The shell renders only once per page load.
 - **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, modal narrow-view drawers/sheets), theme tokens (Ember warm/neutral default, Bone light, Graphite low-chroma dark, AA-contrast accent ink), semantic status colors, motion and reduced-motion support.
-- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, state rebuild and bounded log merging after reconnect, collapse/theme/preference persistence to `localStorage`, modal focus management, accessible ARIA roles and global status updates.
+- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
 
 The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
@@ -42,7 +42,7 @@ The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/a
 
 - **Theme:** `"ember"` (default), `"bone"`, or `"graphite"`. Stored and restored per browser.
 - **Workspace mode:** `"expanded"` (all regions visible), `"compact"` (primary rail only, context rail and runtime inspector hidden), or `"focus"` (all shell chrome hidden except restore controls). Default: `"expanded"`.
-- **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Stored and applied across all viewports.
+- **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Manual and restored combinations are normalized to a canonical Expanded, Compact, or Focus mode before persistence.
 - **Collapsed Overview panels:** an independent persisted set for each operational panel. Narrow-view rail/sheet visibility remains a transient modal presentation so a first mobile load does not cover the workspace.
 - **Chat behavior defaults** (Phase B+): stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning.
 
@@ -110,7 +110,7 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 
 - Dashboard HTTP, authorization, SSE, and action endpoints retain existing integration tests.
 - Renderer unit tests verify navigation landmarks, collapse state, theme rendering, and accessible labels.
-- Browser-state tests verify snapshot validation, reconnect behavior, and preference persistence to `localStorage`.
+- Browser-state tests verify snapshot validation, reconnect/live log chronology, global mutation feedback, coherent mode normalization, and preference persistence to `localStorage`; executable fake-DOM tests cover narrow-sheet inert state, focus movement/trapping/return, and dismissal.
 
 ## Live Progress & Output Redaction
 

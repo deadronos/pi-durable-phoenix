@@ -17,13 +17,19 @@ class FakeElement {
   private content = "";
   className = "";
   hidden = false;
+  inert = false;
   checked = false;
+  isConnected = true;
+  tabIndex = -1;
+  focusable = false;
   title = "";
   scrollTop = 0;
   scrollHeight = 0;
   dataset: Record<string, string> = {};
   children: FakeElement[] = [];
   attributes: Record<string, string> = {};
+  ownerDocument: { activeElement: FakeElement | null } | null = null;
+  focusCount = 0;
 
   get textContent(): string {
     return this.content;
@@ -36,16 +42,189 @@ class FakeElement {
 
   append(...children: FakeElement[]): void {
     this.children.push(...children);
+    for (const child of children) {
+      child.ownerDocument = this.ownerDocument;
+    }
+  }
+
+  contains(element: FakeElement): boolean {
+    return element === this || this.children.some((child) => child.contains(element));
+  }
+
+  focus(): void {
+    if (this.ownerDocument) this.ownerDocument.activeElement = this;
+    this.focusCount += 1;
+  }
+
+  querySelector(_selector?: string): FakeElement | null {
+    for (const child of this.children) {
+      if (child.focusable) return child;
+      const nested = child.querySelector();
+      if (nested) return nested;
+    }
+    return null;
+  }
+
+  querySelectorAll(_selector?: string): FakeElement[] {
+    return this.children.flatMap((child) => [
+      ...(child.focusable ? [child] : []),
+      ...child.querySelectorAll(),
+    ]);
   }
 
   setAttribute(name: string, value: string): void {
     this.attributes[name] = value;
   }
 
+  getAttribute(name: string): string | null {
+    return this.attributes[name] ?? null;
+  }
+
   removeAttribute(name: string): void {
     delete this.attributes[name];
     if (name === "title") this.title = "";
   }
+}
+
+function attachFakeTree(
+  root: FakeElement,
+  ownerDocument: { activeElement: FakeElement | null },
+): void {
+  root.ownerDocument = ownerDocument;
+  for (const child of root.children) attachFakeTree(child, ownerDocument);
+}
+
+function modalBehaviorHarness() {
+  const functions = clientFunctions(
+    "      function syncModalShellState(",
+    "      function focusRegion(",
+  );
+  const activeElement = { value: null as FakeElement | null };
+  const ownerDocument = {
+    get activeElement() {
+      return activeElement.value;
+    },
+    set activeElement(value: FakeElement | null) {
+      activeElement.value = value;
+    },
+  };
+  const primary = new FakeElement();
+  const context = new FakeElement();
+  const inspector = new FakeElement();
+  const primaryClose = new FakeElement();
+  const contextClose = new FakeElement();
+  const inspectorClose = new FakeElement();
+  primaryClose.focusable = true;
+  contextClose.focusable = true;
+  inspectorClose.focusable = true;
+  primary.append(primaryClose);
+  context.append(contextClose);
+  inspector.append(inspectorClose);
+  const workspace = new FakeElement();
+  const secondary = new FakeElement();
+  secondary.append(context, inspector);
+  const backdrop = new FakeElement();
+  const opener = new FakeElement();
+  opener.focusable = true;
+  for (const element of [primary, context, inspector, workspace, secondary, backdrop, opener]) {
+    attachFakeTree(element, ownerDocument);
+  }
+  opener.isConnected = true;
+  const ids = new Map([
+    ["primary-rail", primary],
+    ["context-rail", context],
+    ["runtime-inspector", inspector],
+  ]);
+  const document = {
+    activeElement: ownerDocument.activeElement,
+    getElementById(id: string) {
+      return ids.get(id) ?? null;
+    },
+    querySelector(selector: string) {
+      if (selector === ".control-ui-workspace") return workspace;
+      if (selector === ".secondary-rails") return secondary;
+      if (selector === "[data-close-mobile-sheets]") return backdrop;
+      return null;
+    },
+    body: {
+      style: {
+        overflow: "",
+        removeProperty(name: string) {
+          if (name === "overflow") this.overflow = "";
+        },
+      },
+    },
+  };
+  Object.defineProperty(document, "activeElement", {
+    configurable: true,
+    get: () => ownerDocument.activeElement,
+  });
+  let route = "";
+  const evaluate = new Function(
+    "document",
+    "COLLAPSIBLE_REGIONS",
+    "primarySheetQuery",
+    "secondarySheetQuery",
+    `let mobileOpenRegion = null;
+     let mobileReturnFocus = null;
+     function regionUsesMobileSheet(region) {
+       return region === "primary-rail" ? primarySheetQuery.matches : secondarySheetQuery.matches;
+     }
+     function applyPreferences() { syncModalShellState(); }
+     function setRoute(value) { routeChanged = value; }
+     let routeChanged = "";
+     ${functions}
+     return {
+       openMobileSheet,
+       closeMobileSheet,
+       trapMobileSheetFocus,
+       syncModalShellState,
+       handleMobileSheetBackdrop,
+       handleMobileSheetKeydown,
+       handleMobileSheetRoute,
+       getMobileOpenRegion: () => mobileOpenRegion,
+       getRoute: () => routeChanged,
+     };`,
+  );
+  const api = evaluate(
+    document,
+    ["primary-rail", "context-rail", "runtime-inspector"],
+    { matches: true },
+    { matches: true },
+  ) as {
+    openMobileSheet(region: string, returnFocus: FakeElement): void;
+    closeMobileSheet(restoreFocus?: boolean): void;
+    trapMobileSheetFocus(event: { key: string; shiftKey?: boolean; preventDefault(): void }): void;
+    syncModalShellState(): void;
+    handleMobileSheetBackdrop(): void;
+    handleMobileSheetKeydown(event: {
+      key: string;
+      shiftKey?: boolean;
+      preventDefault(): void;
+    }): void;
+    handleMobileSheetRoute(value: string): void;
+    getMobileOpenRegion(): string | null;
+    getRoute(): string;
+  };
+  api.syncModalShellState();
+  return {
+    api,
+    ownerDocument,
+    document,
+    primary,
+    context,
+    inspector,
+    workspace,
+    secondary,
+    backdrop,
+    opener,
+    primaryClose,
+    contextClose,
+    inspectorClose,
+    get route() {
+      return route || api.getRoute();
+    },
+  };
 }
 
 const runtimeElementNames = [
@@ -324,10 +503,78 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /matchMedia\("\(max-width: 760px\)"\)/);
     assert.match(client, /setAttribute\("role", "dialog"\)/);
     assert.match(client, /setAttribute\("aria-modal", "true"\)/);
-    assert.match(client, /workspace\.inert = isModalOpen/);
+    assert.match(client, /setBackgroundState\(workspace, isModalOpen\)/);
     assert.match(client, /event\.key === "Escape"/);
     assert.match(client, /function trapMobileSheetFocus\(/);
     assert.match(client, /closeMobileSheet\(\);\s*setRoute/);
+  });
+
+  it("makes every modal sheet background surface inert while preserving sheet focus", () => {
+    const harness = modalBehaviorHarness();
+
+    harness.api.openMobileSheet("context-rail", harness.opener);
+
+    assert.equal(harness.ownerDocument.activeElement, harness.contextClose);
+    assert.equal(harness.context.inert, false);
+    assert.equal(harness.context.getAttribute("role"), "dialog");
+    assert.equal(harness.primary.inert, true);
+    assert.equal(harness.workspace.inert, true);
+    assert.equal(harness.inspector.inert, true);
+    assert.equal(harness.primary.attributes["aria-hidden"], "true");
+    assert.equal(harness.workspace.attributes["aria-hidden"], "true");
+    assert.equal(harness.inspector.attributes["aria-hidden"], "true");
+    assert.equal(harness.secondary.inert, false);
+    assert.equal(harness.backdrop.hidden, false);
+    assert.equal(harness.document.body.style.overflow, "hidden");
+
+    harness.api.openMobileSheet("primary-rail", harness.opener);
+
+    assert.equal(harness.ownerDocument.activeElement, harness.primaryClose);
+    assert.equal(harness.primary.inert, false);
+    assert.equal(harness.workspace.inert, true);
+    assert.equal(harness.secondary.inert, true);
+    assert.equal(harness.secondary.attributes["aria-hidden"], "true");
+  });
+
+  it("traps sheet focus and closes sheets on Escape, backdrop, and route activation", () => {
+    const harness = modalBehaviorHarness();
+    const opener = harness.opener;
+
+    harness.api.openMobileSheet("context-rail", opener);
+    harness.contextClose.focus();
+    let prevented = false;
+    harness.api.trapMobileSheetFocus({
+      key: "Tab",
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(prevented, true);
+    assert.equal(harness.ownerDocument.activeElement, harness.contextClose);
+
+    harness.api.handleMobileSheetKeydown({
+      key: "Escape",
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    assert.equal(harness.api.getMobileOpenRegion(), null);
+    assert.equal(harness.ownerDocument.activeElement, opener);
+
+    harness.api.openMobileSheet("context-rail", opener);
+    harness.api.handleMobileSheetBackdrop();
+    assert.equal(harness.api.getMobileOpenRegion(), null);
+    assert.equal(harness.ownerDocument.activeElement, opener);
+
+    harness.api.openMobileSheet("context-rail", opener);
+    harness.api.handleMobileSheetRoute("runtime");
+    assert.equal(harness.api.getMobileOpenRegion(), null);
+    assert.equal(harness.route, "runtime");
+    assert.equal(harness.ownerDocument.activeElement, opener);
+    assert.equal(harness.primary.inert, false);
+    assert.equal(harness.workspace.inert, false);
+    assert.equal(harness.secondary.inert, false);
+    assert.equal(harness.backdrop.hidden, true);
   });
 
   it("provides one shared accessible async-state renderer", () => {
@@ -415,23 +662,49 @@ describe("Control UI Shell Contract", () => {
     );
   });
 
-  it("merges reconnect logs without duplicates and keeps the newest 200 lines", () => {
+  it("appends live log lines without deduplicating repeated events", () => {
     const functions = clientFunctions(
-      "      function mergeLogLines(",
+      "      function appendLiveLogLine(",
       "      function parseLogEvent(",
     );
-    const merge = new Function(`${functions}; return mergeLogLines;`)() as (
+    const append = new Function(`${functions}; return appendLiveLogLine;`)() as (
+      current: string[],
+      line: string,
+    ) => string[];
+
+    assert.deepEqual(append(["boot", "ready"], "watching"), ["boot", "ready", "watching"]);
+    assert.deepEqual(append(["same"], "same"), ["same", "same"]);
+    const bounded = append(
+      Array.from({ length: 200 }, (_, index) => `old-${index}`),
+      "new",
+    );
+    assert.equal(bounded.length, 200);
+    assert.equal(bounded[0], "old-1");
+    assert.equal(bounded.at(-1), "new");
+  });
+
+  it("deduplicates only reconnect overlap and appends non-overlapping snapshots", () => {
+    const functions = clientFunctions(
+      "      function mergeReconnectLogLines(",
+      "      function appendLiveLogLine(",
+    );
+    const merge = new Function(`${functions}; return mergeReconnectLogLines;`)() as (
       current: string[],
       incoming: string[],
     ) => string[];
 
-    assert.deepEqual(merge(["boot", "ready"], ["boot", "ready", "watching"]), [
+    assert.deepEqual(merge(["boot", "ready"], ["ready", "watching"]), [
       "boot",
       "ready",
       "watching",
     ]);
-    assert.deepEqual(merge(["ready", "live"], ["boot", "ready"]), ["boot", "ready", "live"]);
-    assert.deepEqual(merge(["boot", "ready"], ["boot", "ready"]), ["boot", "ready"]);
+    assert.deepEqual(merge(["boot", "live"], ["snapshot", "latest"]), [
+      "boot",
+      "live",
+      "snapshot",
+      "latest",
+    ]);
+    assert.deepEqual(merge(["same", "same"], ["same", "same", "next"]), ["same", "same", "next"]);
     const bounded = merge(
       Array.from({ length: 200 }, (_, index) => `old-${index}`),
       ["old-199", "new"],
@@ -441,19 +714,40 @@ describe("Control UI Shell Contract", () => {
     assert.equal(bounded.at(-1), "new");
   });
 
-  it("rejects malformed SSE log events without throwing", () => {
+  it("ignores malformed SSE log frames without changing the connection state", () => {
     const functions = clientFunctions(
-      "      function parseLogEvent(",
+      "      function appendLiveLogLine(",
       "      function renderSnapshot(",
     );
-    const parse = new Function(`${functions}; return parseLogEvent;`)() as (
-      data: string,
-    ) => string | null;
+    const state = {
+      logLines: ["existing"],
+      sseDotClass: "dot ok",
+      sseText: "SSE live",
+      asyncState: "ready",
+      renders: 0,
+    };
+    const handle = new Function(
+      "state",
+      `let logLines = state.logLines;
+       function renderLogs() { state.renders += 1; }
+       ${functions}
+       return function handle(data) {
+         handleLiveLogEvent(data);
+         state.logLines = logLines;
+         return logLines;
+       };`,
+    )(state) as (data: string) => string[];
 
-    assert.equal(parse('{"line":"ready","ts":123}'), "ready");
-    assert.equal(parse('{"line":42}'), null);
-    assert.equal(parse("{not-json"), null);
-    assert.equal(parse("null"), null);
+    assert.deepEqual(handle("{not-json"), ["existing"]);
+    assert.deepEqual(handle('{"line":42}'), ["existing"]);
+    assert.deepEqual(handle("null"), ["existing"]);
+    assert.equal(state.sseDotClass, "dot ok");
+    assert.equal(state.sseText, "SSE live");
+    assert.equal(state.asyncState, "ready");
+    assert.equal(state.renders, 0);
+    assert.deepEqual(handle('{"line":"ready","ts":123}'), ["existing", "ready"]);
+    assert.deepEqual(handle('{"line":"ready","ts":124}'), ["existing", "ready", "ready"]);
+    assert.equal(state.renders, 2);
   });
 
   it("clears stale SSE warning presentation after a later valid status", () => {
@@ -529,6 +823,101 @@ describe("Control UI Shell Contract", () => {
     assert.match(target.textContent, /Backup failed/);
     assert.match(target.textContent, /Cannot back up/);
     assert.doesNotMatch(target.textContent, /supersecretvalue/);
+  });
+
+  it("routes OpenCode CLI outcomes through local and global feedback", async () => {
+    const helperFunctions = clientFunctions(
+      "      function renderMutationFeedback(",
+      "      async function responsePayload(",
+    );
+    const resultFunctions = clientFunctions(
+      "      async function renderOpenCodeCliResult(",
+      "      async function loadBehaviorConfig(",
+    );
+    const evaluate = new Function(
+      "els",
+      "renderAsyncState",
+      "safeServerDetail",
+      "responsePayload",
+      `${helperFunctions}
+       ${resultFunctions}
+       return renderOpenCodeCliResult;`,
+    );
+    const local = new FakeElement();
+    const global = new FakeElement();
+    const render = evaluate(
+      { ocFeedback: local, actionStatus: global },
+      (target: FakeElement, state: string, message: string) => {
+        target.dataset.asyncState = state;
+        target.textContent = message;
+      },
+      (payload: unknown, fallback: string) => {
+        if (payload && typeof payload === "object" && "error" in payload) {
+          return String(payload.error);
+        }
+        return fallback;
+      },
+      async (res: { json(): Promise<unknown> }) => res.json().catch(() => ({})),
+    ) as (res: { ok: boolean; status: number; json(): Promise<unknown> }) => Promise<void>;
+
+    await render({
+      ok: true,
+      status: 202,
+      json: async () => ({ started: true }),
+    });
+    assert.equal(local.dataset.asyncState, "ready");
+    assert.equal(global.dataset.asyncState, "ready");
+    assert.match(global.textContent, /OpenCode CLI/);
+
+    await render({
+      ok: true,
+      status: 200,
+      json: async () => ({ started: "yes" }),
+    });
+    assert.equal(local.dataset.asyncState, "error");
+    assert.equal(global.dataset.asyncState, "error");
+    assert.match(global.textContent, /did not start/);
+
+    await render({
+      ok: false,
+      status: 500,
+      json: async () => ({ error: "launch failed" }),
+    });
+    assert.equal(local.dataset.asyncState, "error");
+    assert.equal(global.dataset.asyncState, "error");
+    assert.match(global.textContent, /launch failed/);
+  });
+
+  it("routes invalid local config JSON through local and global feedback", () => {
+    const helperFunctions = clientFunctions(
+      "      function renderMutationFeedback(",
+      "      async function responsePayload(",
+    );
+    const parseFunctions = clientFunctions(
+      "      function parseRuntimeConfigEditor(",
+      "      document.getElementById",
+    );
+    const local = new FakeElement();
+    const global = new FakeElement();
+    const parse = new Function(
+      "els",
+      "renderAsyncState",
+      `${helperFunctions}
+       ${parseFunctions}
+       return parseRuntimeConfigEditor;`,
+    )(
+      { cfgFeedback: local, actionStatus: global },
+      (target: FakeElement, state: string, message: string) => {
+        target.dataset.asyncState = state;
+        target.textContent = message;
+      },
+    ) as (value: string) => unknown;
+
+    assert.equal(parse("{not-json"), null);
+    assert.equal(local.dataset.asyncState, "error");
+    assert.equal(global.dataset.asyncState, "error");
+    assert.match(local.textContent, /Invalid JSON/);
+    assert.equal(global.textContent, local.textContent);
   });
 
   it("retains every existing dashboard capability", () => {
@@ -637,21 +1026,50 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /savePreferences\(\)/);
   });
 
-  it("normalizes manual region visibility to the nearest workspace mode", () => {
+  it("persists only coherent workspace mode and region combinations", () => {
     const functions = clientFunctions(
-      "      function workspaceModeForRegions(",
+      "      function normalizeWorkspacePresentation(",
       "      function renderAsyncState(",
     );
-    const modeFor = new Function(
+    const normalize = new Function(
       `const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
        ${functions};
-       return workspaceModeForRegions;`,
-    )() as (regions: string[]) => string;
+       return normalizeWorkspacePresentation;`,
+    )() as (regions: string[]) => { mode: string; collapsedRegions: string[] };
+    const regions = ["primary-rail", "context-rail", "runtime-inspector"];
+    const expectedSets = new Map([
+      ["expanded", []],
+      ["compact", ["context-rail", "runtime-inspector"]],
+      ["focus", regions],
+    ]);
 
-    assert.equal(modeFor([]), "expanded");
-    assert.equal(modeFor(["context-rail", "runtime-inspector"]), "compact");
-    assert.equal(modeFor(["primary-rail", "context-rail", "runtime-inspector"]), "focus");
-    assert.equal(modeFor(["primary-rail"]), "expanded");
+    for (let mask = 0; mask < 8; mask += 1) {
+      const requested = regions.filter((_region, index) => (mask & (1 << index)) !== 0);
+      const normalized = normalize(requested);
+      assert.deepEqual(
+        normalized.collapsedRegions,
+        expectedSets.get(normalized.mode),
+        `contradictory mode for ${requested.join(",") || "no regions"}: ${normalized.mode}`,
+      );
+    }
+    assert.deepEqual(normalize([]), { mode: "expanded", collapsedRegions: [] });
+    assert.deepEqual(normalize(["context-rail", "runtime-inspector"]), {
+      mode: "compact",
+      collapsedRegions: ["context-rail", "runtime-inspector"],
+    });
+    assert.deepEqual(normalize(["context-rail"]), {
+      mode: "compact",
+      collapsedRegions: ["context-rail", "runtime-inspector"],
+    });
+    assert.deepEqual(normalize(["runtime-inspector"]), {
+      mode: "compact",
+      collapsedRegions: ["context-rail", "runtime-inspector"],
+    });
+    assert.deepEqual(normalize(["primary-rail"]), {
+      mode: "expanded",
+      collapsedRegions: [],
+    });
+    assert.deepEqual(normalize(regions), { mode: "focus", collapsedRegions: regions });
   });
 
   it("repairs restored preferences with inconsistent modes and region visibility", () => {
