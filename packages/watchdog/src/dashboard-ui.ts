@@ -9,6 +9,7 @@ export function renderDashboardHtml(): string {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
+    <link rel="icon" href="data:," />
     <title>pi-phoenix · Watchdog Dashboard</title>
     <style>
 ${renderDashboardStyles()}
