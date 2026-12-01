@@ -22,7 +22,9 @@ services:
       - "127.0.0.1:3030:3030"
       # Shared desktop VNC (#78): authenticated with the generated rfbauth file, but still a full
       # takeover surface for a container that has bash + sudo — loopback only by default.
-      - "127.0.0.1:5900:5900"
+      # Host side is 5901, not 5900: macOS Screen Sharing already owns 5900,
+      # so publishing it fails to bind and takes the container start down.
+      - "127.0.0.1:5901:5900"
     volumes:
       # Blue/Green agent slots, SQLite state, and optional data/init.sh
       - phoenix_runtime:/app/runtime
