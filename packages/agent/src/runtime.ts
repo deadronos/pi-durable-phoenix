@@ -225,6 +225,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
+  sweepOrphanedSessions(): Promise<{ swept: string[]; reports: number }>;
   /** Activity bookkeeping for the session owning a conversation (#126). */
   noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
@@ -770,6 +772,10 @@ export async function createPhoenixRuntime(
 
   await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
   await sessionManager.normalizePhases();
+  // #126: anything still busy belongs to a process that is gone — say so before it is forgotten.
+  await sessionManager.sweepOrphanedSessions().catch((error: unknown) => {
+    console.error("[pi-phoenix] Session boot sweep failed:", error);
+  });
   await sessionManager.recoverReports();
   // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
   const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
@@ -1222,6 +1228,10 @@ export async function createPhoenixRuntime(
 
     pruneSessions(pruneOptions) {
       return sessionManager.pruneSessions(pruneOptions);
+    },
+
+    sweepOrphanedSessions() {
+      return sessionManager.sweepOrphanedSessions();
     },
 
     noteSessionActivity(conversationId, delta) {

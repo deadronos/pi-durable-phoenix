@@ -90,7 +90,14 @@ it("projects owner sessions and bounded, redacted transcript pages across a runt
   assert.ok(await runtime.controlUiTranscript(sensitive.key));
   assert.doesNotMatch(JSON.stringify(snapshot), /sk-abcdefghijklmnopqrstuvwxyz1234|private\/path/);
 
-  const page = await runtime.controlUiTranscript(MAIN_SESSION_KEY, { limit: 1 });
+  // #126: reopening sweeps the warm worker the previous process left `running`, so its failure
+  // report is the newest entry in main — the owner turn sits right before it.
+  const newest = await runtime.controlUiTranscript(MAIN_SESSION_KEY, { limit: 1 });
+  assert.match(newest?.entries[0]?.text ?? "", /worker failed:[\s\S]*interrupted by restart/);
+  const page = await runtime.controlUiTranscript(MAIN_SESSION_KEY, {
+    limit: 1,
+    before: newest?.nextBefore ?? undefined,
+  });
   assert.equal(page?.entries.length, 1);
   assert.ok(page.nextBefore);
   assert.match(page.entries[0]!.text, /answer Bearer \[redacted/);

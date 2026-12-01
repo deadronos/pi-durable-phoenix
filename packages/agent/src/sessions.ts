@@ -544,6 +544,72 @@ export class SessionManager {
     return repaired;
   }
 
+  /**
+   * Boot sweep (#126): a session persisted as `running`/`waiting` when the process starts is
+   * orphaned — the process that was driving it is gone, and nothing will ever settle it.
+   *
+   * This is the cheapest half of the supervisor and the one that would have caught the session that
+   * sat `running` for 82 minutes: no timer, no inference, just "nobody is driving this any more".
+   * Each swept row keeps its accounting (`turns`, tokens, cost) and its `lastSummary` — only the
+   * claim changes — and gets the report a settle would have delivered, because a reclaim that stays
+   * silent is worse than the hang it replaces (#126 finding a, `admitReport`).
+   *
+   * Idempotent: rows that already settled are untouched, so a second sweep writes nothing.
+   */
+  async sweepOrphanedSessions(
+    reason = "interrupted by restart",
+  ): Promise<{ swept: string[]; reports: number }> {
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    const orphaned = Object.values(await this.readAll())
+      .filter((record) => isActive(record.state))
+      .map((record) => record.key);
+    const swept: string[] = [];
+    let reports = 0;
+    for (const key of orphaned) {
+      // One commit per row: an admission writes before the record does, and a commit may not read a
+      // table after its first write — so the admit has to be the first write of its own commit.
+      const sweptThisRow = await this.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionsDoc);
+        const record = doc.sessions[key];
+        // Re-read inside the commit: another boot phase may already have settled the row.
+        if (record === undefined || !isActive(record.state)) return false;
+        const previous = record.state;
+        const now = this.clock();
+        // A session driven by a durable task would have settled; only those ever admit a report.
+        if (record.taskId !== null) {
+          await admitReport(
+            tx,
+            main,
+            {
+              id: `${record.key}:task:${record.taskId}:sweep`,
+              key: record.key,
+              status: "failed",
+              summary: `Stopped: ${reason} while ${previous}`,
+              createdAt: now,
+              deliveredAt: null,
+            },
+            now,
+          );
+          reports += 1;
+        }
+        record.state = "failed";
+        normalizeSessionPhase(record);
+        record.lastError = `${reason} while ${previous}`;
+        record.inFlightTools = 0;
+        record.updatedAt = now;
+        releaseLease(await tx.doc(SessionLeaseDoc), record.key);
+        return true;
+      }, BACKGROUND_CONTEXT);
+      if (sweptThisRow) swept.push(key);
+    }
+    if (swept.length > 0) {
+      console.log(
+        `[pi-phoenix] Swept ${String(swept.length)} orphaned session(s) as ${reason}: ${swept.join(", ")}`,
+      );
+    }
+    return { swept, reports };
+  }
+
   async ensureMain(conversationId: ConversationId): Promise<SessionRecord> {
     const existing = await this.get(MAIN_SESSION_KEY);
     if (existing !== undefined) return existing;
