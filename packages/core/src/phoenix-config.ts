@@ -15,6 +15,7 @@ import {
 } from "@earendil-works/pi-schema";
 import type { AgentConfig } from "./config.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./ipc.ts";
+import { DESKTOP_DEFAULT_PROFILE_DIR } from "./desktop.ts";
 
 export const UserRoleSchema = oneOf(["owner", "trusted", "guest"]);
 export type UserRole = Static<typeof UserRoleSchema>;
@@ -134,6 +135,27 @@ export const PhoenixConfigSchema = obj({
       memoryLimitMb: opt(int({ minimum: 32, maximum: 2048 })),
     }),
   ),
+  /** Shared headless desktop (#78). Off unless enabled: the image ships the stack either way. */
+  desktop: opt(
+    obj({
+      enabled: bool(),
+      display: opt(int({ minimum: 1, maximum: 99 })),
+      geometry: opt(str()),
+      persist: opt(bool()),
+      profileDir: opt(str()),
+      vnc: opt(
+        obj({
+          enabled: bool(),
+          port: opt(int({ minimum: 1024, maximum: 65_535 })),
+          bind: opt(str()),
+        }),
+      ),
+      browser: opt(str()),
+      autoStartBrowser: opt(bool()),
+      screenshotMaxBytes: opt(int({ minimum: 65_536, maximum: 33_554_432 })),
+      inputSettleMs: opt(int({ minimum: 0, maximum: 5_000 })),
+    }),
+  ),
   mcp: opt(
     obj({
       servers: map(McpServerConfigSchema),
@@ -250,6 +272,18 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
     codemode: {
       enabled: false,
       memoryLimitMb: 256,
+    },
+    desktop: {
+      enabled: false,
+      display: 99,
+      geometry: "1280x800x24",
+      persist: true,
+      profileDir: DESKTOP_DEFAULT_PROFILE_DIR,
+      vnc: { enabled: true, port: 5900, bind: "0.0.0.0" },
+      browser: "chromium",
+      autoStartBrowser: false,
+      screenshotMaxBytes: 4 * 1024 * 1024,
+      inputSettleMs: 120,
     },
     mcp: {
       servers: {},

@@ -29,6 +29,15 @@ RUN set -eux; \
 # name the agent expects at the image level. runtime/data/init.sh mirrors this for older images.
 RUN ln -sf /usr/bin/fdfind /usr/local/bin/fd
 
+# Shared headless desktop (#78). Xvfb cannot create /tmp/.X11-unix as a non-root user, and the
+# container drops to `phoenix` (uid 1001), so the directory is created here with the sticky bit.
+# Browser profile lives under /home/phoenix (persisted volume) so logins survive a rebuild.
+RUN set -eux; \
+  mkdir -p /tmp/.X11-unix; \
+  chmod 1777 /tmp/.X11-unix; \
+  mkdir -p /home/phoenix/desktop/chromium; \
+  chown -R phoenix:phoenix /home/phoenix/desktop
+
 COPY deploy/npm-packages.txt /tmp/npm-packages.txt
 RUN set -eux; \
   NPM_PKGS="$(grep -vE '^[[:space:]]*(#|$)' /tmp/npm-packages.txt | tr '\n' ' ') ${EXTRA_NPM_PACKAGES}"; \

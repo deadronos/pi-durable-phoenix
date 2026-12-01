@@ -48,8 +48,29 @@ yq
 # `od` exists but has no offset/ASCII gutter; 198 KB.
 xxd
 
+# --- Shared headless desktop (#78) ---------------------------------------------
+# X11 stack + browser so an agent (and the owner, over VNC) can use GUI-only applications.
+# Measured on arm64: X11 plumbing ~88 MB, Chromium ~672 MB. Installed unconditionally because
+# desktop.enabled is a runtime flag and the browser cannot be added without a rebuild.
+#   xvfb: virtual X server; the display lives at /tmp/.X11-unix/X99
+#   fluxbox: window manager — without one, clicks land on the wrong window and keys go nowhere
+#   xdotool: synthetic input (move/click/type/key/scroll); drag is unreliable, see #78
+#   x11vnc: remote view/takeover; always started with -rfbauth, never unauthenticated
+#   scrot: screenshots as PNG (~1.4k image tokens at 1280x800)
+#   x11-utils: xdpyinfo, the readiness probe for "is the display up"
+xvfb
+fluxbox
+xdotool
+x11vnc
+scrot
+x11-utils
+xterm
+fonts-dejavu-core
+chromium
+
 # Deliberately NOT installed:
-#   chromium + playwright (672 MB): dashboard/SSE auth is verifiable with curl -N -H 'Cookie: …'.
+#   playwright (browser drivers): chromium ships for the desktop (#78); Playwright's bundled
+#   browser download is still excluded, use CDP against the installed chromium if needed.
 #   shellcheck (39 MB): belongs in CI, not the image.
 #   htop (btop covers it), vim-tiny, python3-pip, git-delta (no visual diffs here).
 #   restic: backup strategy is a separate decision.
