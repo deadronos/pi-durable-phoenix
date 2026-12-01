@@ -76,6 +76,9 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       assert.match(html, /pi-phoenix/);
       assert.match(html, /color-scheme/);
       assert.match(html, /<dialog id="confirm-dialog"/);
+      assert.match(html, /id="route-overview"/);
+      assert.match(html, /id="route-runtime"/);
+      assert.match(html, /id="route-settings"/);
 
       // 2. /healthz
       const healthRes = await fetch(`${baseUrl}/healthz`);
@@ -114,7 +117,22 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         return snap.deployState.activeSlot === "green" && snap.process.healthy;
       });
 
-      // 6. OpenCode Go auth API saves masked key & model override
+      // 6. Existing restart and rollback actions remain reachable from the shell.
+      const restartRes = await fetch(`${baseUrl}/api/actions/restart`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(restartRes.status, 202);
+
+      const rollbackRes = await fetch(`${baseUrl}/api/actions/rollback`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason: "Dashboard integration rollback test" }),
+      });
+      assert.equal(rollbackRes.status, 202);
+
+      // 7. OpenCode Go auth API saves masked key & model override
       const prevAuthPath = process.env.PHOENIX_OPENCODE_AUTH_PATH;
       const prevApiKey = process.env.OPENCODE_API_KEY;
       process.env.PHOENIX_OPENCODE_AUTH_PATH = join(runtimeDir, "opencode-auth.json");
@@ -152,7 +170,7 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         const cleared = (await clearRes.json()) as { status: { configured: boolean } };
         assert.equal(cleared.status.configured, false);
 
-        // 7. GET/PUT /api/config
+        // 8. GET/PUT /api/config
         const cfgPayload = {
           version: 1,
           model: { provider: "opencode-go", modelId: "deepseek-v4.1-flash" },
@@ -196,18 +214,18 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         assert.equal(cfgResp.config.model.modelId, "deepseek-v4.1-flash");
         assert.equal(cfgResp.config.personas.defaultPersona, "main");
 
-        // 8. GET /api/audit contains boot and swap entries
+        // 9. GET /api/audit contains boot and swap entries
         const auditRes = await fetch(`${baseUrl}/api/audit?limit=20`);
         assert.equal(auditRes.status, 200);
         const auditData = (await auditRes.json()) as { events: { type: string }[] };
         assert.ok(auditData.events.some((e) => e.type === "swap"));
         assert.ok(auditData.events.some((e) => e.type === "boot"));
 
-        // 9. GET /api/usage returns snapshot
+        // 10. GET /api/usage returns snapshot
         const usageRes = await fetch(`${baseUrl}/api/usage`);
         assert.equal(usageRes.status, 200);
 
-        // 10. POST /api/actions/backup + GET /api/backups + download
+        // 11. POST /api/actions/backup + GET /api/backups + download
         const db = new DatabaseSync(join(runtimeDir, "data", "agent.sqlite"));
         db.exec("CREATE TABLE IF NOT EXISTS test_kv (k TEXT PRIMARY KEY, v TEXT);");
         db.exec("INSERT OR REPLACE INTO test_kv VALUES ('hello', 'phoenix');");

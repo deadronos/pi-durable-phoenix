@@ -14,4 +14,5 @@
   - `@earendil-works/pi-mcp` supplies the stdio client. Phoenix maps configured tool registrations into the Durable registry.
   - `@earendil-works/pi-env` supplies the optional SSH-backed execution workspace.
   - `grammy` — Telegram bot transport (`@pi-phoenix/channel-telegram`).
+- **Frontend:** The watchdog dashboard is a dependency-free HTML/CSS/JavaScript render (no Vite, Webpack, or npm build artifacts). The control shell (`packages/watchdog/src/dashboard-ui*.ts`) is split into layout, styles, and client modules but assembles to a single `text/html` response from Node—no fetch-and-compile step in the browser. Browser preferences (theme, layout mode, collapsed regions, collapsed Overview panels, chat defaults) live in `localStorage` only; all durable state is served via `/api/*` endpoints and SSE (`/api/events`). Narrow rail surfaces use modal focus/inert behavior, and primary controls use theme-specific AA-contrast foreground ink.
 - **Deployment:** Docker (`Dockerfile`, `docker-compose.yml`) with optional Tailscale HTTPS sidecar (`docker-compose.tailscale.yml`) and a host-side deploy broker (`deploy/host-deploy-broker.ts`).

@@ -37,6 +37,37 @@ Check the reported slot and generation against the activation output. Watchdog c
 - Keep the worker heartbeat timer referenced in headless mode so the process stays alive without
   Telegram polling. Write heartbeat files atomically, including in test fixtures.
 
+## Control UI Dashboard During Watchdog Operations
+
+The control shell depends on the watchdog process (`packages/watchdog/src/watchdog.ts`). The dashboard server **stops with watchdog termination** but survives and continues serving **during agent child lifecycle events** (crash, restart, slot swap, rollback) while the watchdog supervisor remains alive:
+
+**Agent child restart or crash:**
+
+- The HTTP listener remains running and responsive.
+- SSE stream (`/api/events`) notifies the browser of heartbeat timeout or resume.
+- The browser preserves the last valid runtime snapshot and shows "Live stream reconnecting" status while SSE reconnects.
+- Invalid or incomplete snapshot updates are rejected by `buildSnapshotView` before DOM mutation, so stale data never corrupts the display.
+
+**Blue/Green slot swap or agent rebuild:**
+
+- Dashboard remains available throughout the swap. The `/api/status` endpoint shows the transitional state and eventual active slot.
+- When the new slot's first heartbeat arrives, SSE sends the updated generation and slot symlink.
+- Both slot pathways (blue and green) are always rendered; the UI shows the current active symlink and permits operators to trigger swap/restart/rollback only after explicit confirmation.
+
+**Stale heartbeat display:**
+
+- When heartbeat updates stop arriving (agent crash or unresponsive), the UI shows the last received timestamp in the "Heartbeat" field (e.g., "5m 23s ago").
+- No pre-deadline warning or degraded state is displayed. SSE delivers new snapshots only when watchdog status changes (heartbeat received, process exit, swap/rollback events).
+
+**Browser state across agent restarts:**
+
+- Theme, workspace mode (expanded/compact/focus), collapsed regions, and chat behavior defaults persist in `localStorage` and survive agent restarts.
+- Runtime and session state never lives in browser storage — all durable state is served fresh via API and SSE after reconnect.
+
+**Watchdog restart/container stop:**
+
+- If the watchdog process terminates, the HTTP listener on 127.0.0.1:3030 becomes unavailable. The browser cannot recover without watchdog restart.
+
 ## Agent Docs in the Image and in Slots
 
 `Dockerfile` copies `AGENTS.md`, `docs/` and `scripts/` into `/app`; `seedSlot()` in `packages/watchdog/src/bootstrap.ts` copies the same files into each slot. Both are required for `pnpm docs:check` to run where agents actually work:
