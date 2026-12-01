@@ -80,6 +80,18 @@ export interface Desktop {
 }
 
 const START_TIMEOUT_MS = 10_000;
+/** Flat background: a photo wallpaper roughly triples screenshot size, and screenshots cost tokens. */
+const DESKTOP_BACKGROUND = "#101820";
+/** Dock, left to right: the tasks an agent or a human actually performs on this box (#94). */
+const DOCK_ITEMS = [
+  "chromium.desktop",
+  "xfce4-terminal.desktop",
+  "thunar.desktop",
+  "mousepad.desktop",
+  "zathura.desktop",
+  "xfce4-screenshooter.desktop",
+  "xfce4-taskmanager.desktop",
+] as const;
 const POLL_MS = 150;
 
 function defaultRunner(): DesktopRunner {
@@ -151,6 +163,82 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   async function displayReady(env: NodeJS.ProcessEnv): Promise<boolean> {
     const result = await run("xdpyinfo", [], env);
     return result.code === 0;
+  }
+
+  /**
+   * Write the panel layout and its launchers once per container (#94).
+   *
+   * XFCE stores the panel in `xfce4-panel.xml` and each launcher in its own `.rc`; writing both is
+   * deterministic and cheap, and it means the dock is identical after every rebuild instead of
+   * depending on whatever the last interactive session left behind. Existing files are never
+   * overwritten, so a human who rearranges the dock keeps their layout.
+   */
+  function seedXfceConfiguration(): void {
+    const home = process.env.HOME ?? "/home/phoenix";
+    const configDir = join(home, ".config");
+    const panelXml = join(configDir, "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
+    if (existsSync(panelXml)) return;
+    try {
+      mkdirSync(join(configDir, "xfce4", "xfce-perchannel-xml"), { recursive: true });
+      mkdirSync(join(configDir, "xfce4", "panel"), { recursive: true });
+      const launchers = DOCK_ITEMS.map((desktopId, index) => ({ id: index + 2, desktopId }));
+      for (const launcher of launchers) {
+        writeFileSync(
+          join(configDir, "xfce4", "panel", `launcher-${String(launcher.id)}.rc`),
+          [
+            "items=",
+            "  " + launcher.desktopId,
+            `plugin-${String(launcher.id)}-items=${launcher.desktopId}`,
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+      }
+      const pluginIds = launchers.map((launcher) => ({
+        id: launcher.id,
+        name: `launcher-${String(launcher.id)}`,
+      }));
+      const menuId = 1;
+      const pluginList = [
+        { id: menuId, name: "whiskermenu" },
+        ...pluginIds,
+        { id: launchers.length + 2, name: "tasklist" },
+        { id: launchers.length + 3, name: "clock" },
+      ];
+      writeFileSync(
+        panelXml,
+        `<?xml version="1.0" encoding="UTF-8"?>
+<channel name="xfce4-panel" version="1.0">
+  <property name="configver" type="int" value="2"/>
+  <property name="panels" type="array">
+    <value type="int" value="1"/>
+    <property name="panel-1" type="empty">
+      <property name="position" type="string" value="p=8;x=0;y=0"/>
+      <property name="length" type="uint" value="100"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="size" type="uint" value="32"/>
+      <property name="plugin-ids" type="array">
+${pluginList.map((plugin) => `        <value type="int" value="${String(plugin.id)}"/>`).join("\n")}
+      </property>
+    </property>
+  </property>
+  <property name="plugins" type="empty">
+${pluginList
+  .map(
+    (plugin) =>
+      `    <property name="plugin-${String(plugin.id)}" type="string" value="${plugin.name}"/>`,
+  )
+  .join("\n")}
+    <property name="plugin-${String(menuId)}-button-title" type="string" value="Apps"/>
+  </property>
+</channel>
+`,
+        "utf8",
+      );
+      log("[desktop] seeded XFCE panel layout and dock launchers");
+    } catch (err) {
+      log(`[desktop] could not seed the XFCE panel (defaults will be used): ${String(err)}`);
+    }
   }
 
   async function ensurePasswordFile(config: DesktopConfig): Promise<string | null> {
@@ -227,13 +315,13 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     }
 
     // A window manager is required for focus and for click-to-raise; without it clicks land on the
-    // wrong window and keyboard input has nowhere to go.
-    spawnDaemon("fluxbox", [], env);
-    // fluxbox's compiled default root command is `fbsetbg -l`, which pops a modal xmessage dialog
-    // ("Something went wrong while setting the wallpaper") because no wallpaper setter is installed.
-    // Left alone it sits over the desktop and burns vision tokens on every screenshot.
-    await sleep(400);
-    await run("pkill", ["-x", "xmessage"]);
+    // wrong window and keyboard input has nowhere to go. XFCE (#94) also brings the panel, app menu,
+    // file manager and PDF viewer that make a human takeover possible without knowing keybindings.
+    seedXfceConfiguration();
+    await run("xsetroot", ["-solid", DESKTOP_BACKGROUND], env);
+    spawnDaemon("xfwm4", [], env);
+    await sleep(300);
+    spawnDaemon("xfce4-panel", [], env);
 
     const pass = await ensurePasswordFile(config);
     if (config.vnc.enabled && pass !== null) {

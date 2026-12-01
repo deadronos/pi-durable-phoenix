@@ -164,14 +164,25 @@ host). Until one is chosen, treat these as protection against _logical_ damage o
 The image ships a headless X11 desktop with a browser so the agent can use GUI-only applications and
 so the owner can watch or take over. Everything is lazy: nothing starts until `desktop_input` is used.
 
-| Piece      | Choice                               | Why                                                                          |
-| ---------- | ------------------------------------ | ---------------------------------------------------------------------------- |
-| Server     | `Xvfb :99`, `-nolisten tcp`          | X never touches the network; VNC is the only remote path                     |
-| WM         | `fluxbox`                            | Without a window manager clicks land on the wrong window and keys go nowhere |
-| Input      | `xdotool`                            | Click/type/key/scroll work; **drag does not** (see #78)                      |
-| Screenshot | `scrot` → PNG                        | ~1.4k image tokens at 1280x800; cost is iteration count, not pixels          |
-| Remote     | `x11vnc` with `-rfbauth`             | Never unauthenticated; password file is generated on first start             |
-| Browser    | `chromium` with a persistent profile | `--no-sandbox` is required (no user namespaces in this container)            |
+| Piece      | Choice                                                                    | Why                                                                                                                                                                    |
+| ---------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Server     | `Xvfb :99`, `-nolisten tcp`                                               | X never touches the network; VNC is the only remote path                                                                                                               |
+| Desktop    | `xfwm4` + `xfce4-panel` + whisker                                         | A panel, app menu, file manager and PDF viewer make a _human takeover_ possible without knowing keybindings (#94). fluxbox proved input grounding; it is not a desktop |
+| Dock       | chromium, terminal, thunar, mousepad, zathura, screenshooter, taskmanager | Each maps to a task actually performed on this box; nothing decorative                                                                                                 |
+| Background | flat `#101820` via `xsetroot`                                             | A photo wallpaper roughly triples screenshot size, and screenshots cost image tokens                                                                                   |
+| Input      | `xdotool`                                                                 | Click/type/key/scroll work; **drag does not** (see #78)                                                                                                                |
+| Screenshot | `scrot` → PNG                                                             | ~1.4k image tokens at 1280x800; cost is iteration count, not pixels                                                                                                    |
+| Remote     | `x11vnc` with `-rfbauth`                                                  | Never unauthenticated; password file is generated on first start                                                                                                       |
+| Browser    | `chromium` with a persistent profile                                      | `--no-sandbox` is required (no user namespaces in this container)                                                                                                      |
+
+The panel layout and its launchers are written **once** on first start
+(`~/.config/xfce4/xfce-perchannel-xml/xfce4-panel.xml` plus `panel/launcher-N.rc`), and an existing
+layout is never overwritten — rearrange the dock through the GUI and it survives restarts. To add an
+app, drop its `.desktop` file on the panel, or add the desktop id to `DOCK_ITEMS` in
+`packages/agent/src/desktop.ts`.
+
+**X11 is deliberate.** Wayland has no reliable synthetic input or root-window capture, so `Xvfb` is
+what makes click/type/screenshot work at all; do not "modernise" this.
 
 ### Enabling it
 

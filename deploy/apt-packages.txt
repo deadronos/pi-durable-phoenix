@@ -53,7 +53,7 @@ xxd
 # Measured on arm64: X11 plumbing ~88 MB, Chromium ~672 MB. Installed unconditionally because
 # desktop.enabled is a runtime flag and the browser cannot be added without a rebuild.
 #   xvfb: virtual X server; the display lives at /tmp/.X11-unix/X99
-#   fluxbox: window manager — without one, clicks land on the wrong window and keys go nowhere
+#   xfwm4: window manager (was fluxbox) — without one, clicks land on the wrong window and keys go nowhere
 #   xdotool: synthetic input (move/click/type/key/scroll); drag is unreliable, see #78
 #   x11vnc: remote view/takeover; always started with -rfbauth, never unauthenticated
 #   scrot: screenshots as PNG (~1.4k image tokens at 1280x800)
@@ -62,7 +62,30 @@ xvfb
 # novnc: the browser client for the desktop (#89), served from /usr/share/novnc by the dashboard.
 # 280 KB — websockify is deliberately absent: the dashboard tunnels RFB over its own WebSocket.
 novnc
-fluxbox
+
+# --- XFCE window manager + dock (#94) -------------------------------------------
+# fluxbox proved input grounding worked; it has no panel, app menu, file manager or PDF viewer, so a
+# human takeover meant knowing keybindings. XFCE on X11 keeps everything that already works (Xvfb,
+# xdotool, scrot, x11vnc) and gives the desktop a usable surface. X11 is deliberate: Wayland has no
+# reliable synthetic input or root-window capture.
+xfwm4
+xfce4-panel
+xfce4-whiskermenu-plugin
+xfce4-settings
+xfce4-terminal
+xfce4-taskmanager
+xfce4-screenshooter
+thunar
+mousepad
+zathura
+zathura-pdf-poppler
+ristretto
+# xsetroot: a flat background, which keeps screenshots small (a photo wallpaper roughly triples PNG
+# size, and every screenshot is paid for in image tokens). Also removes the old fbsetbg popup cause.
+x11-xserver-utils
+# Deliberately absent: xfce4-session/power-manager/notifyd/screensaver (dbus chatter for nothing under
+# Xvfb), thunar-volman and gigolo (mounting/network browsing we do not want), alacritty/ghostty (GL
+# terminals: no GPU here, and ghostty is not in trixie at all).
 xdotool
 x11vnc
 scrot

@@ -88,10 +88,12 @@ describe("desktop lifecycle (#78)", () => {
       assert.equal(first.running, true);
       assert.deepEqual(
         h.daemons.map((d) => d.command),
-        ["Xvfb", "fluxbox", "x11vnc"],
+        ["Xvfb", "xfwm4", "xfce4-panel", "x11vnc"],
+        "XFCE: window manager first, then the panel, then the VNC server",
       );
-      assert.ok(h.daemons[2]?.args.includes("-rfbauth"));
-      const passFile = h.daemons[2]?.args[h.daemons[2].args.indexOf("-rfbauth") + 1] ?? "";
+      const vnc = h.daemons.find((d) => d.command === "x11vnc");
+      assert.ok(vnc?.args.includes("-rfbauth"));
+      const passFile = vnc?.args[vnc.args.indexOf("-rfbauth") + 1] ?? "";
       assert.equal(existsSync(passFile), true, "the password file must exist before x11vnc starts");
 
       const second = await h.desktop.ensureStarted();
@@ -174,10 +176,16 @@ describe("desktop lifecycle (#78)", () => {
         .trim()
         .split("\n");
       assert.equal(lines.length, 1, "only the start action is logged, not the screenshot");
-      // fluxbox's wallpaper-error popup is closed after start: it is modal and covers the screen.
+      // A flat background keeps screenshots small; the old fluxbox/fbsetbg popup hack is gone with
+      // fluxbox itself (#94).
       assert.ok(
-        h.calls.some((c) => c.command === "pkill" && c.args.join(" ") === "-x xmessage"),
-        "start must clear the fbsetbg popup",
+        h.calls.some((c) => c.command === "xsetroot" && c.args.join(" ") === "-solid #101820"),
+        "start must set a flat background",
+      );
+      assert.equal(
+        h.calls.some((c) => c.command === "pkill" && c.args.join(" ").includes("xmessage")),
+        false,
+        "no fbsetbg workaround with XFCE",
       );
     } finally {
       h.cleanup();
@@ -233,6 +241,37 @@ describe("desktop lifecycle (#78)", () => {
       assert.equal(result.ok, false);
       assert.match(result.message, /click needs x and y/);
     } finally {
+      h.cleanup();
+    }
+  });
+
+  it("seeds the XFCE panel and dock once, without clobbering a human's layout", async () => {
+    const h = harness();
+    const home = mkdtempSync(join(tmpdir(), "phoenix-xfce-home-"));
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      await h.desktop.ensureStarted();
+      const panelXml = join(home, ".config", "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
+      assert.equal(existsSync(panelXml), true, "a panel layout must exist");
+      const xml = readFileSync(panelXml, "utf8");
+      for (const item of ["whiskermenu", "launcher-2", "tasklist", "clock"]) {
+        assert.match(xml, new RegExp(item), `panel should include ${item}`);
+      }
+      const launcher = readFileSync(
+        join(home, ".config", "xfce4", "panel", "launcher-2.rc"),
+        "utf8",
+      );
+      assert.match(launcher, /chromium\.desktop/, "the dock starts with the browser");
+
+      // A human rearranging the dock must survive the next start.
+      writeFileSync(panelXml, "<!-- custom -->");
+      await h.desktop.ensureStarted();
+      assert.equal(readFileSync(panelXml, "utf8"), "<!-- custom -->", "existing layout is kept");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
       h.cleanup();
     }
   });
