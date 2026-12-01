@@ -108,7 +108,13 @@ response stays a generic `503` — the dashboard can be reachable without auth:
 | `/api/control/v1/approvals/:requestId`                 | `/v1/approvals/:requestId`                 | `{ allow, actor, reason? }`            |
 
 The agent admits a prompt through the durable `phoenix.control-ui-chat` task, so the HTTP response
-is `202` with the task ID rather than the answer. Web-origin Shared Main turns are mirrored to the
+is `202` with the task ID rather than the answer. Both of its phases commit a state: a missing
+conversation ends the task `failed` and settles the prompt record, an admission that already exists
+is adopted if it settled and otherwise ends the task `aborted` (its settlement memo reaches the task
+that made it, so waiting here would park forever). The answer reaches the owner channel **before**
+the terminal commit, so a crash in that window replays the mirror on the rerun instead of dropping
+it; the delivery queue dedupes by `web:<requestId>:<role>` and a task memo keeps a rerun from
+calling the sink twice. Web-origin Shared Main turns are mirrored to the
 owner Telegram chat as `web:<requestId>:input` and `web:<requestId>:output` after redaction;
 independent chats and Telegram-origin turns are not mirrored.
 

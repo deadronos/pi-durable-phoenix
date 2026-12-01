@@ -6,14 +6,33 @@ import { it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import type {
+  ConversationId,
+  EntryId,
+  NextTaskState,
+  RunningTask,
+  SubmissionDraft,
+  SubmissionId,
+  SubmissionRecord,
+  TaskId,
+  TaskRuntime,
+  Tx,
+} from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
   CONTROL_UI_PROMPT_KEEP_SETTLED,
   type ControlUiPromptRecord,
   ControlUiPromptDoc,
+  ConversationRoleDoc,
   MAIN_SESSION_KEY,
   SessionsDoc,
+  type UserRole,
 } from "@pi-phoenix/core";
+import {
+  type ControlUiChatCheckpoint,
+  type ControlUiChatInput,
+  createControlUiChatTask,
+} from "../src/control-ui-chat-task.ts";
 import { originOf } from "../src/control-ui-provenance.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
@@ -168,6 +187,288 @@ it("admits an explicit steer and reports the mutation capabilities", async (t) =
     }),
     /Unknown session/,
   );
+});
+
+// ---------------------------------------------------------------------------------------------
+// Deterministic phase tests: the crash window, with an injected failure and a fake clock.
+// ---------------------------------------------------------------------------------------------
+
+type PromptDoc = { requests: Record<string, ControlUiPromptRecord> };
+type RoleDoc = { role: UserRole; userId: number };
+
+function promptRecord(overrides: Partial<ControlUiPromptRecord> = {}): ControlUiPromptRecord {
+  return {
+    requestId: "web:1",
+    taskId: "7",
+    sessionKey: MAIN_SESSION_KEY,
+    source: "browser",
+    text: "Check the staging slot",
+    settled: false,
+    createdAt: 1_000,
+    settledAt: null,
+    ...overrides,
+  };
+}
+
+type PhaseRun = {
+  prompts: PromptDoc;
+  role: RoleDoc;
+  states: (NextTaskState<ControlUiChatCheckpoint, null> | undefined)[];
+  drafts: SubmissionDraft[];
+  submissions: SubmissionRecord[];
+  mirrors: { requestId: string; answer: string }[];
+  memos: Map<string, unknown>;
+  reported: unknown[];
+  /** Throw once instead of committing the next terminal state, as a crash before the commit. */
+  failTerminalCommit: boolean;
+  /** Throw once while writing a memo, as a crash between the mirror and its marker. */
+  failMemoWrite: boolean;
+};
+
+const CHAT_KIND = ControlUiPromptDoc.definition.kind;
+const ROLE_KIND = ConversationRoleDoc.definition.kind;
+
+function phaseFixture(options: {
+  conversation?: boolean;
+  answer?: string;
+  submission?: SubmissionRecord;
+  settled?: boolean;
+}) {
+  let clock = 5_000;
+  const run: PhaseRun = {
+    prompts: { requests: {} },
+    role: { role: "owner", userId: 12345 },
+    states: [],
+    drafts: [],
+    submissions: options.submission === undefined ? [] : [options.submission],
+    mirrors: [],
+    memos: new Map(),
+    reported: [],
+    failTerminalCommit: false,
+    failMemoWrite: false,
+  };
+  let checkpoint = { phase: "admit" } as ControlUiChatCheckpoint;
+  const input: ControlUiChatInput = {
+    sessionKey: MAIN_SESSION_KEY,
+    conversationId: 1 as ConversationId,
+    requestId: "web:1",
+    text: "Check the staging slot",
+    mode: "followUp",
+  };
+  const currentTask = (): RunningTask<ControlUiChatInput, ControlUiChatCheckpoint, null> =>
+    ({ input, id: 7, state: { status: "running", checkpoint } }) as unknown as RunningTask<
+      ControlUiChatInput,
+      ControlUiChatCheckpoint,
+      null
+    >;
+  const conversation = {
+    id: 1 as ConversationId,
+    admit: async (_tx: Tx, draft: SubmissionDraft) => {
+      run.drafts.push(draft);
+      return 11 as SubmissionId;
+    },
+  };
+  const commit = async (
+    change: (
+      tx: Tx,
+      current: RunningTask<ControlUiChatInput, ControlUiChatCheckpoint, null>,
+    ) =>
+      | NextTaskState<ControlUiChatCheckpoint, null>
+      | undefined
+      | Promise<NextTaskState<ControlUiChatCheckpoint, null> | undefined>,
+  ) => {
+    // A commit applies all or nothing: the callback works on a copy that only lands on success.
+    const attempt = structuredClone({ prompts: run.prompts, role: run.role });
+    const tx = {
+      doc: async (token: { definition: { kind: string } }) => {
+        if (token.definition.kind === CHAT_KIND) return attempt.prompts;
+        if (token.definition.kind === ROLE_KIND) return attempt.role;
+        throw new Error(`unexpected document ${token.definition.kind}`);
+      },
+      submissionByRequest: async () => run.submissions[0],
+      submission: async () => run.submissions[0],
+    } as unknown as Tx;
+    const state = await change(tx, currentTask());
+    if (state?.status === "terminal" && run.failTerminalCommit) {
+      run.failTerminalCommit = false;
+      throw new Error("storage unavailable");
+    }
+    run.prompts = attempt.prompts;
+    run.role = attempt.role;
+    run.states.push(state);
+    if (state?.status === "running") checkpoint = state.checkpoint;
+  };
+  const runtime = {
+    taskId: 7 as TaskId,
+    conversationId: 1 as ConversationId,
+    now: () => clock,
+    advance(ms: number) {
+      clock += ms;
+    },
+    conversation: async () => (options.conversation === false ? undefined : conversation),
+    commit,
+    readSignal: async () =>
+      options.settled === false
+        ? undefined
+        : {
+            kind: "value",
+            value: {
+              id: 11 as SubmissionId,
+              conversationId: 1 as ConversationId,
+              type: "input",
+              status: "done",
+              entry: 21 as EntryId,
+              answer: 22 as EntryId,
+            },
+          },
+    memo: async (name: string, ...rest: unknown[]) => {
+      if (rest.length === 1) return run.memos.get(name);
+      if (run.failMemoWrite) {
+        run.failMemoWrite = false;
+        throw new Error("storage unavailable");
+      }
+      const winner = run.memos.get(name);
+      if (winner !== undefined) return winner;
+      run.memos.set(name, rest[0]);
+      return rest[0];
+    },
+    report: (error: unknown) => run.reported.push(error),
+  };
+  const taskDefinition = createControlUiChatTask({
+    readAssistantText: async () => options.answer ?? "Staging slot is healthy.",
+    onSettled: async (record, answer) => {
+      run.mirrors.push({ requestId: record.requestId, answer });
+    },
+  });
+  // The phase handlers are typed per phase; these tests drive them directly on one checkpoint.
+  type PhaseCall = (
+    task: RunningTask<ControlUiChatInput, ControlUiChatCheckpoint, null>,
+    runtime: TaskRuntime<ControlUiChatInput, ControlUiChatCheckpoint, null, object>,
+    context: typeof BACKGROUND_CONTEXT,
+  ) => Promise<void>;
+  const call = (phase: PhaseCall) =>
+    phase(
+      currentTask(),
+      runtime as unknown as TaskRuntime<ControlUiChatInput, ControlUiChatCheckpoint, null, object>,
+      BACKGROUND_CONTEXT,
+    );
+  return {
+    run,
+    taskDefinition,
+    admit: () => call(taskDefinition.definition.phases.admit as unknown as PhaseCall),
+    settled: () => {
+      // `admit` may have moved the checkpoint already (the adopted-submission case).
+      if (checkpoint.phase === "admit") checkpoint = { phase: "settled", key: "web:1" };
+      return call(taskDefinition.definition.phases.settled as unknown as PhaseCall);
+    },
+  };
+}
+
+it("commits a terminal failure instead of faulting when the conversation is gone", async () => {
+  const f = phaseFixture({ conversation: false });
+  f.run.prompts.requests["web:1"] = promptRecord();
+
+  await f.admit();
+
+  assert.equal(f.run.states.length, 1);
+  const state = f.run.states[0]!;
+  assert.equal(state.status, "terminal");
+  assert.equal(state.status === "terminal" && state.outcome.status, "failed");
+  assert.equal(f.run.drafts.length, 0, "nothing is admitted into a conversation that is gone");
+  assert.equal(f.run.prompts.requests["web:1"]!.settled, true, "the record leaves retention");
+});
+
+it("ends a duplicate admission cleanly instead of faulting on no progress", async () => {
+  const f = phaseFixture({
+    submission: {
+      id: 11 as SubmissionId,
+      conversationId: 1 as ConversationId,
+      type: "input",
+      status: "placed",
+      entry: 21 as EntryId,
+    } as unknown as SubmissionRecord,
+  });
+
+  await f.admit();
+
+  assert.equal(f.run.states.length, 1);
+  const state = f.run.states[0]!;
+  assert.equal(state.status, "terminal");
+  assert.equal(state.status === "terminal" && state.outcome.status, "aborted");
+  assert.equal(f.run.drafts.length, 0, "a second turn is never admitted");
+});
+
+it("adopts an admission that already settled and mirrors it once", async () => {
+  const f = phaseFixture({
+    submission: {
+      id: 11 as SubmissionId,
+      conversationId: 1 as ConversationId,
+      type: "input",
+      status: "done",
+      entry: 21 as EntryId,
+      answer: 22 as EntryId,
+    } as unknown as SubmissionRecord,
+    answer: "Adopted answer.",
+  });
+  f.run.prompts.requests["web:1"] = promptRecord();
+
+  await f.admit();
+  const adopted = f.run.states[0]!;
+  assert.equal(adopted.status, "running");
+  assert.equal(
+    adopted.status === "running" && adopted.checkpoint.phase === "settled",
+    true,
+    "the settled phase owns the answer",
+  );
+  assert.equal(f.run.drafts.length, 0);
+
+  await f.settled();
+  assert.deepEqual(f.run.mirrors, [{ requestId: "web:1", answer: "Adopted answer." }]);
+  assert.equal(f.run.prompts.requests["web:1"]!.settled, true);
+  assert.equal(f.run.states.at(-1)?.status, "terminal");
+});
+
+it("mirrors before the terminal commit so a crash cannot drop the answer", async () => {
+  const f = phaseFixture({});
+  f.run.prompts.requests["web:1"] = promptRecord();
+  f.run.failTerminalCommit = true;
+
+  await assert.rejects(f.settled(), /storage unavailable/);
+
+  assert.deepEqual(
+    f.run.mirrors,
+    [{ requestId: "web:1", answer: "Staging slot is healthy." }],
+    "the owner channel is written before the task completes",
+  );
+  assert.equal(
+    f.run.prompts.requests["web:1"]!.settled,
+    false,
+    "the failed commit left the record in flight, so the phase reruns",
+  );
+
+  // The rerun must not call the sink again, and must still finish the job.
+  await f.settled();
+  assert.equal(f.run.mirrors.length, 1, "the task memo keeps the mirror single-shot");
+  assert.equal(f.run.prompts.requests["web:1"]!.settled, true);
+  assert.equal(f.run.states.at(-1)?.status, "terminal");
+});
+
+it("replays an interrupted mirror instead of losing it", async () => {
+  const f = phaseFixture({});
+  f.run.prompts.requests["web:1"] = promptRecord();
+  // Crash between the sink call and its memo: the marker never lands.
+  f.run.failMemoWrite = true;
+
+  await assert.rejects(f.settled(), /storage unavailable/);
+  assert.equal(f.run.mirrors.length, 1);
+
+  await f.settled();
+  assert.equal(
+    f.run.mirrors.length,
+    2,
+    "at-least-once: the replay is safe because the delivery queue dedupes by request id",
+  );
+  assert.equal(f.run.prompts.requests["web:1"]!.settled, true);
 });
 
 // ---------------------------------------------------------------------------------------------

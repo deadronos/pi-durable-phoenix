@@ -4,6 +4,7 @@ import {
   defineTask,
   type EntryId,
   ROOT_CONVERSATION_ID,
+  type SubmissionId,
   type SubmissionRecord,
   SubmissionSettled,
 } from "@earendil-works/pi-durable";
@@ -32,7 +33,16 @@ const COMPLETED = {
   outcome: { status: "completed", result: null },
 } as const;
 
-export type ControlUiChatCheckpoint = { phase: "admit" } | { phase: "settled"; key: string };
+/** Memo recording that this task already handed its answer to the owner channel. */
+const MIRRORED_MEMO = "phoenix.control-ui-chat.mirrored";
+
+export type ControlUiChatCheckpoint =
+  | { phase: "admit" }
+  /**
+   * `key` is the signal this task waits on; `submission` is set only when `admit` adopted an
+   * admission another task recorded (its settlement memo reaches that task, never this one).
+   */
+  | { phase: "settled"; key: string; submission?: number };
 
 export type ControlUiChatTaskDeps = {
   readAssistantText(
@@ -43,6 +53,10 @@ export type ControlUiChatTaskDeps = {
   /** Idempotent owner-channel mirror, called again when a settled phase reruns. */
   onSettled?(record: ControlUiPromptRecord, answer: string): Promise<void>;
 };
+
+function isSettledSubmission(record: SubmissionRecord): boolean {
+  return record.status === "done" || record.status === "unanswered";
+}
 
 /**
  * One browser prompt: admit it with its stable request ID, wait for that submission to
@@ -64,6 +78,21 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
         if (conversation === undefined) {
           // The conversation is gone, so the prompt can never be answered. Record the outcome
           // instead of faulting, and settle the record so retention can drop it.
+          await runtime.commit(async (tx) => {
+            const doc = await tx.doc(ControlUiPromptDoc);
+            const current = doc.requests[task.input.requestId];
+            if (current !== undefined && !current.settled) {
+              current.settled = true;
+              current.settledAt = runtime.now();
+            }
+            return {
+              status: "terminal",
+              outcome: {
+                status: "failed",
+                error: { message: "Session conversation is unavailable" },
+              },
+            } as const;
+          }, context);
           return;
         }
 
@@ -73,7 +102,25 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
             runtime.conversationId,
             task.input.requestId,
           );
-          if (existing !== undefined) return;
+          if (existing !== undefined) {
+            // Never admit a second turn for one request ID.
+            if (!isSettledSubmission(existing)) {
+              // A live admission belongs to the task that made it: the settlement memo is
+              // delivered to that task, so waiting here would sleep forever.
+              return {
+                status: "terminal",
+                outcome: { status: "aborted", reason: "admission already owned" },
+              } as const;
+            }
+            return {
+              status: "running",
+              checkpoint: {
+                phase: "settled",
+                key: runKey,
+                submission: Number(existing.id),
+              },
+            } as const;
+          }
           const roleDoc = await tx.doc(ConversationRoleDoc, runtime.conversationId);
           const role: UserRole =
             roleDoc.role ?? (runtime.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
@@ -97,13 +144,20 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
       },
 
       settled: async (task, runtime, context) => {
+        const adopted = task.state.checkpoint.submission;
         let settled: SubmissionRecord | undefined;
-        const signal = await runtime.readSignal(
-          SubmissionSettled,
-          task.state.checkpoint.key,
-          context,
-        );
-        if (signal?.kind === "value") settled = signal.value;
+        if (adopted === undefined) {
+          const signal = await runtime.readSignal(
+            SubmissionSettled,
+            task.state.checkpoint.key,
+            context,
+          );
+          if (signal?.kind === "value") settled = signal.value;
+        } else {
+          await runtime.commit(async (tx) => {
+            settled = await tx.submission(adopted as SubmissionId);
+          }, context);
+        }
         let answer = "";
         if (
           settled?.status === "done" &&
@@ -113,21 +167,48 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
           answer = await deps.readAssistantText(task.input.conversationId, settled.answer, context);
         }
 
+        // 1. Read the prompt record without changing task state. Marking it settled belongs to
+        //    the terminal commit below, so a crash before that commit reruns this phase.
         let record: ControlUiPromptRecord | undefined;
+        await runtime.commit(async (tx) => {
+          const doc = await tx.doc(ControlUiPromptDoc);
+          const current = doc.requests[task.input.requestId];
+          if (current !== undefined && !current.settled) record = { ...current };
+        }, context);
+
+        // 2. Mirror before completing: a crash between the terminal commit and the mirror used to
+        //    lose the owner-channel copy for good. The Telegram queue dedupes by request ID, so a
+        //    rerun replays the mirror instead of duplicating it; the memo keeps this task itself
+        //    from calling the sink twice.
+        if (record !== undefined && deps.onSettled !== undefined) {
+          const mirrored = await runtime.memo<boolean>(MIRRORED_MEMO, context);
+          if (mirrored === undefined) {
+            let delivered = false;
+            try {
+              await deps.onSettled(record, answer);
+              delivered = true;
+            } catch (error) {
+              // A broken owner channel must not cost the answer, which is already in the
+              // transcript: report it, leave the marker unwritten, and finish.
+              runtime.report(error);
+            }
+            // The marker lands only after the sink returned; a crash before it replays the
+            // mirror, which the owner channel dedupes by request ID.
+            if (delivered) await runtime.memo(MIRRORED_MEMO, true, context);
+          }
+        }
+
+        // 3. Terminal: mark the record settled, bound the document, and complete.
         await runtime.commit(async (tx) => {
           const doc = await tx.doc(ControlUiPromptDoc);
           const current = doc.requests[task.input.requestId];
           if (current !== undefined && !current.settled) {
             current.settled = true;
             current.settledAt = runtime.now();
-            record = { ...current };
           }
           pruneControlUiPrompts(doc.requests, runtime.now());
           return COMPLETED;
         }, context);
-        if (record !== undefined && deps.onSettled !== undefined) {
-          await deps.onSettled(record, answer);
-        }
       },
     },
     abort: async (task, runtime, context) => {
