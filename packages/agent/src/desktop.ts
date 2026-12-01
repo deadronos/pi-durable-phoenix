@@ -1,5 +1,14 @@
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   buildBrowserArgs,
@@ -114,14 +123,30 @@ function defaultRunner(): DesktopRunner {
     });
 }
 
-/** Fire-and-forget daemon start: `setsid … < /dev/null` in shell terms. */
-function spawnDetached(command: string, args: string[], env: NodeJS.ProcessEnv): boolean {
+/**
+ * Fire-and-forget daemon start: `setsid … < /dev/null` in shell terms.
+ *
+ * stderr is redirected to a file rather than discarded: the first XFCE attempt died instantly because
+ * `xfce4-panel` needs a D-Bus session, and `stdio: "ignore"` meant the reason went nowhere. A daemon
+ * that fails to start must leave a trace.
+ */
+function spawnDetached(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  logFile?: string,
+): boolean {
   try {
+    let stderr: number | "ignore" = "ignore";
+    if (logFile !== undefined) {
+      stderr = openSync(logFile, "a");
+    }
     const child = spawn(command, args, {
       env: { ...process.env, ...env },
       detached: true,
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", stderr],
     });
+    if (typeof stderr === "number") closeSync(stderr);
     child.unref();
     return true;
   } catch {
@@ -144,6 +169,8 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   const screenshotPath = join(stateDir, "screen.png");
   let started = false;
   let browserRunning = false;
+  let sessionBusAddress: string | undefined;
+  let sessionBusPid = 0;
 
   function record(action: DesktopAction): void {
     try {
@@ -241,6 +268,34 @@ ${pluginList
     }
   }
 
+  /** One D-Bus session bus for the desktop; reused across starts, killed on stop(). */
+  async function ensureSessionBus(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    if (sessionBusAddress !== undefined) {
+      return { ...env, DBUS_SESSION_BUS_ADDRESS: sessionBusAddress };
+    }
+    if (process.env.DBUS_SESSION_BUS_ADDRESS !== undefined) {
+      sessionBusAddress = process.env.DBUS_SESSION_BUS_ADDRESS;
+      return env;
+    }
+    const bus = await run("dbus-daemon", [
+      "--session",
+      "--fork",
+      "--print-address=1",
+      "--print-pid=1",
+    ]);
+    const [address, pid] = bus.stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    if (bus.code !== 0 || address === undefined) {
+      log(`[desktop] could not start a D-Bus session bus: ${bus.stderr.trim()}`);
+      return env;
+    }
+    sessionBusAddress = address;
+    sessionBusPid = Number.parseInt(pid ?? "", 10);
+    return { ...env, DBUS_SESSION_BUS_ADDRESS: address };
+  }
+
   async function ensurePasswordFile(config: DesktopConfig): Promise<string | null> {
     if (!config.vnc.enabled) return null;
     mkdirSync(stateDir, { recursive: true });
@@ -318,10 +373,15 @@ ${pluginList
     // wrong window and keyboard input has nowhere to go. XFCE (#94) also brings the panel, app menu,
     // file manager and PDF viewer that make a human takeover possible without knowing keybindings.
     seedXfceConfiguration();
-    await run("xsetroot", ["-solid", DESKTOP_BACKGROUND], env);
-    spawnDaemon("xfwm4", [], env);
+    // XFCE needs a D-Bus session bus: `xfce4-panel` exits immediately without one ("Failed to execute
+    // child process dbus-launch"), taking the dock with it. Start one ourselves — dbus-daemon ships in
+    // the base image, so no new package is needed.
+    const desktopEnv = await ensureSessionBus(env);
+    const logFile = join(stateDir, "daemons.log");
+    await run("xsetroot", ["-solid", DESKTOP_BACKGROUND], desktopEnv);
+    spawnDaemon("xfwm4", [], desktopEnv, logFile);
     await sleep(300);
-    spawnDaemon("xfce4-panel", [], env);
+    spawnDaemon("xfce4-panel", [], desktopEnv, logFile);
 
     const pass = await ensurePasswordFile(config);
     if (config.vnc.enabled && pass !== null) {
@@ -495,6 +555,15 @@ ${pluginList
     // without tracking pids across restarts.
     // `-x` matches the process name exactly: `pkill -f x11vnc` would also kill any shell whose
     // command line merely mentions x11vnc, including the agent's own bash calls.
+    if (sessionBusPid > 0) {
+      try {
+        process.kill(sessionBusPid);
+      } catch {
+        // Already gone.
+      }
+      sessionBusPid = 0;
+      sessionBusAddress = undefined;
+    }
     await run("pkill", ["-x", "Xvfb"]);
     await run("pkill", ["-x", "x11vnc"]);
     await run("pkill", ["-x", "fluxbox"]);

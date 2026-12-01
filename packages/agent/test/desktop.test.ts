@@ -17,6 +17,9 @@ function harness(options: { screenshot?: Buffer; window?: string } = {}) {
   const run: DesktopRunner = async (command, args, env) => {
     calls.push({ command, args, env });
     if (command === "xdpyinfo") return { code: displayUp ? 0 : 1, stdout: "", stderr: "" };
+    if (command === "dbus-daemon") {
+      return { code: 0, stdout: "unix:path=/tmp/dbus-test,guid=abc\n4242\n", stderr: "" };
+    }
     if (command === "x11vnc" && args[0] === "-storepasswd") {
       // x11vnc writes the hashed password file itself.
       writeFileSync(args[2] ?? "", "hashed\n");
@@ -91,6 +94,18 @@ describe("desktop lifecycle (#78)", () => {
         ["Xvfb", "xfwm4", "xfce4-panel", "x11vnc"],
         "XFCE: window manager first, then the panel, then the VNC server",
       );
+      // xfce4-panel exits immediately without a session bus; both children must see one.
+      const bus = h.calls.find((c) => c.command === "dbus-daemon");
+      assert.ok(bus !== undefined, "a D-Bus session bus must be started");
+      assert.equal(bus.args.includes("--session"), true);
+      for (const daemon of ["xfwm4", "xfce4-panel"]) {
+        const spawned = h.daemons.find((d) => d.command === daemon);
+        assert.equal(
+          spawned?.env?.DBUS_SESSION_BUS_ADDRESS,
+          "unix:path=/tmp/dbus-test,guid=abc",
+          `${daemon} must inherit the session bus address`,
+        );
+      }
       const vnc = h.daemons.find((d) => d.command === "x11vnc");
       assert.ok(vnc?.args.includes("-rfbauth"));
       const passFile = vnc?.args[vnc.args.indexOf("-rfbauth") + 1] ?? "";
@@ -134,6 +149,9 @@ describe("desktop lifecycle (#78)", () => {
       run: async (command, args, env) => {
         calls.push({ command, args, env });
         if (command === "xdpyinfo") return { code: displayUp ? 0 : 1, stdout: "", stderr: "" };
+        if (command === "dbus-daemon") {
+          return { code: 0, stdout: "unix:path=/tmp/dbus-test,guid=abc\n4242\n", stderr: "" };
+        }
         if (command === "x11vnc" && args[0] === "-storepasswd") {
           writeFileSync(args[2] ?? "", "hashed\n");
         }
