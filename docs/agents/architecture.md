@@ -21,6 +21,72 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 - Self-edits target the **inactive staging slot**; `phoenix_preflight` runs `pnpm -r typecheck`, `pnpm exec oxlint packages`, and `pnpm exec oxfmt --check packages` before `phoenix_request_swap`.
 - A candidate that fails before its first healthy heartbeat rolls back to `lastKnownGoodSlot` and writes `rollback-notice.json`. A stale heartbeat from an established slot triggers a restart. Readiness requires a fresh heartbeat from the live child in the current slot and generation.
 
+## Control UI Shell (Phase A: Operational Dashboard)
+
+The watchdog dashboard evolved from a single HTML render into a split, dependency-free control shell. The design ([docs/superpowers/specs/2026-11-30-control-ui-design.md](../superpowers/specs/2026-11-30-control-ui-design.md)) preserves all existing features and adds persistent navigation, resizable regions, theme support, and browser-only preferences without a frontend build step.
+
+### Renderer Architecture
+
+The dashboard renderer in `packages/watchdog/src/` is split into maintainable, testable modules:
+
+- **`dashboard-ui-shell.ts`** — Navigation HTML, persistent layout regions (primary rail, contextual rail, main workspace, inspector), collapse controls, and restore entry points. The shell renders only once per page load.
+- **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, narrow viewport adaptation), theme tokens (Ember warm/neutral, Bone light, Graphite low-chroma dark), semantic status colors, motion and reduced-motion support.
+- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, state rebuild after reconnect, collapse/theme/preference persistence to `localStorage`, keyboard focus management, accessible ARIA roles and status updates.
+- **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
+
+The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
+
+### Browser Presentation State
+
+**Presentation state only** lives in `localStorage`:
+
+- **Theme:** `"ember"`, `"bone"`, or `"graphite"` (default: system preference, falling back to `"ember"`).
+- **Workspace mode:** `"expanded"` (all regions visible), `"compact"` (primary rail only), or `"focus"` (minimal chrome, only restore controls). Default: `"expanded"`.
+- **Collapsed regions:** one flag per navigation section (primary rail, contextual rail, inspector). Stored and restored per viewport width.
+- **Overview panels:** independent collapse state for each dashboard card. Affects only visual fold; data always arrives via SSE.
+- **Chat behavior defaults** (Phase B+): stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning.
+
+Runtime and session state **never** live in browser storage. All durable state remains in watchdog APIs and Pi Durable SQLite.
+
+### Routes & Feature Mapping
+
+**Phase A live routes** (existing features, new navigation):
+
+- **Overview:** Runtime pulse, attention items, active Blue/Green slots, heartbeat status, token usage, recent audit events, backups, and recovery readiness.
+- **Runtime:** Blue/Green management, deploy logs, crash details, OpenCode auth, model/config editor, backups, deploy audit trail, swap/restart/rollback confirmations.
+- **Settings:** Appearance (theme, motion), layout (workspace mode, collapse state), and chat behavior defaults (browser preferences only).
+
+**Phase B routes** (not yet implemented):
+
+- **Chat:** This will require a loopback-only agent adapter (`phase-b` branch) to expose session transcript and live state through new `/api/chat/*` endpoints. Browser input is a Pi Durable task, not an HTTP promise. Shared Main maps to the existing `agent:main:main` conversation.
+- **Sessions:** Searchable Pi Durable `SessionsDoc` entries with parent/worker relationships, usage, and read-only state projections. Requires the phase-b adapter.
+
+**Phase C routes** (not yet implemented):
+
+- **Automations:** Durable cron, heartbeat, wake-ups, boot notices. Requires phase-c mutations through the loopback adapter.
+- **Durable actions:** Steer, cancel, compact, approval resolution. All sent through the agent adapter and admitted as Pi Durable tasks with stable IDs.
+
+### Unavailable in Phase A
+
+- **Transcript and session history:** No loopback agent adapter yet. Chat and Sessions show "unavailable" and explain the missing capability; the UI does not simulate a conversation.
+- **Browser-originated prompts:** Phase C will add this as a durable Pi Durable task with request ID and SSE invalidation.
+- **Model reasoning in browser:** Reasoning display is opt-in future work (issue #23). Reasoning text is available in `LiveState.generation.message` but is redacted at delivery so the browser does not receive it even to hide it in CSS.
+- **Pi Durable session adapter:** Phase B; blocked on loopback endpoint design and integration testing.
+
+### Runtime Behavior During Recovery
+
+- **Dashboard remains available during watchdog restart:** The supervisory loop is independent of the HTTP listener; a crashed or restarting agent does not block the dashboard port (127.0.0.1:3030).
+- **SSE stream reconnection:** Browser detects stream loss, shows "Live stream reconnecting" status, preserves the last valid snapshot, and automatically resumes on reconnect. Invalid or partial updates are rejected by `buildSnapshotView` before DOM mutation.
+- **Stale heartbeat display:** When heartbeat stops being updated, the UI shows the last known timestamp and a warning badge, allowing the operator to decide whether to trigger a restart before the watchdog stale deadline kills the process.
+- **Blue/Green slot rendering:** Both slot pathways are always available; the UI shows the current active symlink and permits swap/restart operations only after explicit confirmation.
+
+### Testing
+
+- Dashboard HTTP, authorization, SSE, and action endpoints retain existing integration tests.
+- Renderer unit tests verify navigation landmarks, collapse state, theme rendering, and accessible labels.
+- Browser-state tests verify snapshot validation, reconnect behavior, and preference persistence to `localStorage`.
+- Redaction remains a watchdog concern: all output delivered to the browser is already redacted by the same rules as Telegram.
+
 ## Live Progress & Output Redaction
 
 - `formatLiveStatus()` (`packages/agent/src/runtime.ts`) turns `pi.live` into the Telegram progress line: run/compaction/approval/retry state plus the **tail of the running tool's retained output** (last 8 lines, 160 chars each, `droppedLines` summarised as `(+N earlier lines)`).
