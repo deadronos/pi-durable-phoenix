@@ -127,6 +127,12 @@ export interface PhoenixChannelRuntime {
   }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
+  configHealth?(): {
+    ok: boolean;
+    errors: string[];
+    checkedAt: string;
+    effective: "file" | "defaults" | "previous";
+  };
   backupStatus?(): {
     sets: number;
     newestAt: string | null;
@@ -309,6 +315,19 @@ export function createTelegramBridge(
         `Role: ${access.role} | Persona: ${persona}`,
         `Slot: ${config.slot} (gen ${config.generation}) | Staging: ${oppositeSlot(config.slot)}`,
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        // A rejected config used to be a console.warn nobody reads (#57 follow-up).
+        ...(() => {
+          const health = runtime.configHealth?.();
+          if (health === undefined || health.ok) return [];
+          const where =
+            health.effective === "defaults"
+              ? "running on built-in defaults"
+              : "keeping last valid values";
+          return [
+            `Config: ⚠️ INVALID (${where})`,
+            ...health.errors.slice(0, 3).map((error) => `  • ${error}`),
+          ];
+        })(),
         ...(await (async () => {
           const usage = await runtime.toolUsage?.();
           return usage === null || usage === undefined ? [] : [usage];
@@ -360,6 +379,19 @@ export function createTelegramBridge(
             ]
           : []),
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        // A rejected config used to be a console.warn nobody reads (#57 follow-up).
+        ...(() => {
+          const health = runtime.configHealth?.();
+          if (health === undefined || health.ok) return [];
+          const where =
+            health.effective === "defaults"
+              ? "running on built-in defaults"
+              : "keeping last valid values";
+          return [
+            `Config: ⚠️ INVALID (${where})`,
+            ...health.errors.slice(0, 3).map((error) => `  • ${error}`),
+          ];
+        })(),
         // Backups used to fail silently (#57): make staleness visible where the owner already looks.
         ...(() => {
           const backups = runtime.backupStatus?.();

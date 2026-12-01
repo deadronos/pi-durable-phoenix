@@ -86,7 +86,7 @@ export const PhoenixConfigSchema = obj({
     /** Fencing of tool output that came from outside this process (#61). */
     untrusted: opt(
       obj({
-        enabled: bool(),
+        enabled: opt(bool()),
         tools: opt(arr(str())),
         bashPatterns: opt(arr(str())),
         maxBytes: opt(int({ minimum: 1_024, maximum: 1_048_576 })),
@@ -95,8 +95,8 @@ export const PhoenixConfigSchema = obj({
     /** Repetition guard for identical tool calls (#70). Unset = defaults 3 / 6 / no ignores. */
     loopGuard: opt(
       obj({
-        softAfter: int({ minimum: 2, maximum: 50 }),
-        hardAfter: int({ minimum: 2, maximum: 100 }),
+        softAfter: opt(int({ minimum: 2, maximum: 50 })),
+        hardAfter: opt(int({ minimum: 2, maximum: 100 })),
         ignore: opt(arr(str())),
       }),
     ),
@@ -145,7 +145,9 @@ export const PhoenixConfigSchema = obj({
       profileDir: opt(str()),
       vnc: opt(
         obj({
-          enabled: bool(),
+          // Every field optional: writing `"vnc": { "password": "…" }` must not invalidate the whole
+          // file (a partial edit did exactly that, and the agent silently fell back to defaults).
+          enabled: opt(bool()),
           port: opt(int({ minimum: 1024, maximum: 65_535 })),
           bind: opt(str()),
           /** RFB truncates to 8 characters; set it to something you can type on a phone. */
@@ -401,16 +403,55 @@ export function resolvePersonasDir(
     : join(agentConfig.dataDir, "personas");
 }
 
+/**
+ * Whether the file on disk is currently valid (#57 follow-up). A rejected config used to be a
+ * `console.warn` and nothing else, so the agent kept running on defaults with no visible signal.
+ */
+export type ConfigHealth = {
+  ok: boolean;
+  errors: string[];
+  checkedAt: string;
+  /** What is actually in effect: the file, the built-in defaults, or the last valid values. */
+  effective: "file" | "defaults" | "previous";
+};
+
+export type ConfigRejection = {
+  errors: string[];
+  effective: "defaults" | "previous";
+};
+
 export class PhoenixConfigStore {
   readonly configPath: string;
   private readonly agentConfig: AgentConfig;
+  private readonly onRejected: ((rejection: ConfigRejection) => void) | undefined;
   private current: ResolvedPhoenixConfig;
   private lastMtimeMs = 0;
+  private healthState: ConfigHealth;
 
-  constructor(agentConfig: AgentConfig) {
+  constructor(
+    agentConfig: AgentConfig,
+    options: { onRejected?: (rejection: ConfigRejection) => void } = {},
+  ) {
     this.agentConfig = agentConfig;
+    this.onRejected = options.onRejected;
     this.configPath = getPhoenixConfigPath(agentConfig.dataDir);
+    this.healthState = {
+      ok: true,
+      errors: [],
+      checkedAt: new Date().toISOString(),
+      effective: "file",
+    };
     this.current = this.loadOrInit();
+  }
+
+  /** Validation state of the file on disk, for `/status` and boot notices. */
+  health(): ConfigHealth {
+    return this.healthState;
+  }
+
+  private markRejected(errors: string[], effective: "defaults" | "previous"): void {
+    this.healthState = { ok: false, errors, checkedAt: new Date().toISOString(), effective };
+    this.onRejected?.({ errors, effective });
   }
 
   private loadOrInit(): ResolvedPhoenixConfig {
@@ -451,6 +492,7 @@ export class PhoenixConfigStore {
     console.warn(
       `[pi-phoenix] Invalid phoenix.config.json; falling back to defaults: ${parsed.errors.join("; ")}`,
     );
+    this.markRejected(parsed.errors, "defaults");
     return createDefaultPhoenixConfig(this.agentConfig);
   }
 
@@ -507,10 +549,17 @@ export class PhoenixConfigStore {
       this.lastMtimeMs = mtime;
       if (parsed.ok) {
         this.current = this.normalize(parsed.value);
+        this.healthState = {
+          ok: true,
+          errors: [],
+          checkedAt: new Date().toISOString(),
+          effective: "file",
+        };
       } else {
         console.warn(
           `[pi-phoenix] Ignored invalid phoenix.config.json reload: ${parsed.errors.join("; ")}`,
         );
+        this.markRejected(parsed.errors, "previous");
       }
     }
     return this.current;
@@ -531,6 +580,12 @@ export class PhoenixConfigStore {
     writeJsonAtomic(this.configPath, normalized);
     this.lastMtimeMs = this.readMtimeMs();
     this.current = normalized;
+    this.healthState = {
+      ok: true,
+      errors: [],
+      checkedAt: new Date().toISOString(),
+      effective: "file",
+    };
     return { ok: true, value: normalized };
   }
 }
