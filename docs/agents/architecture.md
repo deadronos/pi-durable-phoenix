@@ -223,8 +223,14 @@ than without one. MCP tools are deferred by default (`mcp.ts`), which is why `to
 `/desktop/*` and tunnels RFB over a WebSocket at `/desktop/websockify`, so a browser can reach the
 desktop that only Screen Sharing could reach before.
 
-- **No `websockify`.** It is a byte relay; `net.connect(5900, "127.0.0.1")` piped both ways is the
-  same thing with one less process and one less port.
+- **Framing is not optional.** A WebSocket is _not_ a byte pipe: the client masks every frame and both
+  directions are framed. The first version of this shipped a raw `pipe()` and looked fine in a
+  banner test while being completely broken — noVNC completed the handshake, then nothing worked, so
+  it never reached the point of asking for a password. `websocket-frames.ts` does the minimum a binary
+  relay needs: unmask client frames (rejecting unmasked ones, per RFC 6455 §5.1), re-frame server
+  output unmasked, ping→pong, close. `requireMask` is asymmetric on purpose.
+- **No `websockify` process**, but only because the framing is implemented here: a plain `pipe()`
+  would have needed it.
 - **The proxy is reachability, not authentication.** The dashboard may have no token, so the RFB
   password stays the gate — which is exactly why `:3030` must stay loopback/tailnet-only.
 - **Bounded and narrow.** Only `text/html|js|css|svg|png|woff2` are served, `..` segments are rejected

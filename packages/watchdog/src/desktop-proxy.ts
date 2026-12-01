@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
 import { extname, join, normalize, resolve } from "node:path";
+import { createFrameParser, encodeFrame, OPCODE_BINARY, OPCODE_CLOSE } from "./websocket-frames.ts";
 
 /**
  * noVNC on the dashboard (#89).
@@ -187,10 +188,32 @@ export function createDesktopSocketProxy(options: {
             "\r\n",
           ].join("\r\n"),
         );
-        // Bytes the client sent in the same packet as the handshake must reach the VNC server.
-        if (head.length > 0) upstream.write(head);
-        socket.pipe(upstream);
-        upstream.pipe(socket);
+        // A WebSocket is framed, not a byte pipe: the client masks every frame, so the payload must
+        // be unwrapped before it reaches the VNC server and re-framed on the way back.
+        const writeToClient = (payload: Buffer) => {
+          if (!socket.destroyed) socket.write(encodeFrame(OPCODE_BINARY, payload));
+        };
+        const parser = createFrameParser({
+          onData: (payload) => {
+            if (!upstream.destroyed) upstream.write(payload);
+          },
+          onClose: () => {
+            if (!socket.destroyed) socket.write(encodeFrame(OPCODE_CLOSE, Buffer.alloc(0)));
+            closeBoth("client sent close");
+          },
+          onPong: (payload) => {
+            if (!socket.destroyed) socket.write(encodeFrame(0xa, payload));
+          },
+        });
+        upstream.on("data", writeToClient);
+        socket.on("data", (chunk: Buffer) => {
+          if (!parser(chunk)) closeBoth("protocol error");
+        });
+        // Bytes that arrived in the same packet as the upgrade request belong to the stream.
+        if (head.length > 0 && !parser(head)) {
+          closeBoth("protocol error in handshake tail");
+          return;
+        }
         sockets.add(socket);
         log(`[desktop] websocket tunnel open to 127.0.0.1:${String(port)}`);
       });
