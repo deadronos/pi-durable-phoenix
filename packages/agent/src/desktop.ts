@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import {
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   openSync,
@@ -203,78 +204,91 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   function seedXfceConfiguration(): void {
     const home = process.env.HOME ?? "/home/phoenix";
     const configDir = join(home, ".config");
+    const panelDir = join(configDir, "xfce4", "panel");
     const panelXml = join(configDir, "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
     const marker = join(configDir, "xfce4", ".phoenix-panel-seeded");
-    // Marker, not the panel file: xfce4-panel *autosaves* on exit, so an "only write if missing"
-    // check silently kept a two-panel layout from an earlier run and never fixed it. Seeding once
-    // and then never touching the file means our single dock is authoritative, while a human who
-    // rearranges it afterwards keeps their layout for good.
+    // Marker, not the panel file: xfce4-panel *autosaves* on exit, so "seed only if missing" kept a
+    // layout it had already rewritten and could never correct it. Seeded once, then hands off.
     if (existsSync(marker)) return;
     try {
       mkdirSync(join(configDir, "xfce4", "xfce-perchannel-xml"), { recursive: true });
-      mkdirSync(join(configDir, "xfce4", "panel"), { recursive: true });
-      const launchers = DOCK_ITEMS.map((desktopId, index) => ({ id: index + 2, desktopId }));
-      for (const launcher of launchers) {
-        writeFileSync(
-          join(configDir, "xfce4", "panel", `launcher-${String(launcher.id)}.rc`),
-          [
-            "items=",
-            "  " + launcher.desktopId,
-            `plugin-${String(launcher.id)}-items=${launcher.desktopId}`,
-            "",
-          ].join("\n"),
-          "utf8",
-        );
-      }
-      const pluginIds = launchers.map((launcher) => ({
-        id: launcher.id,
-        name: `launcher-${String(launcher.id)}`,
-      }));
-      const menuId = 1;
-      const pluginList = [
-        { id: menuId, name: "whiskermenu" },
-        ...pluginIds,
-        { id: launchers.length + 2, name: "tasklist" },
-        { id: launchers.length + 3, name: "clock" },
-      ];
+      mkdirSync(panelDir, { recursive: true });
+
+      // A launcher plugin in 4.20 is a *directory* under panel/launcher-<id>/ holding the .desktop
+      // files it shows, referenced from the plugin's `items` array. Hand-written `.rc` files are
+      // silently ignored, which is why the first attempt produced a default dock (#94).
+      const launcherPlugins: Array<{ id: number; desktopId: string }> = [];
+      DOCK_ITEMS.forEach((desktopId, index) => {
+        const id = index + 2;
+        const dir = join(panelDir, `launcher-${String(id)}`);
+        mkdirSync(dir, { recursive: true });
+        const source = join("/usr/share/applications", desktopId);
+        if (existsSync(source)) {
+          copyFileSync(source, join(dir, desktopId));
+          launcherPlugins.push({ id, desktopId });
+        }
+      });
+
+      const tasklistId = launcherPlugins.length + 2;
+      const clockId = tasklistId + 1;
+      const topPlugins = [1, tasklistId, clockId];
+      const dockPlugins = launcherPlugins.map((launcher) => launcher.id);
       writeFileSync(
         panelXml,
-        `<?xml version="1.0" encoding="UTF-8"?>
+        `<?xml version="1.1" encoding="UTF-8"?>
+
 <channel name="xfce4-panel" version="1.0">
   <property name="configver" type="int" value="2"/>
   <property name="panels" type="array">
     <value type="int" value="1"/>
+    <value type="int" value="2"/>
+    <property name="dark-mode" type="bool" value="true"/>
     <property name="panel-1" type="empty">
-      <property name="position" type="string" value="p=8;x=0;y=0"/>
+      <property name="position" type="string" value="p=6;x=0;y=0"/>
       <property name="length" type="uint" value="100"/>
       <property name="position-locked" type="bool" value="true"/>
-      <property name="size" type="uint" value="32"/>
+      <property name="size" type="uint" value="26"/>
       <property name="plugin-ids" type="array">
-${pluginList.map((plugin) => `        <value type="int" value="${String(plugin.id)}"/>`).join("\n")}
+${topPlugins.map((id) => `        <value type="int" value="${String(id)}"/>`).join("\n")}
+      </property>
+    </property>
+    <property name="panel-2" type="empty">
+      <property name="position" type="string" value="p=10;x=0;y=0"/>
+      <property name="length" type="uint" value="1"/>
+      <property name="position-locked" type="bool" value="true"/>
+      <property name="size" type="uint" value="44"/>
+      <property name="plugin-ids" type="array">
+${dockPlugins.map((id) => `        <value type="int" value="${String(id)}"/>`).join("\n")}
       </property>
     </property>
   </property>
   <property name="plugins" type="empty">
-${pluginList
+    <property name="plugin-1" type="string" value="applicationsmenu"/>
+${launcherPlugins
   .map(
-    (plugin) =>
-      `    <property name="plugin-${String(plugin.id)}" type="string" value="${plugin.name}"/>`,
+    (
+      launcher,
+    ) => `    <property name="plugin-${String(launcher.id)}" type="string" value="launcher">
+      <property name="items" type="array">
+        <value type="string" value="${launcher.desktopId}"/>
+      </property>
+    </property>`,
   )
   .join("\n")}
-    <property name="plugin-${String(menuId)}-button-title" type="string" value="Apps"/>
+    <property name="plugin-${String(tasklistId)}" type="string" value="tasklist"/>
+    <property name="plugin-${String(clockId)}" type="string" value="clock"/>
   </property>
 </channel>
 `,
         "utf8",
       );
       writeFileSync(marker, `${new Date().toISOString()}\n`, "utf8");
-      log("[desktop] seeded XFCE panel layout and dock launchers");
+      log("[desktop] seeded XFCE top bar and dock launchers");
     } catch (err) {
       log(`[desktop] could not seed the XFCE panel (defaults will be used): ${String(err)}`);
     }
   }
 
-  /** One D-Bus session bus for the desktop; reused across starts, killed on stop(). */
   async function ensureSessionBus(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
     if (sessionBusAddress !== undefined) {
       return { ...env, DBUS_SESSION_BUS_ADDRESS: sessionBusAddress };
