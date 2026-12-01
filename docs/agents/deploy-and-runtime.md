@@ -39,9 +39,9 @@ Check the reported slot and generation against the activation output. Watchdog c
 
 ## Control UI Dashboard During Watchdog Operations
 
-The control shell on port 127.0.0.1:3030 operates independently of the agent lifecycle and continues serving during all watchdog supervisory operations:
+The control shell depends on the watchdog process (`packages/watchdog/src/watchdog.ts`). The dashboard server **stops with watchdog termination** but survives and continues serving **during agent child lifecycle events** (crash, restart, slot swap, rollback) while the watchdog supervisor remains alive:
 
-**Watchdog restart or agent crash:**
+**Agent child restart or crash:**
 
 - The HTTP listener remains running and responsive.
 - SSE stream (`/api/events`) notifies the browser of heartbeat timeout or resume.
@@ -50,22 +50,23 @@ The control shell on port 127.0.0.1:3030 operates independently of the agent lif
 
 **Blue/Green slot swap or agent rebuild:**
 
-- Dashboard remains available throughout. The `/api/status` endpoint shows the transitional state and eventual active slot.
-- When a swap completes and the new slot's first heartbeat arrives, SSE sends the updated generation and slot symlink.
-- Both slot pathways (blue and green) are always rendered; the UI shows the current active symlink and permits operators to trigger swap/restart only after explicit confirmation.
+- Dashboard remains available throughout the swap. The `/api/status` endpoint shows the transitional state and eventual active slot.
+- When the new slot's first heartbeat arrives, SSE sends the updated generation and slot symlink.
+- Both slot pathways (blue and green) are always rendered; the UI shows the current active symlink and permits operators to trigger swap/restart/rollback only after explicit confirmation.
 
-**Deployment approval and rollback:**
+**Stale heartbeat display:**
 
-- Approvals and confirmations are submitted via `/api/actions/swap`, `/api/actions/restart`, `/api/actions/rollback` — all protected by bearer token and same-origin checks.
-- A rollback shows the previous Blue/Green symlink and the rollback timestamp in the audit trail without requiring an operator refresh.
-- Stale heartbeat display: when heartbeat updates stop, the UI shows the last timestamp and a warning badge, allowing the operator to decide whether to trigger restart before the watchdog stale deadline kills the process.
+- When heartbeat updates stop arriving (agent crash or unresponsive), the UI shows the last received timestamp in the "Heartbeat" field (e.g., "5m 23s ago").
+- No pre-deadline warning or degraded state is displayed. SSE delivers new snapshots only when watchdog status changes (heartbeat received, process exit, swap/rollback events).
 
-**Browser state across restarts:**
+**Browser state across agent restarts:**
 
-- Theme, workspace mode (expanded/compact/focus), collapsed regions, and chat behavior defaults persist in `localStorage` and survive container restarts.
+- Theme, workspace mode (expanded/compact/focus), collapsed regions, and chat behavior defaults persist in `localStorage` and survive agent restarts.
 - Runtime and session state never lives in browser storage — all durable state is served fresh via API and SSE after reconnect.
 
-Redaction of sensitive output is a watchdog concern; all responses to `/api/*` endpoints are already redacted by the same rules as Telegram-visible text, so the browser does not receive unredacted secrets even to hide them in CSS.
+**Watchdog restart/container stop:**
+
+- If the watchdog process terminates, the HTTP listener on 127.0.0.1:3030 becomes unavailable. The browser cannot recover without watchdog restart.
 
 ## Agent Docs in the Image and in Slots
 
