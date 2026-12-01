@@ -3,12 +3,13 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 
 export type SlotName = "blue" | "green";
 
@@ -148,17 +149,54 @@ export function switchCurrentSymlink(paths: WatchdogPaths, slot: SlotName): void
   renameSync(tmpLink, paths.currentLink);
 }
 
+function isSlotName(value: unknown): value is SlotName {
+  return value === "blue" || value === "green";
+}
+
+/**
+ * Read `deploy-state.json`, refusing to trust its shape.
+ *
+ * A truncated or hand-edited file used to be accepted verbatim: the supervisor would then believe
+ * "blue is active, generation 1", while the `current` symlink still pointed at the real slot — state
+ * and reality disagreeing in the one file that decides which code boots. A malformed file is now
+ * reported loudly and reconstructed from the symlink, which is the only other source of truth (#92).
+ */
 export function loadOrInitDeployState(paths: WatchdogPaths): DeployState {
-  const existing = readJsonIfExists<DeployState>(paths.deployStatePath);
+  const existing = readJsonIfExists<Partial<DeployState>>(paths.deployStatePath);
   if (existing !== undefined) {
-    return existing;
+    const valid =
+      isSlotName(existing.activeSlot) &&
+      isSlotName(existing.lastKnownGoodSlot) &&
+      typeof existing.generation === "number" &&
+      Number.isSafeInteger(existing.generation) &&
+      existing.generation >= 1;
+    if (valid) {
+      return existing as DeployState;
+    }
+    console.error(
+      `[watchdog] deploy-state.json is malformed (activeSlot=${String(existing.activeSlot)}, lastKnownGoodSlot=${String(existing.lastKnownGoodSlot)}, generation=${String(existing.generation)}); rebuilding it from the current symlink.`,
+    );
   }
+
+  // The symlink is what the container actually boots, so prefer it over a hardcoded "blue".
+  const fromLink = readSlotFromCurrentLink(paths);
   const initial: DeployState = {
-    activeSlot: "blue",
-    lastKnownGoodSlot: "blue",
+    activeSlot: fromLink ?? "blue",
+    lastKnownGoodSlot: fromLink ?? "blue",
     generation: 1,
     updatedAt: Date.now(),
   };
   writeJsonAtomic(paths.deployStatePath, initial);
   return initial;
+}
+
+/** Slot the `current` symlink points at, or undefined when it is missing/unreadable. */
+function readSlotFromCurrentLink(paths: WatchdogPaths): SlotName | undefined {
+  try {
+    const target = realpathSync(paths.currentLink);
+    const base = basename(target);
+    return isSlotName(base) ? base : undefined;
+  } catch {
+    return undefined;
+  }
 }
