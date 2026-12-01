@@ -564,9 +564,13 @@ ${pluginList
       sessionBusPid = 0;
       sessionBusAddress = undefined;
     }
+    // The window manager and panel must go too. Leaving them made every stop/start accumulate a
+    // panel — two clocks, and the stale one keeps the compositing selection, so the new WM reports
+    // "another compositing manager is running" (#94 follow-up).
+    await run("pkill", ["-x", "xfwm4"]);
+    await run("pkill", ["-x", "xfce4-panel"]);
     await run("pkill", ["-x", "Xvfb"]);
     await run("pkill", ["-x", "x11vnc"]);
-    await run("pkill", ["-x", "fluxbox"]);
   }
 
   async function inspect(): Promise<DesktopStatus> {
