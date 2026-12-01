@@ -83,6 +83,63 @@ readiness.
 - Slots carry `AGENTS.md` + `docs/` + `scripts/` and a `docs:check` script in their root `package.json`, so a self-editing agent can read the guidance and validate its own doc updates before `phoenix_request_swap`.
 - Regression guard: `packages/watchdog/test/bootstrap.test.ts` asserts both the seeded slot contents and the `COPY` lines in the `Dockerfile`. Adding a new root-level doc or script means adding it in three places: `Dockerfile`, `seedSlot()`, and that test.
 
+## Backups (#57)
+
+Scheduled backups were **silently disabled for months**: `maybeRunScheduledBackup()` gated on
+`cfg?.enabled`, and a valid-but-partial `phoenix.config.json` has no `backups` section, because
+`createDefaultPhoenixConfig()` only ran when the file was missing or invalid. Zero `"type":"backup"`
+events ever existed in `deploy-history.jsonl`.
+
+Fixed in two places:
+
+1. **Section defaults are merged at load** (`mergeSectionDefaults` in `phoenix-config.ts`), so every
+   `opt(...)` section is present at runtime and `PhoenixConfigStore.get()` returns
+   `ResolvedPhoenixConfig` with those sections non-optional. A section that is explicitly `false` in
+   the file stays false; only _absent_ sections get defaults. `sessions` is deliberately excluded —
+   it documents no default, and inventing one would start pruning sessions for configs that never
+   asked for it.
+2. **A backup is now a set, not a file.** `createBackupSet()` snapshots `agent.sqlite`,
+   `memory.sqlite`, `telegram.sqlite` and `phoenix.config.json` under **one stamp** (restoring
+   `agent.sqlite` alone is not a restore — the others are written against it), writes
+   `backup-<stamp>.json` describing the contents, and runs `PRAGMA integrity_check` on every copy it
+   produces. A snapshot that fails the check is deleted and the call throws, rather than leaving a
+   plausible-looking file to be trusted later. Retention counts **sets**: 7 sets × ~12 MB ≈ 84 MB.
+
+`/status` now reports `Backups: N set(s), newest Xh ago` (or `none yet`, or `disabled`), so a stalled
+scheduler is visible instead of silent.
+
+### Restore drill (executed 2026-12-01, not just documented)
+
+```bash
+# 1. pick a set and restore it somewhere scratch — never over the live database
+stamp=$(ls /app/runtime/backups | grep '^backup-' | tail -1 | sed 's/backup-//;s/\.json//')
+mkdir -p /tmp/restore
+cp /app/runtime/backups/agent-$stamp.sqlite /tmp/restore/agent.sqlite
+
+# 2. prove the copy is a database, not bytes
+sqlite3 /tmp/restore/agent.sqlite 'PRAGMA integrity_check;'      # → ok
+
+# 3. compare against live to know exactly what the snapshot contains
+sqlite3 /tmp/restore/agent.sqlite 'select count(*) from conversations;'
+sqlite3 /app/runtime/data/agent.sqlite 'select count(*) from conversations;'
+```
+
+Drill result: restored `agent.sqlite` (11.8 MB) opened with `integrity_check → ok`, 9 conversations
+and 3088 of 3096 tasks, newest entry id 6583 against live 6599 — the delta is the write window, which
+is exactly the loss a restore implies. `memory.sqlite` passed integrity and answered an FTS query;
+`phoenix.config.json` came back byte-identical (`cmp` clean).
+
+**Restoring for real** (deliberate, not scripted — it overwrites live state):
+
+1. Stop the agent (`docker compose stop phoenix`) so nothing is mid-write.
+2. `cp` the wanted files over `/app/runtime/data/`, keeping the current ones as `*.pre-restore`.
+3. Start it, then run `/status` and `sqlite3 … 'PRAGMA integrity_check;'` before trusting anything.
+
+**What this still does not protect against:** every backup lives on the same `phoenix_runtime`
+volume as the data, so a `docker volume rm` or a dead disk takes both. That is the open decision in
+#57 — host bind mount (cheap, survives volume loss) versus object storage via `restic` (survives the
+host). Until one is chosen, treat these as protection against _logical_ damage only.
+
 ## Shared Headless Desktop (#78)
 
 The image ships a headless X11 desktop with a browser so the agent can use GUI-only applications and
