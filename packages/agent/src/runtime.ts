@@ -1047,6 +1047,7 @@ export async function createPhoenixRuntime(
           taskId: String(taskId),
           sessionKey: request.sessionKey,
           source: "browser",
+          text: request.text,
           settled: false,
           createdAt: Date.now(),
           settledAt: null,

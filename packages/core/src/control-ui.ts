@@ -87,6 +87,8 @@ export type ControlUiPromptRecord = {
   taskId: string;
   sessionKey: string;
   source: "browser" | "telegram";
+  /** Prompt text, kept so owner mirrors and retries do not need the conversation. */
+  text: string;
   settled: boolean;
   createdAt: number;
   settledAt: number | null;

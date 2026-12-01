@@ -2,11 +2,13 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   createTelegramBridge,
+  enqueueControlUiTelegramMirror,
   enqueueTelegramMessage,
   type TelegramBridge,
   TelegramDeliveryQueue,
 } from "@pi-phoenix/channel-telegram";
-import { loadAgentConfig, redactText, SWAP_EXIT_CODE } from "@pi-phoenix/core";
+import { loadAgentConfig, MAIN_SESSION_KEY, redactText, SWAP_EXIT_CODE } from "@pi-phoenix/core";
+
 import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui-adapter.ts";
 import { createPhoenixRuntime } from "./runtime.ts";
 
@@ -57,6 +59,28 @@ async function main(): Promise<void> {
         ? undefined
         : async (text, id) =>
             enqueueTelegramMessage(delivery, id, config.allowedTelegramUserId, text),
+    onControlUiSettled:
+      delivery === undefined
+        ? undefined
+        : async (record, answer) => {
+            if (record.sessionKey !== MAIN_SESSION_KEY || record.source !== "browser") return;
+            enqueueControlUiTelegramMirror(
+              delivery,
+              record.requestId,
+              config.allowedTelegramUserId,
+              "input",
+              record.text,
+            );
+            if (answer.length > 0) {
+              enqueueControlUiTelegramMirror(
+                delivery,
+                record.requestId,
+                config.allowedTelegramUserId,
+                "output",
+                answer,
+              );
+            }
+          },
     onStorageFailed: () => {
       void shutdown(1);
     },

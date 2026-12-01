@@ -97,6 +97,7 @@ it("admits a Shared Main prompt once and mirrors the settled answer", async (t) 
   const record = await waitForSettled(runtime, request.requestId);
   assert.equal(record.source, "browser");
   assert.equal(mirrors.length, 1);
+  assert.equal(mirrors[0]!.record.text, request.text);
   assert.match(mirrors[0]!.answer, /Staging slot is healthy\./);
 
   const texts = await transcriptTexts(runtime, MAIN_SESSION_KEY);

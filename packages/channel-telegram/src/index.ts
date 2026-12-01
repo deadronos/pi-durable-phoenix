@@ -7,4 +7,4 @@ export {
   type UsageSummaryPayload,
 } from "./telegram.ts";
 export { TelegramDeliveryQueue } from "./delivery.ts";
-export { enqueueTelegramMessage } from "./telegram.ts";
+export { enqueueControlUiTelegramMirror, enqueueTelegramMessage } from "./telegram.ts";

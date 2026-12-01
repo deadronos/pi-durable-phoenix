@@ -220,6 +220,21 @@ export async function sendChunked(
   }
 }
 
+/**
+ * Mirror one Shared Main browser turn to the owner's Telegram chat. The id is derived
+ * only from the prompt request id and the role, so replays after a restart are no-ops.
+ */
+export function enqueueControlUiTelegramMirror(
+  queue: TelegramDeliveryQueue,
+  requestId: string,
+  ownerChatId: number,
+  role: "input" | "output",
+  text: string,
+): void {
+  const browserId = requestId.startsWith("web:") ? requestId.slice(4) : requestId;
+  enqueueTelegramMessage(queue, `web:${browserId}:${role}`, ownerChatId, text);
+}
+
 export function enqueueTelegramMessage(
   queue: TelegramDeliveryQueue,
   id: string,

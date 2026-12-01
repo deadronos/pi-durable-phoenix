@@ -6,6 +6,7 @@ import { test } from "node:test";
 import type { AgentConfig } from "@pi-phoenix/core";
 import {
   createTelegramBridge,
+  enqueueControlUiTelegramMirror,
   enqueueTelegramMessage,
   type PhoenixChannelRuntime,
 } from "../src/telegram.ts";
@@ -267,6 +268,61 @@ test("the bridge exposes skill discovery and owner-gated draft approval", async 
     await sendCommand(4, "/skill approve workflow-other");
     assert.deepEqual(approved, ["workflow-abc:deploy-recovery"]);
     assert.match(sent[3] ?? "", /requires the `owner` role/);
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("mirrors a Shared Main turn once per stable entry id", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-control-ui-mirror-"));
+  let queue = new TelegramDeliveryQueue(join(dir, "telegram.sqlite"));
+  try {
+    queue.enqueueMessage("unrelated", 999, ["not the owner"]);
+    for (const role of ["input", "output"] as const) {
+      enqueueControlUiTelegramMirror(queue, "web:abc", 10, role, `turn ${role}`);
+      enqueueControlUiTelegramMirror(queue, "web:abc", 10, role, `turn ${role}`);
+    }
+    const pending = queue.pending().filter((row) => row.chatId === 10);
+    assert.deepEqual(
+      pending.map((row) => row.id),
+      ["web:abc:input", "web:abc:output"],
+    );
+    queue.close();
+    queue = new TelegramDeliveryQueue(join(dir, "telegram.sqlite"));
+    enqueueControlUiTelegramMirror(queue, "web:abc", 10, "input", "turn input");
+    assert.equal(queue.pending().filter((row) => row.chatId === 10).length, 2);
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("redacts secrets before mirroring shared main turns", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-control-ui-mirror-redact-"));
+  const queue = new TelegramDeliveryQueue(join(dir, "telegram.sqlite"));
+  try {
+    enqueueControlUiTelegramMirror(
+      queue,
+      "web:secret",
+      10,
+      "input",
+      "Authorization: Bearer abcdefghijklmnopqrstuvwxyz012345",
+    );
+    enqueueControlUiTelegramMirror(
+      queue,
+      "web:secret",
+      10,
+      "output",
+      "key sk-abcdefghijklmnopqrstuvwx",
+    );
+    const chunks = queue
+      .pending()
+      .flatMap((row) => row.chunks ?? [])
+      .join("\n");
+    assert.ok(!chunks.includes("abcdefghijklmnopqrstuvwxyz012345"));
+    assert.ok(!chunks.includes("sk-abcdefghijklmnopqrstuvwx"));
+    assert.match(chunks, /\[redacted/);
   } finally {
     queue.close();
     rmSync(dir, { recursive: true, force: true });
