@@ -12,7 +12,6 @@ import {
   type ControlUiPromptMode,
   ControlUiPromptDoc,
   type ControlUiPromptRecord,
-  ConversationRoleDoc,
   pruneControlUiPrompts,
   type UserRole,
   withOriginMarker,
@@ -26,6 +25,11 @@ export type ControlUiChatInput = {
   requestId: string;
   text: string;
   mode: ControlUiPromptMode;
+  /**
+   * Role of the conversation when the prompt was admitted. Persisted tasks written before
+   * #112's review may lack it — those fall back to the conversation's shape, never to a doc read.
+   */
+  role?: UserRole;
 };
 
 const COMPLETED = {
@@ -106,7 +110,16 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
             // Never admit a second turn for one request ID.
             if (!isSettledSubmission(existing)) {
               // A live admission belongs to the task that made it: the settlement memo is
-              // delivered to that task, so waiting here would sleep forever.
+              // delivered to that task, so waiting here would sleep forever. Finish the record
+              // too — this task will never answer it, so leaving it in flight would be exactly
+              // the limbo #112 is about.
+              const doc = await tx.doc(ControlUiPromptDoc);
+              const current = doc.requests[task.input.requestId];
+              if (current !== undefined && !current.settled) {
+                current.settled = true;
+                current.settledAt = runtime.now();
+              }
+              pruneControlUiPrompts(doc.requests, runtime.now());
               return {
                 status: "terminal",
                 outcome: { status: "aborted", reason: "admission already owned" },
@@ -121,9 +134,9 @@ export function createControlUiChatTask(deps: ControlUiChatTaskDeps) {
               },
             } as const;
           }
-          const roleDoc = await tx.doc(ConversationRoleDoc, runtime.conversationId);
           const role: UserRole =
-            roleDoc.role ?? (runtime.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
+            task.input.role ??
+            (runtime.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
           // #76/#112 parity with `runtime.prompt()`: the model sees where the turn came from,
           // and the transcript badge reads the same origin from the entry's data.
           const origin = promptOrigin(task.input.requestId, role);

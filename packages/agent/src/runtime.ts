@@ -1135,7 +1135,7 @@ export async function createPhoenixRuntime(
       if (conversation === undefined) throw new Error("Session conversation is unavailable");
       // Parity with `runtime.prompt()`: a browser turn reloads the hot zone and syncs this
       // conversation's agent change before the admission is stored.
-      await prepareConversation(conversation);
+      const { role } = await prepareConversation(conversation);
       return conversation.commit(async (tx) => {
         const doc = await tx.doc(ControlUiPromptDoc);
         const existing = doc.requests[request.requestId];
@@ -1152,6 +1152,10 @@ export async function createPhoenixRuntime(
           requestId: request.requestId,
           text: request.text,
           mode: request.mode,
+          // The role as resolved *here*, before the task commits anything (#112 review): reading
+          // it back inside the task would materialize a fresh `ConversationRoleDoc` (role "owner")
+          // and mislabel a guest's browser turn.
+          role,
         };
         // Bound the document before it grows again; the settling task prunes as well.
         pruneControlUiPrompts(doc.requests, Date.now());

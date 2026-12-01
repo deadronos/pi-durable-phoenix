@@ -31,7 +31,12 @@ export function promptOrigin(requestId: string | undefined, role: UserRole): Mes
   if (requestId?.startsWith("web:") || requestId?.startsWith("browser:")) {
     return { source: "browser", role };
   }
-  return { source: "telegram", role };
+  if (requestId?.startsWith("tg:") || requestId?.startsWith("telegram:")) {
+    return { source: "telegram", role };
+  }
+  // Neither convention: claiming "telegram" for an unknown id put a wrong badge on the turn
+  // (and would credit the owner channel for input it never sent).
+  return { source: "system", role };
 }
 
 /** The channel label the Control UI transcript renders. */

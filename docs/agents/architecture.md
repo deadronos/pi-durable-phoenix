@@ -352,6 +352,30 @@ Three operator-facing rules, all from the UX review:
 Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
 names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
 
+## Browser prompts are durable tasks (#112)
+
+A Control UI prompt is not handled inline: `enqueueControlUiPrompt()` writes a `ControlUiPromptDoc`
+record (request id, task id, text, settled flag) and creates a **durable task**
+(`phoenix.control-ui-chat`) that owns the turn. That shape is what makes a browser prompt survive a
+crash, but it also means every phase must commit durable progress — a phase that returns `undefined`
+from its commit is a _fault_, not a no-op, and previously dropped the answer while leaving the prompt
+record in flight forever.
+
+Three invariants now hold, each with a test:
+
+- **Every phase terminates.** The admit phase publishes a terminal or sleeping state on every path,
+  including "conversation gone" (failed) and "request already owned by a live task" (aborted). Both
+  paths **settle the prompt record**, because an unsettled record is never pruned and shows as pending
+  forever.
+- **The mirror precedes the terminal commit.** `onSettled` (the owner-channel copy) runs _before_
+  `COMPLETED`, and a memo marks it done afterwards; a crash in between replays the mirror, which the
+  Telegram delivery queue dedupes by request id. At-least-once, never zero.
+- **Provenance is resolved before the task commits.** The role is resolved at enqueue
+  (`prepareConversation`) and carried in the task input. Reading it inside the task would
+  _materialize_ a fresh `ConversationRoleDoc`, whose default role is `owner` — that attributed a
+  guest's browser turn to the owner channel. `promptOrigin()` infers the channel from the request-id
+  convention and returns `system` (not `telegram`) when it recognizes neither.
+
 ## Compaction threshold (#104)
 
 pi-durable compacts when the context exceeds `contextWindow - reserveTokens`. With a 1,000,000-token

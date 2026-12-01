@@ -233,10 +233,18 @@ function phaseFixture(options: {
   answer?: string;
   submission?: SubmissionRecord;
   settled?: boolean;
+  role?: UserRole;
+  /** Seed the prompt record `enqueueControlUiPrompt` writes before the task starts. */
+  record?: boolean;
 }) {
   let clock = 5_000;
   const run: PhaseRun = {
-    prompts: { requests: {} },
+    prompts: {
+      requests:
+        options.record === true
+          ? { "web:1": promptRecord({ settled: options.settled === true }) }
+          : {},
+    },
     role: { role: "owner", userId: 12345 },
     states: [],
     drafts: [],
@@ -254,6 +262,7 @@ function phaseFixture(options: {
     requestId: "web:1",
     text: "Check the staging slot",
     mode: "followUp",
+    ...(options.role === undefined ? {} : { role: options.role }),
   };
   const currentTask = (): RunningTask<ControlUiChatInput, ControlUiChatCheckpoint, null> =>
     ({ input, id: 7, state: { status: "running", checkpoint } }) as unknown as RunningTask<
@@ -380,6 +389,7 @@ it("commits a terminal failure instead of faulting when the conversation is gone
 
 it("ends a duplicate admission cleanly instead of faulting on no progress", async () => {
   const f = phaseFixture({
+    record: true,
     submission: {
       id: 11 as SubmissionId,
       conversationId: 1 as ConversationId,
@@ -396,6 +406,21 @@ it("ends a duplicate admission cleanly instead of faulting on no progress", asyn
   assert.equal(state.status, "terminal");
   assert.equal(state.status === "terminal" && state.outcome.status, "aborted");
   assert.equal(f.run.drafts.length, 0, "a second turn is never admitted");
+  // This task will never answer the request, so the record must not stay in flight (#112
+  // review): an unsettled record is never pruned and shows as "pending" forever in the UI.
+  assert.equal(f.run.prompts.requests["web:1"]?.settled, true);
+});
+
+it("stamps the admitted origin with the role resolved before the task ran", async () => {
+  // Reading the role from inside the task materialized a fresh ConversationRoleDoc, whose default
+  // is "owner" — a guest's browser turn was attributed to the owner channel (#112 review).
+  const f = phaseFixture({ role: "guest" });
+
+  await f.admit();
+
+  const origin = (f.run.drafts[0]?.entry?.data ?? {}) as { role?: string; source?: string };
+  assert.equal(origin.role, "guest", "the entry carries the role it was admitted with");
+  assert.equal(origin.source, "browser");
 });
 
 it("adopts an admission that already settled and mirrors it once", async () => {
