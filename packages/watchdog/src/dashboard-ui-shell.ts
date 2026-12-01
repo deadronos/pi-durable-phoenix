@@ -1,7 +1,10 @@
 export function renderDashboardShell(): string {
   return `<div class="control-ui-shell" id="control-ui-shell" data-workspace-mode="expanded" data-theme="ember" data-collapsed-regions="">
     <aside class="primary-rail" id="primary-rail" aria-label="Primary navigation">
-      <a class="shell-brand" href="#route-overview" data-route="overview" aria-label="Phoenix overview" aria-current="page">pi-phoenix</a>
+      <div class="rail-heading">
+        <a class="shell-brand" href="#route-overview" data-route="overview" aria-label="Phoenix overview" aria-current="page">pi-phoenix</a>
+        <button type="button" class="rail-close" data-collapse-region="primary-rail" aria-controls="primary-rail" aria-expanded="true">Close</button>
+      </div>
       <nav id="primary-navigation" aria-label="Workspaces">
         <a href="#route-overview" data-route="overview" aria-current="page">Overview</a>
         <a href="#route-chat" data-route="chat">Chat</a>
@@ -44,7 +47,7 @@ export function renderDashboardShell(): string {
               <span class="pill" id="gen-pill">gen -</span>
               <span class="pill"><span class="dot" id="health-dot"></span><span id="health-text">connecting...</span></span>
             </div>
-            <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text">SSE connecting</span></div>
+            <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text" data-async-state="loading" role="status" aria-live="polite">Connecting to live stream...</span></div>
           </header>
 
           <section class="card log-panel" id="auth-banner" hidden style="margin-bottom: 1rem">
@@ -100,7 +103,7 @@ export function renderDashboardShell(): string {
                 <h2 class="card-title">Token Usage &amp; Cost</h2>
                 <button type="button" id="btn-usage-refresh">Refresh</button>
               </div>
-              <dl class="kv" id="kv-usage"></dl>
+              <dl class="kv" id="kv-usage" data-async-state="loading" role="status" aria-live="polite">Loading usage...</dl>
             </article>
 
             <article class="card">
@@ -108,7 +111,7 @@ export function renderDashboardShell(): string {
                 <h2 class="card-title">SQLite Backups</h2>
                 <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
               </div>
-              <div id="backups-list" class="muted" style="font-size: 0.85rem">Loading backups...</div>
+              <div id="backups-list" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.85rem">Loading backups...</div>
             </article>
 
             <article class="card">
@@ -116,7 +119,7 @@ export function renderDashboardShell(): string {
                 <h2 class="card-title">Deploy Audit Trail</h2>
                 <button type="button" id="btn-audit-refresh">Refresh</button>
               </div>
-              <div id="audit-list" class="muted" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
+              <div id="audit-list" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
             </article>
           </section>
         </section>
@@ -157,7 +160,7 @@ export function renderDashboardShell(): string {
         <section class="card log-panel" id="opencode-section">
           <div class="card-header">
             <h2 class="card-title">OpenCode Go &amp; Model Config</h2>
-            <span class="pill" id="opencode-status">checking...</span>
+            <span class="pill" id="opencode-status" data-async-state="loading" role="status" aria-live="polite">checking...</span>
           </div>
           <p class="muted" style="margin: 0">
             Connect <a href="https://opencode.ai" target="_blank" rel="noreferrer">OpenCode Go</a> (saves to
@@ -186,7 +189,7 @@ export function renderDashboardShell(): string {
             <button type="submit" class="primary">Save &amp; Restart Agent</button>
             <button type="button" id="btn-oc-cli">Run <code>opencode auth login</code></button>
           </form>
-          <p class="muted" id="oc-feedback" style="margin: 0.6rem 0 0"></p>
+          <p class="muted" id="oc-feedback" data-async-state="empty" aria-live="polite" style="margin: 0.6rem 0 0"></p>
         </section>
 
         <section class="card log-panel" id="config-section">
@@ -200,8 +203,8 @@ export function renderDashboardShell(): string {
           <p class="muted" style="margin: 0">
             Edit model, compaction, retry, tool toggles, user roles (<code>owner</code>/<code>trusted</code>/<code>guest</code>), and default persona without restarting.
           </p>
-          <textarea id="config-editor" class="config-editor" spellcheck="false" aria-label="phoenix.config.json editor"></textarea>
-          <p class="muted" id="config-feedback" style="margin: 0.5rem 0 0"></p>
+          <textarea id="config-editor" class="config-editor" spellcheck="false" aria-label="phoenix.config.json editor" aria-describedby="config-feedback"></textarea>
+          <p class="muted" id="config-feedback" data-async-state="loading" role="status" aria-live="polite" style="margin: 0.5rem 0 0">Loading runtime config...</p>
         </section>
 
         <section class="card log-panel">
@@ -273,11 +276,17 @@ export function renderDashboardShell(): string {
 
     <div class="secondary-rails">
       <aside id="context-rail" class="context-rail" aria-label="Context">
-        <h2>Context</h2>
+        <div class="rail-heading">
+          <h2>Context</h2>
+          <button type="button" class="rail-close" data-collapse-region="context-rail" aria-controls="context-rail" aria-expanded="true">Close</button>
+        </div>
         <p class="muted">Route details and operator context appear here.</p>
       </aside>
       <aside id="runtime-inspector" class="runtime-inspector" aria-label="Runtime inspector">
-        <h2>Runtime Inspector</h2>
+        <div class="rail-heading">
+          <h2>Runtime Inspector</h2>
+          <button type="button" class="rail-close" data-collapse-region="runtime-inspector" aria-controls="runtime-inspector" aria-expanded="true">Close</button>
+        </div>
         <p class="muted">Runtime state, sessions, and automation details appear here.</p>
       </aside>
     </div>

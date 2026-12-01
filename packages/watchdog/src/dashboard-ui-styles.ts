@@ -296,6 +296,24 @@ export function renderDashboardStyles(): string {
         font-size: 0.85rem;
       }
 
+      [data-async-state="loading"] {
+        color: var(--muted);
+      }
+
+      [data-async-state="empty"] {
+        color: var(--muted);
+        font-style: italic;
+      }
+
+      [data-async-state="error"],
+      [data-async-state="unauthorized"] {
+        color: var(--red);
+      }
+
+      [aria-busy="true"] {
+        cursor: progress;
+      }
+
       .form-row {
         display: flex;
         flex-wrap: wrap;
@@ -412,10 +430,26 @@ export function renderDashboardStyles(): string {
 
       .shell-brand {
         display: block;
-        margin-bottom: 1.25rem;
         color: var(--text);
         font-weight: 700;
         text-decoration: none;
+      }
+
+      .rail-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        margin-bottom: 1rem;
+      }
+
+      .rail-heading h2 {
+        margin: 0;
+      }
+
+      .rail-close {
+        padding: 0.3rem 0.55rem;
+        font-size: 0.72rem;
       }
 
       #primary-navigation {
@@ -486,7 +520,8 @@ export function renderDashboardStyles(): string {
       .route-view[hidden],
       .primary-rail[hidden],
       .context-rail[hidden],
-      .runtime-inspector[hidden] {
+      .runtime-inspector[hidden],
+      .secondary-rails[hidden] {
         display: none;
       }
 
@@ -516,7 +551,21 @@ export function renderDashboardStyles(): string {
         }
 
         .secondary-rails {
-          display: none;
+          position: fixed;
+          z-index: 40;
+          top: 4.5rem;
+          right: 1rem;
+          bottom: 1rem;
+          width: min(22rem, calc(100vw - 2rem));
+          overflow-y: auto;
+          border: 1px solid var(--border);
+          border-radius: 12px;
+          box-shadow: 0 1.25rem 3rem rgb(0 0 0 / 0.35);
+        }
+
+        .control-ui-shell[data-collapsed-regions~="primary-rail"],
+        .control-ui-shell[data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+          grid-template-columns: minmax(0, 1fr);
         }
       }
 
@@ -526,12 +575,23 @@ export function renderDashboardStyles(): string {
         }
 
         .primary-rail {
-          border-right: 0;
-          border-bottom: 1px solid var(--border);
+          position: fixed;
+          z-index: 50;
+          inset: 0 auto 0 0;
+          width: min(18rem, calc(100vw - 3rem));
+          overflow-y: auto;
+          border-right: 1px solid var(--border);
+          box-shadow: 1rem 0 3rem rgb(0 0 0 / 0.35);
         }
 
         #primary-navigation {
           grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+
+        .secondary-rails {
+          z-index: 45;
+          inset: 4.5rem 0.75rem 0.75rem;
+          width: auto;
         }
       }
 

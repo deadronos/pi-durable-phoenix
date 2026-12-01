@@ -132,6 +132,79 @@ describe("Control UI Shell Contract", () => {
     assert.match(styles, /prefers-reduced-motion:\s*reduce/);
   });
 
+  it("keeps narrow Context and Inspector surfaces available as sheets", () => {
+    const styles = renderDashboardStyles();
+    const narrow = styles.slice(styles.indexOf("@media (max-width: 1100px)"));
+    assert.match(narrow, /\.secondary-rails\s*\{[\s\S]*position:\s*fixed/);
+    assert.doesNotMatch(narrow, /\.secondary-rails\s*\{[\s\S]*display:\s*none/);
+    assert.match(
+      styles,
+      /@media \(max-width: 760px\)[\s\S]*\.primary-rail\s*\{[\s\S]*position:\s*fixed/,
+    );
+    for (const region of ["primary-rail", "context-rail", "runtime-inspector"]) {
+      assert.match(
+        renderDashboardShell(),
+        new RegExp(`data-collapse-region="${region}"[^>]*>Close`),
+      );
+    }
+  });
+
+  it("provides one shared accessible async-state renderer", () => {
+    const client = renderDashboardClient();
+    assert.match(client, /function renderAsyncState\(target, state, safeMessage\)/);
+    assert.match(client, /target\.dataset\.asyncState = state/);
+    assert.match(client, /target\.textContent = safeMessage/);
+    assert.match(client, /setAttribute\(\s*"role",\s*state === "error"/);
+    assert.match(client, /aria-live/);
+  });
+
+  it("renders loading, empty, error, unauthorized, and reconnect states", () => {
+    const client = renderDashboardClient();
+    for (const state of ["loading", "empty", "error", "unauthorized"]) {
+      assert.match(client, new RegExp(`renderAsyncState\\([^\\n]+, "${state}"`));
+    }
+    for (const endpoint of [
+      "/api/usage",
+      "/api/audit?limit=15",
+      "/api/backups",
+      "/api/config",
+      "/api/auth/opencode",
+    ]) {
+      assert.match(client, new RegExp(endpoint.replaceAll("/", "\\/").replace("?", "\\?")));
+      assert.match(client, /renderAsyncState/);
+    }
+    assert.match(client, /Live stream reconnecting/);
+    assert.match(client, /lastValidSnapshot/);
+    assert.match(client, /function renderBootstrapFailure\(res\)/);
+    for (const target of [
+      "els.usage",
+      "els.backups",
+      "els.audit",
+      "els.cfgFeedback",
+      "els.ocStatus",
+    ]) {
+      assert.match(client, new RegExp(`\\[${target.replaceAll(".", "\\.")},`));
+    }
+  });
+
+  it("moves focus to a restore control after collapse and back to a region after restore", () => {
+    const client = renderDashboardClient();
+    assert.match(client, /restoreControl\?\.focus\(\)/);
+    assert.match(client, /target\.focus\(\)/);
+    assert.match(client, /focusRegion\(region, collapsing\)/);
+  });
+
+  it("only confirms destructive actions through an explicit modal confirm", () => {
+    const client = renderDashboardClient();
+    assert.match(client, /confirmationRequested = false/);
+    assert.match(client, /els\.dialog\.addEventListener\("cancel"/);
+    assert.match(client, /result !== "confirm" \|\| !confirmationRequested \|\| !endpoint/);
+    assert.match(
+      client,
+      /els\.dialogOk\.addEventListener\("click", \(\) => \{\s+confirmationRequested = true/,
+    );
+  });
+
   it("retains every existing dashboard capability", () => {
     const html = renderDashboardHtml();
     for (const id of [

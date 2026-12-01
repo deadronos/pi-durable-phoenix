@@ -37,6 +37,18 @@ export function renderDashboardClient(): string {
         return Array.from(new Set(value.filter((item) => typeof item === "string")));
       }
 
+      function renderAsyncState(target, state, safeMessage) {
+        if (!target) return;
+        target.dataset.asyncState = state;
+        target.setAttribute("aria-busy", String(state === "loading"));
+        target.setAttribute(
+          "role",
+          state === "error" || state === "unauthorized" ? "alert" : "status",
+        );
+        target.setAttribute("aria-live", state === "error" || state === "unauthorized" ? "assertive" : "polite");
+        target.textContent = safeMessage;
+      }
+
       function loadPreferences() {
         const defaults = defaultPreferences();
         try {
@@ -142,6 +154,7 @@ export function renderDashboardClient(): string {
         for (const region of COLLAPSIBLE_REGIONS) {
           const collapsed = preferences.collapsedRegions.includes(region);
           const target = document.getElementById(region);
+          const activeRegion = target?.contains(document.activeElement) ? region : "";
           if (target) target.hidden = collapsed;
           for (const control of document.querySelectorAll('[data-collapse-region="' + region + '"]')) {
             control.setAttribute("aria-expanded", String(!collapsed));
@@ -149,6 +162,9 @@ export function renderDashboardClient(): string {
           for (const control of document.querySelectorAll('[data-restore-region="' + region + '"]')) {
             control.hidden = !collapsed;
             control.setAttribute("aria-expanded", String(!collapsed));
+          }
+          if (collapsed && activeRegion) {
+            focusRegion(region, true);
           }
         }
 
@@ -200,7 +216,8 @@ export function renderDashboardClient(): string {
       function toggleRegion(region) {
         if (!COLLAPSIBLE_REGIONS.includes(region)) return;
         const collapsed = new Set(preferences.collapsedRegions);
-        if (collapsed.has(region)) {
+        const collapsing = !collapsed.has(region);
+        if (!collapsing) {
           collapsed.delete(region);
         } else {
           collapsed.add(region);
@@ -208,6 +225,22 @@ export function renderDashboardClient(): string {
         preferences.collapsedRegions = Array.from(collapsed);
         applyPreferences();
         savePreferences();
+        focusRegion(region, collapsing);
+      }
+
+      function focusRegion(region, collapsing) {
+        const restoreControl = document.querySelector(
+          '[data-restore-region="' + region + '"]:not([hidden])',
+        );
+        if (collapsing) {
+          restoreControl?.focus();
+          return;
+        }
+        const target = document.getElementById(region);
+        if (target) {
+          target.tabIndex = -1;
+          target.focus();
+        }
       }
 
       function setTheme(theme) {
@@ -324,10 +357,41 @@ export function renderDashboardClient(): string {
         ocFeedback: document.getElementById("oc-feedback"),
         cfgEditor: document.getElementById("config-editor"),
         cfgFeedback: document.getElementById("config-feedback"),
+        usage: document.getElementById("kv-usage"),
+        backups: document.getElementById("backups-list"),
+        audit: document.getElementById("audit-list"),
       };
 
       let pendingAction = null;
+      let confirmationRequested = false;
       let logLines = [];
+      let lastValidSnapshot = null;
+
+      function renderResponseFailure(target, res, safeMessage) {
+        if (res.status === 401) {
+          renderAsyncState(target, "unauthorized", "Dashboard authorization required.");
+          return;
+        }
+        renderAsyncState(target, "error", safeMessage);
+      }
+
+      function renderBootstrapFailure(res) {
+        const targets = [
+          [els.sseText, "Unable to load runtime status."],
+          [els.usage, "Unable to load token usage."],
+          [els.backups, "Unable to load backups."],
+          [els.audit, "Unable to load audit history."],
+          [els.cfgFeedback, "Unable to load runtime config."],
+          [els.ocStatus, "Unable to load OpenCode auth status."],
+        ];
+        for (const [target, message] of targets) {
+          if (res) {
+            renderResponseFailure(target, res, message);
+          } else {
+            renderAsyncState(target, "error", message);
+          }
+        }
+      }
 
       function setKv(dl, rows) {
         dl.textContent = "";
@@ -349,6 +413,15 @@ export function renderDashboardClient(): string {
       }
 
       function renderSnapshot(snap) {
+        if (
+          !snap ||
+          !snap.deployState ||
+          !snap.process ||
+          !snap.slots?.blue ||
+          !snap.slots?.green
+        ) {
+          throw new Error("Invalid runtime snapshot");
+        }
         const { deployState, process: proc, heartbeat, slots, lastCrashLog, recentLogs } = snap;
         els.genPill.textContent = "gen " + deployState.generation;
         els.badgeLkg.textContent = "LKG: " + deployState.lastKnownGoodSlot;
@@ -418,6 +491,7 @@ export function renderDashboardClient(): string {
         } else {
           els.crashSection.hidden = true;
         }
+        lastValidSnapshot = snap;
       }
 
       function renderLogs() {
@@ -429,18 +503,34 @@ export function renderDashboardClient(): string {
 
       function openConfirm(title, message, endpoint, isDanger) {
         pendingAction = endpoint;
+        confirmationRequested = false;
         els.dialogTitle.textContent = title;
         els.dialogMessage.textContent = message;
         els.dialogOk.className = isDanger ? "danger" : "primary";
         els.dialog.showModal();
       }
 
+      els.dialogOk.addEventListener("click", () => {
+        confirmationRequested = true;
+      });
+
+      els.dialog.addEventListener("cancel", () => {
+        els.dialog.returnValue = "cancel";
+        confirmationRequested = false;
+        pendingAction = null;
+      });
+
       els.dialog.addEventListener("close", async () => {
         const result = els.dialog.returnValue;
         els.dialog.returnValue = "";
         const endpoint = pendingAction;
+        if (result !== "confirm" || !confirmationRequested || !endpoint) {
+          confirmationRequested = false;
+          pendingAction = null;
+          return;
+        }
+        confirmationRequested = false;
         pendingAction = null;
-        if (result !== "confirm" || !endpoint) return;
         await apiFetch(endpoint, {
           method: "POST",
           headers: { "content-type": "application/json" },
@@ -476,67 +566,111 @@ export function renderDashboardClient(): string {
       });
 
       async function loadOpenCodeAuth() {
-        const res = await apiFetch("/api/auth/opencode");
-        if (!res.ok) return;
-        const data = await res.json();
-        const cliBtn = document.getElementById("btn-oc-cli");
-        if (cliBtn) cliBtn.hidden = !data.cliAvailable;
-        if (data.configured) {
-          els.ocStatus.textContent = "connected (" + data.source + " · " + data.maskedKey + ")";
-        } else {
-          els.ocStatus.textContent = "not configured";
-        }
-        if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
-          const opt = Array.from(els.ocModel.options).find((o) => o.value === data.modelConfig.modelId);
-          if (opt) els.ocModel.value = data.modelConfig.modelId;
+        renderAsyncState(els.ocStatus, "loading", "checking...");
+        try {
+          const res = await apiFetch("/api/auth/opencode");
+          if (!res.ok) {
+            renderResponseFailure(els.ocStatus, res, "Unable to load OpenCode auth status.");
+            return;
+          }
+          const data = await res.json();
+          const cliBtn = document.getElementById("btn-oc-cli");
+          if (cliBtn) cliBtn.hidden = !data.cliAvailable;
+          if (data.configured) {
+            renderAsyncState(
+              els.ocStatus,
+              "ready",
+              "connected (" + data.source + " · " + data.maskedKey + ")",
+            );
+          } else {
+            renderAsyncState(els.ocStatus, "empty", "not configured");
+          }
+          if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
+            const opt = Array.from(els.ocModel.options).find((o) => o.value === data.modelConfig.modelId);
+            if (opt) els.ocModel.value = data.modelConfig.modelId;
+          }
+        } catch {
+          renderAsyncState(els.ocStatus, "error", "Unable to load OpenCode auth status.");
         }
       }
 
       document.getElementById("opencode-form").addEventListener("submit", async (e) => {
         e.preventDefault();
-        els.ocFeedback.textContent = "Saving OpenCode Go config...";
-        const res = await apiFetch("/api/auth/opencode", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            apiKey: els.ocKey.value.trim() || undefined,
-            provider: "opencode-go",
-            modelId: els.ocModel.value,
-            restart: true,
-          }),
-        });
-        if (res.ok) {
-          els.ocKey.value = "";
-          els.ocFeedback.textContent = "Saved to auth.json & model-config.json. Restarting active slot...";
-          await loadOpenCodeAuth();
-        } else {
-          els.ocFeedback.textContent = "Failed to save OpenCode Go settings.";
+        renderAsyncState(els.ocFeedback, "loading", "Saving OpenCode Go config...");
+        try {
+          const res = await apiFetch("/api/auth/opencode", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              apiKey: els.ocKey.value.trim() || undefined,
+              provider: "opencode-go",
+              modelId: els.ocModel.value,
+              restart: true,
+            }),
+          });
+          if (res.ok) {
+            els.ocKey.value = "";
+            renderAsyncState(
+              els.ocFeedback,
+              "ready",
+              "Saved to auth.json & model-config.json. Restarting active slot...",
+            );
+            await loadOpenCodeAuth();
+          } else {
+            renderResponseFailure(els.ocFeedback, res, "Failed to save OpenCode Go settings.");
+          }
+        } catch {
+          renderAsyncState(els.ocFeedback, "error", "Failed to save OpenCode Go settings.");
         }
       });
 
       document.getElementById("btn-oc-cli").addEventListener("click", async () => {
-        els.ocFeedback.textContent = "Launching opencode auth login...";
-        const res = await apiFetch("/api/auth/opencode/cli", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ subcommand: "login" }),
-        });
-        const data = await res.json();
-        els.ocFeedback.textContent = data.started
-          ? "Started opencode auth login — check the Live Logs panel below."
-          : (data.error || "Unable to launch opencode CLI.");
+        renderAsyncState(els.ocFeedback, "loading", "Launching opencode auth login...");
+        try {
+          const res = await apiFetch("/api/auth/opencode/cli", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ subcommand: "login" }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            renderResponseFailure(els.ocFeedback, res, data.error || "Unable to launch opencode CLI.");
+            return;
+          }
+          renderAsyncState(
+            els.ocFeedback,
+            data.started ? "ready" : "error",
+            data.started
+              ? "Started opencode auth login — check the Live Logs panel below."
+              : "Unable to launch opencode CLI.",
+          );
+        } catch {
+          renderAsyncState(els.ocFeedback, "error", "Unable to launch opencode CLI.");
+        }
       });
 
       async function loadBehaviorConfig() {
-        const res = await apiFetch("/api/config");
-        if (!res.ok) return;
-        const data = await res.json();
-        if (data.config) {
-          els.cfgEditor.value = JSON.stringify(data.config, null, 2);
-          els.cfgFeedback.textContent = "Loaded " + data.path;
-        } else {
-          els.cfgEditor.value = "";
-          els.cfgFeedback.textContent = "phoenix.config.json not initialized yet (starts on first agent boot).";
+        renderAsyncState(els.cfgFeedback, "loading", "Loading runtime config...");
+        try {
+          const res = await apiFetch("/api/config");
+          if (!res.ok) {
+            renderResponseFailure(els.cfgFeedback, res, "Unable to load runtime config.");
+            return;
+          }
+          const data = await res.json();
+          if (data.config) {
+            els.cfgEditor.value = JSON.stringify(data.config, null, 2);
+            renderAsyncState(els.cfgFeedback, "ready", "Loaded " + data.path);
+          } else {
+            els.cfgEditor.value = "";
+            renderAsyncState(
+              els.cfgFeedback,
+              "empty",
+              "phoenix.config.json not initialized yet (starts on first agent boot).",
+            );
+          }
+        } catch {
+          renderAsyncState(els.cfgFeedback, "error", "Unable to load runtime config.");
         }
       }
 
@@ -549,111 +683,137 @@ export function renderDashboardClient(): string {
         try {
           parsed = JSON.parse(els.cfgEditor.value);
         } catch (err) {
-          els.cfgFeedback.textContent = "Invalid JSON: " + (err instanceof Error ? err.message : String(err));
+          renderAsyncState(
+            els.cfgFeedback,
+            "error",
+            "Invalid JSON: " + (err instanceof Error ? err.message : String(err)),
+          );
           return;
         }
-        els.cfgFeedback.textContent = "Saving phoenix.config.json...";
-        const res = await apiFetch("/api/config", {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ config: parsed }),
-        });
-        const data = await res.json();
-        if (res.ok) {
-          els.cfgEditor.value = JSON.stringify(data.config, null, 2);
-          els.cfgFeedback.textContent = "Saved! Agent hot-reloads on the next turn.";
-        } else {
-          els.cfgFeedback.textContent = "Error: " + (data.error || "Failed to save config.");
+        renderAsyncState(els.cfgFeedback, "loading", "Saving phoenix.config.json...");
+        try {
+          const res = await apiFetch("/api/config", {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ config: parsed }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            els.cfgEditor.value = JSON.stringify(data.config, null, 2);
+            renderAsyncState(els.cfgFeedback, "ready", "Saved! Agent hot-reloads on the next turn.");
+          } else {
+            renderResponseFailure(els.cfgFeedback, res, "Failed to save config.");
+          }
+        } catch {
+          renderAsyncState(els.cfgFeedback, "error", "Failed to save config.");
         }
       });
 
       async function loadUsage() {
-        const kvUsage = document.getElementById("kv-usage");
-        const res = await apiFetch("/api/usage");
-        if (!res.ok) return;
-        const data = await res.json();
-        const u = data.usage;
-        if (!u || !u.totals) {
-          kvUsage.innerHTML = "<dt>Status</dt><dd>No usage recorded yet</dd>";
-          return;
+        renderAsyncState(els.usage, "loading", "Loading usage...");
+        try {
+          const res = await apiFetch("/api/usage");
+          if (!res.ok) {
+            renderResponseFailure(els.usage, res, "Unable to load token usage.");
+            return;
+          }
+          const data = await res.json();
+          const u = data.usage;
+          if (!u || !u.totals) {
+            renderAsyncState(els.usage, "empty", "No usage recorded yet.");
+            return;
+          }
+          const t = u.totals;
+          renderAsyncState(els.usage, "ready", "");
+          setKv(els.usage, [
+            ["Total tokens", Number(t.totalTokens || 0).toLocaleString()],
+            ["Input / Output", Number(t.input || 0).toLocaleString() + " / " + Number(t.output || 0).toLocaleString()],
+            ["Cache read", Number(t.cacheRead || 0).toLocaleString()],
+            ["Est. cost", "$" + Number(t.costUsd || 0).toFixed(4)],
+            ["Active tasks", String(u.activeTasks ?? 0)],
+          ]);
+        } catch {
+          renderAsyncState(els.usage, "error", "Unable to load token usage.");
         }
-        const t = u.totals;
-        kvUsage.innerHTML = [
-          ["Total tokens", Number(t.totalTokens || 0).toLocaleString()],
-          ["Input / Output", Number(t.input || 0).toLocaleString() + " / " + Number(t.output || 0).toLocaleString()],
-          ["Cache read", Number(t.cacheRead || 0).toLocaleString()],
-          ["Est. cost", "$" + Number(t.costUsd || 0).toFixed(4)],
-          ["Active tasks", String(u.activeTasks ?? 0)],
-        ]
-          .map(([k, v]) => "<dt>" + k + "</dt><dd>" + v + "</dd>")
-          .join("");
       }
 
       async function loadBackups() {
-        const listEl = document.getElementById("backups-list");
-        const res = await apiFetch("/api/backups");
-        if (!res.ok) return;
-        const data = await res.json();
-        const items = data.backups || [];
-        if (items.length === 0) {
-          listEl.textContent = "No snapshots yet.";
-          return;
+        renderAsyncState(els.backups, "loading", "Loading backups...");
+        try {
+          const res = await apiFetch("/api/backups");
+          if (!res.ok) {
+            renderResponseFailure(els.backups, res, "Unable to load backups.");
+            return;
+          }
+          const data = await res.json();
+          const items = data.backups || [];
+          if (items.length === 0) {
+            renderAsyncState(els.backups, "empty", "No snapshots yet.");
+            return;
+          }
+          renderAsyncState(els.backups, "ready", "");
+          for (const backup of items.slice(0, 6)) {
+            const row = document.createElement("div");
+            row.style.cssText = "display:flex;justify-content:space-between;gap:0.5rem;padding:0.2rem 0";
+            const link = document.createElement("a");
+            link.href = withTokenQuery("/api/backups/" + encodeURIComponent(backup.name));
+            link.textContent = backup.name;
+            const size = document.createElement("span");
+            size.textContent = Math.round((backup.sizeBytes || 0) / 1024) + " KiB";
+            row.append(link, size);
+            els.backups.append(row);
+          }
+        } catch {
+          renderAsyncState(els.backups, "error", "Unable to load backups.");
         }
-        listEl.innerHTML = items
-          .slice(0, 6)
-          .map(
-            (b) =>
-              '<div style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.2rem 0">' +
-              '<a href="' +
-              withTokenQuery("/api/backups/" + encodeURIComponent(b.name)) +
-              '">' +
-              b.name +
-              "</a><span>" +
-              Math.round((b.sizeBytes || 0) / 1024) +
-              " KiB</span></div>",
-          )
-          .join("");
       }
 
       async function loadAudit() {
-        const listEl = document.getElementById("audit-list");
-        const res = await apiFetch("/api/audit?limit=15");
-        if (!res.ok) return;
-        const data = await res.json();
-        const events = data.events || [];
-        if (events.length === 0) {
-          listEl.textContent = "No audit events recorded yet.";
-          return;
+        renderAsyncState(els.audit, "loading", "Loading audit history...");
+        try {
+          const res = await apiFetch("/api/audit?limit=15");
+          if (!res.ok) {
+            renderResponseFailure(els.audit, res, "Unable to load audit history.");
+            return;
+          }
+          const data = await res.json();
+          const events = data.events || [];
+          if (events.length === 0) {
+            renderAsyncState(els.audit, "empty", "No audit events recorded yet.");
+            return;
+          }
+          renderAsyncState(els.audit, "ready", "");
+          for (const event of events) {
+            const row = document.createElement("div");
+            row.style.cssText = "padding:0.2rem 0;border-bottom:1px solid var(--border)";
+            const type = document.createElement("strong");
+            type.textContent = "[" + (event.type || "event") + "] ";
+            row.append(type, document.createTextNode(event.summary || ""));
+            els.audit.append(row);
+          }
+        } catch {
+          renderAsyncState(els.audit, "error", "Unable to load audit history.");
         }
-        listEl.innerHTML = events
-          .map(
-            (ev) =>
-              '<div style="padding:0.2rem 0;border-bottom:1px solid var(--border)">' +
-              "<strong>[" +
-              (ev.type || "event") +
-              "]</strong> " +
-              (ev.summary || "").replace(/</g, "&lt;") +
-              "</div>",
-          )
-          .join("");
       }
 
       document.getElementById("btn-usage-refresh").addEventListener("click", () => void loadUsage());
       document.getElementById("btn-audit-refresh").addEventListener("click", () => void loadAudit());
       document.getElementById("btn-backup-now").addEventListener("click", async () => {
-        const listEl = document.getElementById("backups-list");
-        listEl.textContent = "Creating online SQLite snapshot...";
-        const res = await apiFetch("/api/actions/backup", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({}),
-        });
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          listEl.textContent = "Backup failed: " + (data.error || res.statusText);
-          return;
+        renderAsyncState(els.backups, "loading", "Creating online SQLite snapshot...");
+        try {
+          const res = await apiFetch("/api/actions/backup", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          if (!res.ok) {
+            renderResponseFailure(els.backups, res, "Backup failed.");
+            return;
+          }
+          await Promise.all([loadBackups(), loadAudit()]);
+        } catch {
+          renderAsyncState(els.backups, "error", "Backup failed.");
         }
-        await Promise.all([loadBackups(), loadAudit()]);
       });
 
       document.getElementById("auth-token-form").addEventListener("submit", (e) => {
@@ -669,10 +829,25 @@ export function renderDashboardClient(): string {
       });
 
       async function bootstrap() {
-        const statusRes = await apiFetch("/api/status");
-        if (!statusRes.ok) return;
+        renderAsyncState(els.sseText, "loading", "Connecting to live stream...");
+        let statusRes;
+        try {
+          statusRes = await apiFetch("/api/status");
+        } catch {
+          renderBootstrapFailure();
+          return;
+        }
+        if (!statusRes.ok) {
+          renderBootstrapFailure(statusRes);
+          return;
+        }
         if (authBanner) authBanner.hidden = true;
-        renderSnapshot(await statusRes.json());
+        try {
+          renderSnapshot(await statusRes.json());
+        } catch {
+          renderBootstrapFailure();
+          return;
+        }
 
         await Promise.all([
           loadOpenCodeAuth(),
@@ -689,14 +864,25 @@ export function renderDashboardClient(): string {
         activeEventSource = es;
         es.onopen = () => {
           els.sseDot.className = "dot ok";
-          els.sseText.textContent = "SSE live";
+          renderAsyncState(els.sseText, "ready", "SSE live");
         };
         es.onerror = () => {
           els.sseDot.className = "dot warn";
-          els.sseText.textContent = "reconnecting...";
+          renderAsyncState(els.sseText, "loading", "Live stream reconnecting");
+          if (lastValidSnapshot) {
+            els.sseText.title = "Showing the last valid runtime snapshot";
+          } else {
+            els.sseText.removeAttribute("title");
+          }
         };
         es.addEventListener("status", (e) => {
-          renderSnapshot(JSON.parse(e.data));
+          try {
+            const snapshot = JSON.parse(e.data);
+            renderSnapshot(snapshot);
+          } catch {
+            els.sseDot.className = "dot warn";
+            renderAsyncState(els.sseText, "error", "Ignored invalid live status update.");
+          }
         });
         es.addEventListener("log", (e) => {
           const payload = JSON.parse(e.data);
