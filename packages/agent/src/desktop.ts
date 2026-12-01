@@ -204,7 +204,12 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     const home = process.env.HOME ?? "/home/phoenix";
     const configDir = join(home, ".config");
     const panelXml = join(configDir, "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
-    if (existsSync(panelXml)) return;
+    const marker = join(configDir, "xfce4", ".phoenix-panel-seeded");
+    // Marker, not the panel file: xfce4-panel *autosaves* on exit, so an "only write if missing"
+    // check silently kept a two-panel layout from an earlier run and never fixed it. Seeding once
+    // and then never touching the file means our single dock is authoritative, while a human who
+    // rearranges it afterwards keeps their layout for good.
+    if (existsSync(marker)) return;
     try {
       mkdirSync(join(configDir, "xfce4", "xfce-perchannel-xml"), { recursive: true });
       mkdirSync(join(configDir, "xfce4", "panel"), { recursive: true });
@@ -262,6 +267,7 @@ ${pluginList
 `,
         "utf8",
       );
+      writeFileSync(marker, `${new Date().toISOString()}\n`, "utf8");
       log("[desktop] seeded XFCE panel layout and dock launchers");
     } catch (err) {
       log(`[desktop] could not seed the XFCE panel (defaults will be used): ${String(err)}`);
@@ -569,6 +575,8 @@ ${pluginList
     // "another compositing manager is running" (#94 follow-up).
     await run("pkill", ["-x", "xfwm4"]);
     await run("pkill", ["-x", "xfce4-panel"]);
+    // Session buses we started (there is no system bus in this container, so this is safe).
+    await run("pkill", ["-x", "dbus-daemon"]);
     await run("pkill", ["-x", "Xvfb"]);
     await run("pkill", ["-x", "x11vnc"]);
   }
