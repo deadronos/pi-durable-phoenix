@@ -246,12 +246,19 @@ it produces. A copy that fails the check is deleted and the call throws: an unve
 hypothesis, and a plausible-looking corrupt file is worse than no file.
 
 Retention counts sets, not files, so a restore cannot end up with `agent.sqlite` from Tuesday and
-`memory.sqlite` from Monday. `/status` reports the age of the newest set, because the failure mode
+`memory.sqlite` from Monday. The dashboard's "Create backup" button calls the **same**
+`createBackupSet()` — it used to have its own single-file implementation that pruned by file count and
+could therefore delete members of a coherent set (#92). `/status` reports the age of the newest set, because the failure mode
 that hid for months was silence, not an error.
 
 Config validity is part of the same story: `PhoenixConfigStore.health()` exposes whether the file on
 disk is actually in effect, and a rejection is reported to the owner instead of degrading silently to
 defaults.
+
+Deploy state follows the same rule: `loadOrInitDeployState()` validates `activeSlot`,
+`lastKnownGoodSlot` and `generation`, and rebuilds a malformed file **from the `current` symlink**
+rather than hardcoding "blue" — a truncated file used to claim blue-was-active with generation 1 while
+the symlink pointed elsewhere.
 
 The enabling fix lives in config loading, not here: `mergeSectionDefaults()` gives every `opt(...)`
 section its documented default, and `PhoenixConfigStore.get()` returns `ResolvedPhoenixConfig` with

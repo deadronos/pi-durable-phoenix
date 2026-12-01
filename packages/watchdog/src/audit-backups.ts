@@ -1,14 +1,14 @@
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-} from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+// `core/src/backups.ts` imports node builtins only, so the supervisor can use the *same* backup
+// implementation as the agent instead of a second one that drifts (#92). It must never import
+// anything that pulls in pi-durable — see the watchdog boundary note in architecture.md.
+import {
+  createBackupSet,
+  listBackupSets,
+  pruneBackupSets,
+  type BackupSource,
+} from "../../core/src/backups.ts";
 
 export interface WatchdogAuditEvent {
   timestamp: string;
@@ -20,12 +20,17 @@ export interface WatchdogAuditEvent {
 }
 
 export interface WatchdogBackupEntry {
+  /** The set's `agent-<stamp>.sqlite` file, which identifies the set. */
   name: string;
   path: string;
+  /** Whole set, not just that one file. */
   sizeBytes: number;
   createdAt: string;
+  /** How many files the set contains (agent/memory/telegram/config). */
+  files?: number;
 }
 
+/** Only single-file names may be downloaded; sets are downloaded per file, by name. */
 const SAFE_BACKUP_NAME = /^[a-zA-Z0-9._-]+\.sqlite$/;
 
 export function getAuditLogPath(dataDir: string): string {
@@ -70,32 +75,6 @@ export function readWatchdogAudit(dataDir: string, limit = 50): WatchdogAuditEve
   }
 }
 
-export function listWatchdogBackups(runtimeDir: string): WatchdogBackupEntry[] {
-  const dir = getBackupsDir(runtimeDir);
-  if (!existsSync(dir)) {
-    return [];
-  }
-  const entries: WatchdogBackupEntry[] = [];
-  for (const name of readdirSync(dir)) {
-    if (!SAFE_BACKUP_NAME.test(name)) continue;
-    const fullPath = join(dir, name);
-    try {
-      const stat = statSync(fullPath);
-      if (!stat.isFile()) continue;
-      entries.push({
-        name,
-        path: fullPath,
-        sizeBytes: stat.size,
-        createdAt: new Date(stat.mtimeMs).toISOString(),
-      });
-    } catch {
-      // Ignore concurrent deletion
-    }
-  }
-  entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  return entries;
-}
-
 export function resolveBackupDownloadPath(
   runtimeDir: string,
   requestedName: string,
@@ -111,53 +90,65 @@ export function resolveBackupDownloadPath(
   return fullPath;
 }
 
+/**
+ * Create a backup **set** from the dashboard — the same four sources and the same retention rules the
+ * agent uses. The previous implementation snapshotted only `agent.sqlite` and then pruned by file
+ * count, so it could delete individual members of a coherent set (and it never ran
+ * `PRAGMA integrity_check`).
+ */
 export function createWatchdogSqliteBackup(
   dataDir: string,
   runtimeDir: string,
   retainCount = 7,
 ): WatchdogBackupEntry {
-  const sourceDbPath = join(dataDir, "agent.sqlite");
-  if (!existsSync(sourceDbPath)) {
+  const backupsDir = getBackupsDir(runtimeDir);
+  const sources: BackupSource[] = [
+    { label: "agent", path: join(dataDir, "agent.sqlite"), kind: "sqlite" },
+    { label: "memory", path: join(dataDir, "memory.sqlite"), kind: "sqlite" },
+    { label: "telegram", path: join(dataDir, "telegram.sqlite"), kind: "sqlite" },
+    { label: "config", path: join(dataDir, "phoenix.config.json"), kind: "file" },
+  ];
+  if (!existsSync(sources[0]!.path)) {
     throw new Error("agent.sqlite does not exist yet.");
   }
-  const backupsDir = getBackupsDir(runtimeDir);
-  mkdirSync(backupsDir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const filename = `agent-${stamp}.sqlite`;
-  const targetPath = join(backupsDir, filename);
 
-  const db = new DatabaseSync(sourceDbPath, { readOnly: true });
-  try {
-    const escaped = targetPath.replace(/'/g, "''");
-    db.exec(`VACUUM INTO '${escaped}'`);
-  } finally {
-    db.close();
-  }
-
-  const stat = statSync(targetPath);
-  const all = listWatchdogBackups(runtimeDir);
-  const keep = Math.max(1, Math.floor(retainCount));
-  for (const old of all.slice(keep)) {
-    try {
-      unlinkSync(old.path);
-    } catch {
-      // Ignore
-    }
-  }
-
-  const entry: WatchdogBackupEntry = {
-    name: basename(targetPath),
-    path: targetPath,
-    sizeBytes: stat.size,
-    createdAt: new Date(stat.mtimeMs).toISOString(),
-  };
+  const set = createBackupSet(sources, backupsDir);
+  pruneBackupSets(backupsDir, retainCount);
+  const totalBytes = set.files.reduce((sum, file) => sum + file.sizeBytes, 0);
 
   appendWatchdogAudit(dataDir, {
     timestamp: new Date().toISOString(),
     type: "backup",
-    summary: `Created SQLite backup ${entry.name} (${Math.round(entry.sizeBytes / 1024)} KiB)`,
-    details: { name: entry.name, sizeBytes: entry.sizeBytes },
+    summary: `Created backup set ${set.stamp}: ${String(set.files.length)} file(s), ${Math.round(totalBytes / 1024)} KiB (dashboard)`,
+    details: { stamp: set.stamp, files: set.files.map((file) => file.name), totalBytes },
   });
 
-  return entry;
+  const primary = set.files.find((file) => file.name.startsWith("agent-")) ?? set.files[0];
+  if (primary === undefined) {
+    throw new Error("Backup set contained no files.");
+  }
+  return {
+    name: primary.name,
+    path: primary.path,
+    sizeBytes: primary.sizeBytes,
+    createdAt: primary.createdAt,
+  };
+}
+
+/** Backup **sets** (one row per stamp), not individual files — so the dashboard cannot show a set as
+ * several unrelated backups or imply that deleting one file is safe. */
+export function listWatchdogBackups(runtimeDir: string): WatchdogBackupEntry[] {
+  return listBackupSets(getBackupsDir(runtimeDir)).flatMap((set) => {
+    const primary = set.files.find((file) => file.name.startsWith("agent-")) ?? set.files[0];
+    if (primary === undefined) return [];
+    return [
+      {
+        name: primary.name,
+        path: primary.path,
+        sizeBytes: set.files.reduce((sum, file) => sum + file.sizeBytes, 0),
+        createdAt: set.createdAt,
+        files: set.files.length,
+      },
+    ];
+  });
 }

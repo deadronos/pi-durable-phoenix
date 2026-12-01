@@ -437,6 +437,7 @@ export function createDashboardServer(
         name: b.name,
         sizeBytes: b.sizeBytes,
         createdAt: b.createdAt,
+        files: b.files ?? 1,
       }));
       sendJson(res, 200, { backups });
       return;
