@@ -248,7 +248,37 @@ desktop that only Screen Sharing could reach before.
   password stays the gate — which is exactly why `:3030` must stay loopback/tailnet-only.
 - **Bounded and narrow.** Only `text/html|js|css|svg|png|woff2` are served, `..` segments are rejected
   _after_ decoding (`..%2f` survives WHATWG normalisation), and any upgrade path other than
-  `/desktop/websockify` is destroyed.
+  `/desktop/websockify` is destroyed. Containment is checked on `realpathSync()` results, not lexical
+  paths: a symlink inside the noVNC root can point anywhere.
+- **Upgrades get the same guards as HTTP (#107).** `server.on("upgrade")` runs `isAllowedHost`,
+  `isAuthorized` and `isSameOrigin` before the desktop proxy is consulted. Without the `Origin`
+  check, any page the owner visits could open a desktop tunnel to this host (Cross-Site WebSocket
+  Hijacking); without the token check, the tunnel was the one unauthenticated route. Note the
+  consequence: with `PHOENIX_DASHBOARD_TOKEN` set, the noVNC tab must carry the token in the
+  WebSocket URL, because browsers cannot set an `Authorization` header on a WebSocket.
+- **Slots are reserved before dialling out.** `sockets.add()` happens synchronously in
+  `handleUpgrade`, not inside `upstream.on("connect")`, so a burst of upgrades cannot exceed
+  `MAX_DESKTOP_SOCKETS`. An upstream error is a tunnel teardown — writing `502 Bad Gateway` after
+  `101 Switching Protocols` is unparseable garbage. Both directions pause/resume on backpressure
+  instead of buffering screenshots in memory.
+- **`stop()` closes the tunnels.** `server.close()` does not track upgraded sockets, so without
+  `desktopProxy.close()` the close callback never fires and a restart hangs.
+
+## Dashboard HTTP hardening (#107)
+
+- Every request goes through one `handleRequest()` with a `.catch`: an unhandled rejection is fatal
+  in Node, so one malformed percent-encoding (`/api/backups/%E0%A4%A`) or oversized body used to take
+  the supervisor down with the agent it was watching. Failures map to `400` (bad URL/`URIError`),
+  `413` (body > 64 KiB) and `500` (anything else), answered as JSON.
+- Baseline headers on every response: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+  `Referrer-Policy: no-referrer`, and a CSP that keeps `connect-src 'self' ws: wss:` (SSE and the
+  desktop tunnel) with `frame-ancestors 'none'`.
+- The `application/json` content-type guard runs **before** the control proxy, so
+  `POST /api/control/v1/*` mutations cannot slip a non-JSON body past it. `PUT` keeps its 405 from
+  the proxy and is guarded where the only PUT route (`/api/config`) lives.
+- Backup downloads use `stream.pipeline`; a bare `createReadStream().pipe()` has no error handler,
+  and an unhandled stream error kills the process. The UI fetches with `Authorization: Bearer` and
+  saves a Blob, so the token never lands in a URL, history or `Referer`.
 
 ## Deploy feedback and command discoverability (#93)
 

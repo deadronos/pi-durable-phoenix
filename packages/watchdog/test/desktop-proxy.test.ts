@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import {
   createServer as createHttpServer,
   type IncomingMessage,
@@ -8,6 +8,7 @@ import {
 import { connect, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Duplex, type Duplex as NodeDuplex } from "node:stream";
 import { after, before, describe, it } from "node:test";
 import { createDesktopSocketProxy, handleDesktopStatic, novncRoot } from "../src/desktop-proxy.ts";
 
@@ -258,5 +259,124 @@ describe("WebSocket to RFB proxy (#89)", () => {
       }, 1_000);
     });
     assert.doesNotMatch(outcome, /101 Switching Protocols/, "only /desktop/websockify may upgrade");
+  });
+});
+
+type UpgradeSocketStub = NodeDuplex & { setNoDelay: (on: boolean) => void };
+
+/** An in-memory stand-in for the socket a real `upgrade` hands us. */
+function fakeUpgradeSocket(): { socket: UpgradeSocketStub; written: () => string } {
+  const chunks: string[] = [];
+  const socket = new Duplex({
+    read() {
+      // The proxy only ever writes to this end.
+    },
+    write(_chunk, _encoding, callback) {
+      callback();
+    },
+  });
+  (socket as unknown as { setNoDelay: (on: boolean) => void }).setNoDelay = () => {};
+  // Record instead of terminating the stream: the proxy writes the handshake with `write` and
+  // rejections with `end`, and the assertions are about what it tried to send.
+  (socket as unknown as { write: (chunk: unknown) => boolean }).write = (chunk: unknown) => {
+    if (typeof chunk === "string") chunks.push(chunk);
+    else if (Buffer.isBuffer(chunk)) chunks.push(chunk.toString("latin1"));
+    return true;
+  };
+  (socket as unknown as { end: (chunk?: unknown) => unknown }).end = (chunk?: unknown) => {
+    if (typeof chunk === "string") chunks.push(chunk);
+    return socket;
+  };
+  return { socket: socket as unknown as UpgradeSocketStub, written: () => chunks.join("") };
+}
+
+function upgradeRequest(): IncomingMessage {
+  return {
+    url: "/desktop/websockify",
+    method: "GET",
+    headers: { upgrade: "websocket", "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==" },
+  } as unknown as IncomingMessage;
+}
+
+describe("noVNC socket-slot reservation (#107)", () => {
+  it("reserves its slot synchronously, so a burst of upgrades cannot exceed the limit", async () => {
+    // A VNC server that accepts and stays quiet: the old code added the socket inside the async
+    // `connect` callback, so every upgrade in the same tick passed the size check.
+    const quiet = createTcpServer(() => {});
+    await new Promise<void>((resolve) => quiet.listen(0, "127.0.0.1", resolve));
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-slot-"));
+    writeFileSync(
+      join(dir, "phoenix.config.json"),
+      JSON.stringify({ desktop: { vnc: { port: (quiet.address() as { port: number }).port } } }),
+    );
+    const proxy = createDesktopSocketProxy({ dataDir: dir });
+    const stubs = Array.from({ length: 5 }, () => fakeUpgradeSocket());
+    try {
+      for (const stub of stubs) proxy.handleUpgrade(upgradeRequest(), stub.socket, Buffer.alloc(0));
+      assert.equal(proxy.activeCount(), 4, "the fifth upgrade must not reserve a slot");
+      assert.match(stubs[4]!.written(), /HTTP\/1\.1 503 Service Unavailable/);
+      assert.equal(stubs[0]!.written(), "", "an accepted slot writes no HTTP rejection");
+    } finally {
+      proxy.close();
+      for (const stub of stubs) stub.socket.destroy();
+      await new Promise<void>((resolve) => quiet.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("closes the tunnel instead of writing HTTP 502 after the upgrade", async () => {
+    // The upstream accepts, the handshake completes, and only then does the upstream error.
+    const flaky = createTcpServer((socket) => {
+      socket.on("error", () => {});
+      // Accept, then die — after the proxy has already answered 101.
+      setTimeout(() => socket.destroy(new Error("upstream died")), 40);
+    });
+    await new Promise<void>((resolve) => flaky.listen(0, "127.0.0.1", resolve));
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-fail-"));
+    writeFileSync(
+      join(dir, "phoenix.config.json"),
+      JSON.stringify({ desktop: { vnc: { port: (flaky.address() as { port: number }).port } } }),
+    );
+    const proxy = createDesktopSocketProxy({ dataDir: dir });
+    const stub = fakeUpgradeSocket();
+    try {
+      proxy.handleUpgrade(upgradeRequest(), stub.socket, Buffer.alloc(0));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      const written = stub.written();
+      assert.match(written, /101 Switching Protocols/, "the handshake must complete first");
+      assert.doesNotMatch(written, /502 Bad Gateway/, "no HTTP status line after 101");
+      assert.equal(proxy.activeCount(), 0);
+    } finally {
+      proxy.close();
+      stub.socket.destroy();
+      await new Promise<void>((resolve) => flaky.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a symlink that points out of the noVNC root", () => {
+    const root = mkdtempSync(join(tmpdir(), "phoenix-novnc-link-"));
+    const outside = mkdtempSync(join(tmpdir(), "phoenix-outside-"));
+    const previous = process.env.PHOENIX_NOVNC_DIR;
+    try {
+      writeFileSync(join(root, "vnc.html"), "<html>noVNC</html>");
+      writeFileSync(join(outside, "leak.js"), "stolen");
+      symlinkSync(join(outside, "leak.js"), join(root, "leak.js"));
+      process.env.PHOENIX_NOVNC_DIR = root;
+      const captured = captureResponse();
+      handleDesktopStatic(
+        fakeRequest("/desktop/leak.js"),
+        captured.res,
+        new URL("http://h/desktop/leak.js"),
+        sendJson,
+      );
+      assert.equal(captured.status(), 403);
+      assert.doesNotMatch(captured.body(), /stolen/);
+    } finally {
+      if (previous === undefined) delete process.env.PHOENIX_NOVNC_DIR;
+      else process.env.PHOENIX_NOVNC_DIR = previous;
+      rmSync(root, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 });

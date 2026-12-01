@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -528,5 +529,185 @@ describe("Watchdog control UI proxy", () => {
     const next = replacement.body!.getReader();
     assert.match(new TextDecoder().decode((await next.read()).value), /data: replacement/);
     await next.cancel();
+  });
+});
+
+describe("Watchdog dashboard hardening (#107)", () => {
+  it("sends baseline security headers and enforces upgrade guards", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-hard-"));
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const dashboard = createDashboardServer(supervisor, {
+      host: "127.0.0.1",
+      port: 0,
+      authToken: "upgrade-token",
+    });
+    try {
+      const { host, port } = await dashboard.start();
+
+      const html = await fetch(`http://${host}:${port}/`);
+      assert.equal(html.status, 200);
+      assert.equal(html.headers.get("x-frame-options"), "DENY");
+      assert.equal(html.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(html.headers.get("referrer-policy"), "no-referrer");
+      assert.match(html.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+      await html.text();
+
+      // No token: the upgrade is refused before the desktop proxy sees it.
+      assert.match(
+        await rawUpgrade(port, "/desktop/websockify", { host: `127.0.0.1:${port}` }),
+        /^HTTP\/1\.1 401/,
+      );
+      // Bearer token but a hostile Origin: Cross-Site WebSocket Hijacking attempt.
+      assert.match(
+        await rawUpgrade(port, "/desktop/websockify", {
+          host: `127.0.0.1:${port}`,
+          authorization: "Bearer upgrade-token",
+          origin: "https://evil.example",
+        }),
+        /^HTTP\/1\.1 403/,
+      );
+      // Bad Host header, with a valid token.
+      assert.match(
+        await rawUpgrade(port, "/desktop/websockify", {
+          host: "evil.example",
+          authorization: "Bearer upgrade-token",
+        }),
+        /^HTTP\/1\.1 403/,
+      );
+      // Authorized, same-origin upgrade: the desktop proxy takes over (no VNC server here, so the
+      // answer is its 502, not a dashboard rejection).
+      assert.doesNotMatch(
+        await rawUpgrade(port, "/desktop/websockify", {
+          host: `127.0.0.1:${port}`,
+          authorization: "Bearer upgrade-token",
+          origin: `http://127.0.0.1:${port}`,
+        }),
+        /^HTTP\/1\.1 (401|403)/,
+      );
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers a malformed backup name and an oversized body without crashing", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-bad-"));
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const dashboard = createDashboardServer(supervisor, { host: "127.0.0.1", port: 0 });
+    try {
+      const { host, port } = await dashboard.start();
+      const base = `http://${host}:${port}`;
+
+      // Percent-encoded garbage used to throw out of the request handler (URIError).
+      const badPath = await fetch(`${base}/api/backups/%E0%A4%A`);
+      assert.equal(badPath.status, 400);
+      await badPath.text();
+
+      // The dashboard is still serving: a crash here would have killed the process.
+      assert.equal((await fetch(`${base}/api/backups`)).status, 200);
+
+      const huge = await fetch(`${base}/api/actions/swap`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ reason: "x".repeat(70 * 1024) }),
+      });
+      assert.equal(huge.status, 413);
+      await huge.text();
+
+      const stillAlive = await fetch(`${base}/healthz`);
+      assert.ok([200, 503].includes(stillAlive.status));
+      await stillAlive.text();
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a POST control mutation that is not declared as JSON", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-ct-"));
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const dashboard = createDashboardServer(supervisor, {
+      host: "127.0.0.1",
+      port: 0,
+      authToken: "ct-token",
+    });
+    try {
+      const { host, port } = await dashboard.start();
+      const res = await fetch(`http://${host}:${port}/api/control/v1/sessions`, {
+        method: "POST",
+        headers: { authorization: "Bearer ct-token", "content-type": "text/plain" },
+        body: "{}",
+      });
+      assert.equal(res.status, 415);
+      await res.text();
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** Send an upgrade request over a raw socket and return the first chunk of the response. */
+async function rawUpgrade(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+): Promise<string> {
+  return await new Promise<string>((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    let data = "";
+    const finish = (value: string) => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.on("connect", () => {
+      const lines = [
+        `GET ${path} HTTP/1.1`,
+        "Upgrade: websocket",
+        "Connection: Upgrade",
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+        "Sec-WebSocket-Version: 13",
+        ...Object.entries(headers).map(([name, value]) => `${name}: ${value}`),
+        "",
+        "",
+      ];
+      socket.write(lines.join("\r\n"));
+    });
+    socket.on("data", (chunk) => {
+      data += chunk.toString("latin1");
+      if (data.includes("\r\n")) finish(data);
+    });
+    socket.on("close", () => resolve(data));
+    socket.on("error", () => resolve(data));
+    setTimeout(() => finish(data), 2_000);
+  });
+}
+
+describe("Watchdog dashboard request errors (#107)", () => {
+  it("answers a throwing handler with 500 JSON instead of crashing the process", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-throw-"));
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const fake = Object.create(supervisor) as WatchdogSupervisor;
+    Object.defineProperty(fake, "getSnapshot", {
+      value: () => {
+        throw new Error("snapshot exploded");
+      },
+    });
+    const dashboard = createDashboardServer(fake, { host: "127.0.0.1", port: 0 });
+    try {
+      const { host, port } = await dashboard.start();
+      const res = await fetch(`http://${host}:${port}/api/status`);
+      assert.equal(res.status, 500);
+      assert.match(((await res.json()) as { error: string }).error, /snapshot exploded/);
+      // Still serving afterwards: the rejection was handled, not fatal.
+      assert.ok([200, 503].includes((await fetch(`http://${host}:${port}/healthz`)).status));
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
   });
 });
