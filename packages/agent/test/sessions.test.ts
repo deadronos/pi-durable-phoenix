@@ -70,6 +70,43 @@ describe("SessionManager (P1)", () => {
     }
   });
 
+  it("creates an independent idle chat without a durable task", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-chat-create-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const chat = await runtime.createChatSession({ title: "Web planning" });
+        assert.equal(chat.kind, "chat");
+        assert.equal(chat.state, "idle");
+        assert.equal(chat.taskId, null);
+        assert.equal(chat.phase, null);
+        assert.equal(chat.parentKey, MAIN_SESSION_KEY);
+        assert.equal(chat.title, "Web planning");
+        assert.match(chat.key, /^agent:main:chat-web-planning$/);
+        assert.ok((await runtime.sessions()).some((record) => record.key === chat.key));
+        const conversation = await runtime.harness.conversation(
+          chat.conversationId,
+          BACKGROUND_CONTEXT,
+        );
+        const page = await conversation?.entries({}, 10, undefined, BACKGROUND_CONTEXT);
+        assert.equal(page?.items.length, 0, "creating a chat must not submit a model turn");
+        assert.equal(faux.state.callCount, 0);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("records main, spawns deduped subagents, steers and closes them", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-sessions-test-"));
     try {

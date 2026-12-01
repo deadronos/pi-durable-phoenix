@@ -85,7 +85,7 @@ import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
 import { controlUiPromptEntry } from "./control-ui-provenance.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
-import { createSubagentTask, SessionManager } from "./sessions.ts";
+import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
@@ -175,6 +175,7 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
   sessions(): Promise<SessionRecord[]>;
+  createChatSession(input?: ChatSessionInput): Promise<SessionRecord>;
   spawnSubagent(input: {
     task: string;
     title?: string;
@@ -988,6 +989,10 @@ export async function createPhoenixRuntime(
 
     sessions() {
       return sessionManager.list();
+    },
+
+    createChatSession(input) {
+      return sessionManager.createChat(input);
     },
 
     spawnSubagent(input) {

@@ -29,6 +29,7 @@ import {
   SubagentReportsDoc,
   ConversationPersonaDoc,
   ConversationRoleDoc,
+  formatSessionKey,
   MAIN_SESSION_KEY,
   nextSessionKey,
   parseSessionKey,
@@ -66,6 +67,13 @@ export interface SessionManagerOptions {
   stagingDir: string;
 }
 
+/** A browser-owned chat: its own conversation, but no durable task and no submission. */
+export interface ChatSessionInput {
+  title?: string;
+  persona?: string;
+  model?: SessionModelRef | null;
+}
+
 export interface SpawnSessionInput {
   task: string;
   title?: string;
@@ -75,6 +83,17 @@ export interface SpawnSessionInput {
   budgetTokens?: number;
   usdBudget?: number;
   maxTurns?: number;
+}
+
+/** `chat-<slug>`, then `chat-<slug>-2`, … within the persisted key pattern. */
+function nextChatKey(sessions: Record<string, SessionRecord>, title: string): string {
+  const base = formatSessionKey(SESSION_AGENT, `chat-${slugifySessionName(title, "chat")}`);
+  if (sessions[base] === undefined) return base;
+  for (let seq = 2; seq < 1_000; seq += 1) {
+    const candidate = `${base}-${String(seq)}`;
+    if (sessions[candidate] === undefined) return candidate;
+  }
+  return `${base}-${String(Date.now())}`;
 }
 
 export interface SessionActionResult {
@@ -505,6 +524,46 @@ export class SessionManager {
     role.userId = this.ownerUserId;
     (await tx.doc(ConversationPersonaDoc, id)).name = persona;
     return id;
+  }
+
+  /** Create an independent chat row and its owner-role conversation. */
+  async createChat(input: ChatSessionInput = {}): Promise<SessionRecord> {
+    const title = input.title?.trim() || "New chat";
+    const persona = input.persona?.trim() || this.defaultPersona;
+    const model = input.model === undefined ? this.defaultModel : input.model;
+    return this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const key = nextChatKey(doc.sessions, title);
+      const conversationId = await this.createWorkerConversation(tx, persona, model);
+      const now = Date.now();
+      const record: SessionRecord = {
+        key,
+        conversationId,
+        parentKey: MAIN_SESSION_KEY,
+        kind: "chat",
+        state: "idle",
+        phase: null,
+        title,
+        task: "",
+        persona,
+        model,
+        createdAt: now,
+        updatedAt: now,
+        lastSummary: null,
+        lastError: null,
+        lastCompactedAt: null,
+        taskId: null,
+        budgetTokens: null,
+        usdBudget: null,
+        maxTurns: null,
+        usedTokens: 0,
+        costUsd: 0,
+        costKnown: true,
+        turns: 0,
+      };
+      doc.sessions[key] = record;
+      return record;
+    }, BACKGROUND_CONTEXT);
   }
 
   async spawn(input: SpawnSessionInput): Promise<SessionRecord> {
