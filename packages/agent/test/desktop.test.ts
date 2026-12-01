@@ -273,14 +273,17 @@ describe("desktop lifecycle (#78)", () => {
       const panelXml = join(home, ".config", "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
       assert.equal(existsSync(panelXml), true, "a panel layout must exist");
       const xml = readFileSync(panelXml, "utf8");
-      for (const item of ["whiskermenu", "launcher-2", "tasklist", "clock"]) {
+      for (const item of ["applicationsmenu", 'value="launcher"', "tasklist", "clock"]) {
         assert.match(xml, new RegExp(item), `panel should include ${item}`);
       }
-      const launcher = readFileSync(
-        join(home, ".config", "xfce4", "panel", "launcher-2.rc"),
-        "utf8",
+      // A launcher plugin is a *directory* of .desktop files in 4.20; hand-written .rc files are
+      // silently ignored — which is exactly how the first attempt produced a default dock.
+      assert.equal(
+        existsSync(join(home, ".config", "xfce4", "panel", "launcher-2", "chromium.desktop")),
+        true,
+        "the dock starts with the browser",
       );
-      assert.match(launcher, /chromium\.desktop/, "the dock starts with the browser");
+      assert.match(xml, /chromium\.desktop/, "and the plugin points at it");
 
       // A human rearranging the dock must survive the next start (seeding is marker-based).
       writeFileSync(panelXml, "<!-- custom -->");
