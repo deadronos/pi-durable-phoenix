@@ -17,3 +17,6 @@ libuv can truncate a filesystem socket name. Validate the full path in UTF-8 byt
 
 2026-12-01T09:00Z [sessions, live output]
 An incomplete model fragment or an already-truncated tool tail can omit delimiters needed for secret redaction. Stream activity metadata and display finalized output after redacting the committed entry.
+
+2026-12-01T09:10Z [sessions, role scope]
+A separate Telegram conversation could invoke model tools backed by the global delegation registry. Keep model-driven shared session access rooted in the primary owner and its workers, and use the existing Telegram user-to-conversation map to reject calls from separate user conversations.
