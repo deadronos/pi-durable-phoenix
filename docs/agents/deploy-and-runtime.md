@@ -126,12 +126,15 @@ events ever existed in `deploy-history.jsonl`.
 
 Fixed in two places:
 
-1. **Section defaults are merged at load** (`mergeSectionDefaults` in `phoenix-config.ts`), so every
-   `opt(...)` section is present at runtime and `PhoenixConfigStore.get()` returns
-   `ResolvedPhoenixConfig` with those sections non-optional. A section that is explicitly `false` in
-   the file stays false; only _absent_ sections get defaults. `sessions` is deliberately excluded —
-   it documents no default, and inventing one would start pruning sessions for configs that never
-   asked for it.
+1. **Section defaults are merged recursively at load** (`mergeSectionDefaults` in
+   `phoenix-config.ts`), so every `opt(...)` section is present at runtime and
+   `PhoenixConfigStore.get()` returns `ResolvedPhoenixConfig` with those sections non-optional. A
+   section that is explicitly `false` in the file stays false; only _absent_ keys get defaults.
+   Nested objects merge to any depth, inside **required** sections too — the first version merged one
+   hardcoded level of a hardcoded list, so `harness.compaction.maxContextTokens` (#104) deployed as a
+   silent no-op. Absent _required_ sections are not resurrected: a missing `model` block must still
+   fail validation. `sessions` is excluded — it documents no default, and inventing one would start
+   pruning sessions for configs that never asked for it.
 2. **A backup is now a set, not a file.** `createBackupSet()` snapshots `agent.sqlite`,
    `memory.sqlite`, `telegram.sqlite` and `phoenix.config.json` under **one stamp** (restoring
    `agent.sqlite` alone is not a restore — the others are written against it), writes
