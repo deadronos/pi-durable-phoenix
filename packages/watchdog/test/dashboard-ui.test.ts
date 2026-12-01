@@ -13,6 +13,121 @@ function routeHtml(html: string, route: string): string {
   return html.slice(start, end);
 }
 
+class FakeElement {
+  private content = "";
+  className = "";
+  hidden = false;
+  checked = false;
+  title = "";
+  scrollTop = 0;
+  scrollHeight = 0;
+  dataset: Record<string, string> = {};
+  children: FakeElement[] = [];
+  attributes: Record<string, string> = {};
+
+  get textContent(): string {
+    return this.content;
+  }
+
+  set textContent(value: string) {
+    this.content = value;
+    this.children = [];
+  }
+
+  append(...children: FakeElement[]): void {
+    this.children.push(...children);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = value;
+  }
+
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
+    if (name === "title") this.title = "";
+  }
+}
+
+const runtimeElementNames = [
+  "genPill",
+  "healthDot",
+  "healthText",
+  "sseDot",
+  "sseText",
+  "cardBlue",
+  "cardGreen",
+  "badgeBlue",
+  "badgeGreen",
+  "badgeLkg",
+  "kvBlue",
+  "kvGreen",
+  "kvRuntime",
+  "attentionSummary",
+  "logsView",
+  "autoscroll",
+  "crashSection",
+  "crashView",
+] as const;
+
+type RuntimeElementName = (typeof runtimeElementNames)[number];
+
+function snapshotRuntimeClient(): {
+  renderSnapshot: (snapshot: unknown) => void;
+  renderLiveSnapshot: (snapshot: unknown) => void;
+  els: Record<RuntimeElementName, FakeElement>;
+} {
+  const client = renderDashboardClient();
+  const start = client.indexOf("      function setKv(");
+  const end = client.indexOf("      function openConfirm(", start);
+  assert.notEqual(start, -1);
+  assert.notEqual(end, -1);
+  const functions = client.slice(start, end);
+  const els = Object.fromEntries(
+    runtimeElementNames.map((name) => [name, new FakeElement()]),
+  ) as Record<RuntimeElementName, FakeElement>;
+  const renderAsyncState = (target: FakeElement, state: string, safeMessage: string) => {
+    target.dataset.asyncState = state;
+    target.textContent = safeMessage;
+  };
+  const evaluate = new Function(
+    "els",
+    "document",
+    "renderAsyncState",
+    `let logLines = [];
+     let lastValidSnapshot = null;
+     ${functions}
+     return { renderSnapshot, renderLiveSnapshot };`,
+  );
+  return {
+    ...evaluate(els, { createElement: () => new FakeElement() }, renderAsyncState),
+    els,
+  };
+}
+
+function validSnapshot() {
+  return {
+    deployState: {
+      generation: 4,
+      activeSlot: "blue",
+      lastKnownGoodSlot: "green",
+      lastSwapReason: "validation",
+    },
+    process: {
+      healthy: true,
+      pid: 1234,
+      uptimeMs: 2500,
+      consecutiveCrashes: 0,
+    },
+    heartbeat: { ageMs: 50 },
+    slots: {
+      blue: { exists: true },
+      green: { exists: true },
+    },
+    lastCrashLog: null,
+    recentLogs: ["started"],
+  };
+}
+
 describe("Control UI Shell Contract", () => {
   it("renders hybrid navigation and workspace modes", () => {
     const html = renderDashboardHtml();
@@ -185,6 +300,56 @@ describe("Control UI Shell Contract", () => {
     ]) {
       assert.match(client, new RegExp(`\\[${target.replaceAll(".", "\\.")},`));
     }
+  });
+
+  it("rejects an invalid snapshot before mutating the last valid runtime view", () => {
+    const client = snapshotRuntimeClient();
+    client.renderSnapshot(validSnapshot());
+    const before = {
+      generation: client.els.genPill.textContent,
+      health: client.els.healthText.textContent,
+      blueClass: client.els.cardBlue.className,
+      badge: client.els.badgeLkg.textContent,
+      runtimeChildren: client.els.kvRuntime.children.map((child) => child.textContent),
+      attention: client.els.attentionSummary.textContent,
+    };
+
+    assert.throws(() =>
+      client.renderSnapshot({
+        ...validSnapshot(),
+        deployState: {
+          ...validSnapshot().deployState,
+          generation: 99,
+          lastKnownGoodSlot: "invalid",
+        },
+      }),
+    );
+    assert.deepEqual(
+      {
+        generation: client.els.genPill.textContent,
+        health: client.els.healthText.textContent,
+        blueClass: client.els.cardBlue.className,
+        badge: client.els.badgeLkg.textContent,
+        runtimeChildren: client.els.kvRuntime.children.map((child) => child.textContent),
+        attention: client.els.attentionSummary.textContent,
+      },
+      before,
+    );
+  });
+
+  it("clears stale SSE warning presentation after a later valid status", () => {
+    const client = snapshotRuntimeClient();
+    client.els.sseDot.className = "dot warn";
+    client.els.sseText.textContent = "Ignored invalid live status update.";
+    client.els.sseText.dataset.asyncState = "error";
+    client.els.sseText.title = "Showing the last valid runtime snapshot";
+
+    client.renderLiveSnapshot(validSnapshot());
+
+    assert.equal(client.els.sseDot.className, "dot ok");
+    assert.equal(client.els.sseText.textContent, "SSE live");
+    assert.equal(client.els.sseText.dataset.asyncState, "ready");
+    assert.equal(client.els.sseText.title, "");
   });
 
   it("moves focus to a restore control after collapse and back to a region after restore", () => {

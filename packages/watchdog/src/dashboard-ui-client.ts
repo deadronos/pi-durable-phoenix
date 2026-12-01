@@ -412,54 +412,38 @@ export function renderDashboardClient(): string {
         return min + "m " + (sec % 60) + "s";
       }
 
-      function renderSnapshot(snap) {
+      function buildSnapshotView(snap) {
         if (
           !snap ||
           !snap.deployState ||
           !snap.process ||
           !snap.slots?.blue ||
-          !snap.slots?.green
+          !snap.slots?.green ||
+          !["blue", "green"].includes(snap.deployState.activeSlot) ||
+          !["blue", "green"].includes(snap.deployState.lastKnownGoodSlot) ||
+          !Number.isFinite(snap.deployState.generation) ||
+          !(
+            snap.deployState.lastSwapReason === undefined ||
+            typeof snap.deployState.lastSwapReason === "string"
+          ) ||
+          typeof snap.process.healthy !== "boolean" ||
+          !(snap.process.pid === null || Number.isFinite(snap.process.pid)) ||
+          !Number.isFinite(snap.process.uptimeMs) ||
+          !Number.isFinite(snap.process.consecutiveCrashes) ||
+          !(snap.heartbeat === null ||
+            (snap.heartbeat && Number.isFinite(snap.heartbeat.ageMs))) ||
+          typeof snap.slots.blue.exists !== "boolean" ||
+          typeof snap.slots.green.exists !== "boolean" ||
+          !(snap.lastCrashLog === null || typeof snap.lastCrashLog === "string") ||
+          !Array.isArray(snap.recentLogs) ||
+          !snap.recentLogs.every((line) => typeof line === "string")
         ) {
           throw new Error("Invalid runtime snapshot");
         }
+
         const { deployState, process: proc, heartbeat, slots, lastCrashLog, recentLogs } = snap;
-        els.genPill.textContent = "gen " + deployState.generation;
-        els.badgeLkg.textContent = "LKG: " + deployState.lastKnownGoodSlot;
-
-        if (proc.healthy) {
-          els.healthDot.className = "dot ok";
-          els.healthText.textContent = "healthy (" + deployState.activeSlot + ")";
-        } else if (proc.pid !== null) {
-          els.healthDot.className = "dot warn";
-          els.healthText.textContent = "booting (" + deployState.activeSlot + ")";
-        } else {
-          els.healthDot.className = "dot err";
-          els.healthText.textContent = "restarting";
-        }
-
-        els.cardBlue.className = "card" + (deployState.activeSlot === "blue" ? " active-blue" : "");
-        els.cardGreen.className = "card" + (deployState.activeSlot === "green" ? " active-green" : "");
-
-        els.badgeBlue.textContent = deployState.activeSlot === "blue" ? "ACTIVE" : "STAGING";
-        els.badgeGreen.textContent = deployState.activeSlot === "green" ? "ACTIVE" : "STAGING";
-
-        setKv(els.kvBlue, [
-          ["Ready", slots.blue.exists ? "yes" : "no"],
-          ["LKG", deployState.lastKnownGoodSlot === "blue" ? "yes" : "no"],
-        ]);
-
-        setKv(els.kvGreen, [
-          ["Ready", slots.green.exists ? "yes" : "no"],
-          ["LKG", deployState.lastKnownGoodSlot === "green" ? "yes" : "no"],
-        ]);
-
-        setKv(els.kvRuntime, [
-          ["PID", proc.pid ?? "none"],
-          ["Uptime", proc.pid !== null ? fmtMs(proc.uptimeMs) : "-"],
-          ["Heartbeat", heartbeat ? fmtMs(heartbeat.ageMs) + " ago" : "none"],
-          ["Crashes", proc.consecutiveCrashes],
-          ["Last swap", deployState.lastSwapReason ?? "-"],
-        ]);
+        const activeSlot = deployState.activeSlot;
+        const lastKnownGoodSlot = deployState.lastKnownGoodSlot;
 
         const attention = [];
         if (!proc.healthy) {
@@ -471,27 +455,85 @@ export function renderDashboardClient(): string {
         if (!heartbeat) {
           attention.push("No heartbeat received");
         }
-        if (!slots[deployState.lastKnownGoodSlot].exists) {
+        if (!slots[lastKnownGoodSlot].exists) {
           attention.push("Last-known-good slot is not ready");
         }
         if (lastCrashLog) {
           attention.push("A crash log is available on Runtime");
         }
-        els.attentionSummary.textContent =
-          attention.length > 0 ? attention.join(". ") + "." : "No operator attention required.";
 
-        if (Array.isArray(recentLogs) && logLines.length === 0) {
-          logLines = recentLogs.slice(-200);
+        return {
+          snapshot: snap,
+          generation: "gen " + deployState.generation,
+          badgeLkg: "LKG: " + lastKnownGoodSlot,
+          healthDotClass: proc.healthy ? "dot ok" : proc.pid !== null ? "dot warn" : "dot err",
+          healthText: proc.healthy
+            ? "healthy (" + activeSlot + ")"
+            : proc.pid !== null
+              ? "booting (" + activeSlot + ")"
+              : "restarting",
+          cardBlueClass: "card" + (activeSlot === "blue" ? " active-blue" : ""),
+          cardGreenClass: "card" + (activeSlot === "green" ? " active-green" : ""),
+          badgeBlue: activeSlot === "blue" ? "ACTIVE" : "STAGING",
+          badgeGreen: activeSlot === "green" ? "ACTIVE" : "STAGING",
+          blueRows: [
+            ["Ready", slots.blue.exists ? "yes" : "no"],
+            ["LKG", lastKnownGoodSlot === "blue" ? "yes" : "no"],
+          ],
+          greenRows: [
+            ["Ready", slots.green.exists ? "yes" : "no"],
+            ["LKG", lastKnownGoodSlot === "green" ? "yes" : "no"],
+          ],
+          runtimeRows: [
+            ["PID", proc.pid ?? "none"],
+            ["Uptime", proc.pid !== null ? fmtMs(proc.uptimeMs) : "-"],
+            ["Heartbeat", heartbeat ? fmtMs(heartbeat.ageMs) + " ago" : "none"],
+            ["Crashes", proc.consecutiveCrashes],
+            ["Last swap", deployState.lastSwapReason ?? "-"],
+          ],
+          attention:
+            attention.length > 0 ? attention.join(". ") + "." : "No operator attention required.",
+          recentLogs: recentLogs.slice(-200),
+          lastCrashLog,
+        };
+      }
+
+      function renderSnapshot(snap) {
+        const view = buildSnapshotView(snap);
+        els.genPill.textContent = view.generation;
+        els.badgeLkg.textContent = view.badgeLkg;
+        els.healthDot.className = view.healthDotClass;
+        els.healthText.textContent = view.healthText;
+        els.cardBlue.className = view.cardBlueClass;
+        els.cardGreen.className = view.cardGreenClass;
+        els.badgeBlue.textContent = view.badgeBlue;
+        els.badgeGreen.textContent = view.badgeGreen;
+        setKv(els.kvBlue, view.blueRows);
+        setKv(els.kvGreen, view.greenRows);
+        setKv(els.kvRuntime, view.runtimeRows);
+        els.attentionSummary.textContent = view.attention;
+        if (logLines.length === 0) {
+          logLines = view.recentLogs;
           renderLogs();
         }
-
-        if (lastCrashLog) {
+        if (view.lastCrashLog) {
           els.crashSection.hidden = false;
-          els.crashView.textContent = lastCrashLog;
+          els.crashView.textContent = view.lastCrashLog;
         } else {
           els.crashSection.hidden = true;
         }
-        lastValidSnapshot = snap;
+        lastValidSnapshot = view.snapshot;
+      }
+
+      function renderLiveStatus() {
+        els.sseDot.className = "dot ok";
+        els.sseText.removeAttribute("title");
+        renderAsyncState(els.sseText, "ready", "SSE live");
+      }
+
+      function renderLiveSnapshot(snap) {
+        renderSnapshot(snap);
+        renderLiveStatus();
       }
 
       function renderLogs() {
@@ -863,8 +905,7 @@ export function renderDashboardClient(): string {
         const es = new EventSource(withTokenQuery("/api/events"));
         activeEventSource = es;
         es.onopen = () => {
-          els.sseDot.className = "dot ok";
-          renderAsyncState(els.sseText, "ready", "SSE live");
+          renderLiveStatus();
         };
         es.onerror = () => {
           els.sseDot.className = "dot warn";
@@ -878,7 +919,7 @@ export function renderDashboardClient(): string {
         es.addEventListener("status", (e) => {
           try {
             const snapshot = JSON.parse(e.data);
-            renderSnapshot(snapshot);
+            renderLiveSnapshot(snapshot);
           } catch {
             els.sseDot.className = "dot warn";
             renderAsyncState(els.sseText, "error", "Ignored invalid live status update.");
