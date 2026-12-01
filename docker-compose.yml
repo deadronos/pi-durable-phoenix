@@ -20,6 +20,9 @@ services:
     ports:
       # Bound to localhost only by default; use docker-compose.tailscale.yml for private Tailnet HTTPS.
       - "127.0.0.1:3030:3030"
+      # Shared desktop VNC (#78): authenticated with the generated rfbauth file, but still a full
+      # takeover surface for a container that has bash + sudo — loopback only by default.
+      - "127.0.0.1:5900:5900"
     volumes:
       # Blue/Green agent slots, SQLite state, and optional data/init.sh
       - phoenix_runtime:/app/runtime

@@ -1,0 +1,400 @@
+import { spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  buildBrowserArgs,
+  buildX11VncArgs,
+  buildXvfbArgs,
+  type DesktopAction,
+  type DesktopConfig,
+  desktopDisplay,
+  formatDesktopAction,
+} from "@pi-phoenix/core";
+
+/**
+ * Headless desktop process manager (#78).
+ *
+ * Starts Xvfb → fluxbox → x11vnc → (optionally) the browser on first use, keeps them alive for the
+ * life of the process, and records every synthetic input action as one JSONL line. Commands are
+ * injected (`run`) so the whole sequence is testable without X.
+ */
+
+export type DesktopRunResult = { code: number; stdout: string; stderr: string };
+export type DesktopRunner = (
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv,
+) => Promise<DesktopRunResult>;
+
+export type DesktopStatus = {
+  enabled: boolean;
+  running: boolean;
+  display: string;
+  geometry: string;
+  vnc: { enabled: boolean; port: number; bind: string; passwordFile: string | null };
+  persist: boolean;
+  profileDir: string;
+  browserRunning: boolean;
+  /** Why the desktop is not running, when that is a decision rather than a failure. */
+  reason?: string;
+};
+
+export type DesktopInputAction = {
+  action: "move" | "click" | "type" | "key" | "scroll" | "launch_browser" | "start" | "stop";
+  x?: number;
+  y?: number;
+  button?: number;
+  text?: string;
+  key?: string;
+  direction?: "up" | "down";
+  amount?: number;
+  url?: string;
+};
+
+export interface DesktopDeps {
+  config: () => DesktopConfig;
+  /** Runtime data dir — holds the action log and the generated VNC password file. */
+  dataDir: string;
+  run?: DesktopRunner;
+  /** Daemon launcher (Xvfb/fluxbox/x11vnc/browser). Injected in tests; real `spawn` otherwise. */
+  spawnDaemon?: (command: string, args: string[], env: NodeJS.ProcessEnv) => boolean;
+  now?: () => Date;
+  log?: (line: string) => void;
+}
+
+export interface Desktop {
+  status(): Promise<DesktopStatus>;
+  ensureStarted(): Promise<DesktopStatus>;
+  screenshot(): Promise<
+    { ok: true; data: string; mimeType: string; note: string } | { ok: false; error: string }
+  >;
+  input(action: DesktopInputAction): Promise<{ ok: boolean; message: string }>;
+  stop(): Promise<void>;
+}
+
+const START_TIMEOUT_MS = 10_000;
+const POLL_MS = 150;
+
+function defaultRunner(): DesktopRunner {
+  return (command, args, env) =>
+    new Promise((resolve) => {
+      const child = spawn(command, args, {
+        env: { ...process.env, ...env },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout?.on("data", (chunk: Buffer) => {
+        stdout += chunk.toString("utf8");
+      });
+      child.stderr?.on("data", (chunk: Buffer) => {
+        stderr += chunk.toString("utf8");
+      });
+      child.on("error", (err) => resolve({ code: 127, stdout, stderr: `${stderr}${String(err)}` }));
+      child.on("close", (code) => resolve({ code: code ?? 0, stdout, stderr }));
+    });
+}
+
+/** Fire-and-forget daemon start: `setsid … < /dev/null` in shell terms. */
+function spawnDetached(command: string, args: string[], env: NodeJS.ProcessEnv): boolean {
+  try {
+    const child = spawn(command, args, {
+      env: { ...process.env, ...env },
+      detached: true,
+      stdio: "ignore",
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function createDesktop(deps: DesktopDeps): Desktop {
+  const run = deps.run ?? defaultRunner();
+  const spawnDaemon = deps.spawnDaemon ?? spawnDetached;
+  const now = deps.now ?? (() => new Date());
+  const log = deps.log ?? (() => {});
+  const stateDir = join(deps.dataDir, "desktop");
+  const passFile = join(stateDir, "vnc.pass");
+  const actionLogPath = join(stateDir, "desktop-actions.jsonl");
+  const screenshotPath = join(stateDir, "screen.png");
+  let started = false;
+  let browserRunning = false;
+
+  function record(action: DesktopAction): void {
+    try {
+      mkdirSync(stateDir, { recursive: true });
+      writeFileSync(actionLogPath, formatDesktopAction(action), { flag: "a" });
+    } catch (err) {
+      log(`[desktop] action log write failed: ${String(err)}`);
+    }
+  }
+
+  async function activeWindow(env: NodeJS.ProcessEnv): Promise<string | undefined> {
+    const result = await run("xdotool", ["getactivewindow", "getwindowname"], env);
+    const title = result.stdout.trim();
+    return result.code === 0 && title !== "" ? title : undefined;
+  }
+
+  async function displayReady(env: NodeJS.ProcessEnv): Promise<boolean> {
+    const result = await run("xdpyinfo", [], env);
+    return result.code === 0;
+  }
+
+  async function ensurePasswordFile(config: DesktopConfig): Promise<string | null> {
+    if (!config.vnc.enabled) return null;
+    mkdirSync(stateDir, { recursive: true });
+    if (!existsSync(passFile)) {
+      // x11vnc needs its own hashed file. Generate it synchronously (awaited) — starting the server
+      // against a not-yet-written file is the classic way to end up with an unauthenticated VNC.
+      const stored = await run("x11vnc", ["-storepasswd", randomPassword(), passFile]);
+      if (stored.code !== 0 || !existsSync(passFile)) {
+        log(`[desktop] could not generate a VNC password file: ${stored.stderr.trim()}`);
+        return null;
+      }
+    }
+    try {
+      chmodSync(passFile, 0o600);
+    } catch {
+      // Best effort; the file lives on the runtime volume.
+    }
+    return passFile;
+  }
+
+  async function ensureStarted(): Promise<DesktopStatus> {
+    const config = deps.config();
+    const base = await baseStatus(config);
+    if (!config.enabled) {
+      return { ...base, reason: "desktop.enabled is false in phoenix.config.json" };
+    }
+    if (started && (await displayReady({ DISPLAY: desktopDisplay(config) }))) {
+      return { ...base, running: true };
+    }
+
+    const env = { DISPLAY: desktopDisplay(config) };
+    try {
+      if (!config.persist) {
+        // Disposable mode: no cookies, no logins, nothing to leak between tasks.
+        rmSync(config.profileDir, { recursive: true, force: true });
+      }
+      mkdirSync(config.profileDir, { recursive: true });
+    } catch (err) {
+      return {
+        ...base,
+        reason: `browser profile directory ${config.profileDir} is not writable: ${String(err)}`,
+      };
+    }
+
+    if (!(await displayReady(env))) {
+      const x11 = "/tmp/.X11-unix";
+      if (!existsSync(x11)) {
+        // Xvfb cannot create this as non-root; the image pre-creates it, this is the fallback.
+        await run("sudo", ["mkdir", "-p", x11]);
+        await run("sudo", ["chmod", "1777", x11]);
+      }
+      if (!spawnDaemon("Xvfb", buildXvfbArgs(config), env)) {
+        return { ...base, reason: "failed to spawn Xvfb" };
+      }
+      const deadline = Date.now() + START_TIMEOUT_MS;
+      while (Date.now() < deadline && !(await displayReady(env))) {
+        await sleep(POLL_MS);
+      }
+      if (!(await displayReady(env))) return { ...base, reason: "Xvfb did not become ready" };
+    }
+
+    // A window manager is required for focus and for click-to-raise; without it clicks land on the
+    // wrong window and keyboard input has nowhere to go.
+    spawnDaemon("fluxbox", [], env);
+
+    const pass = await ensurePasswordFile(config);
+    if (config.vnc.enabled && pass !== null) {
+      spawnDaemon("x11vnc", buildX11VncArgs(config, pass), env);
+    }
+
+    if (config.autoStartBrowser && !browserRunning) {
+      browserRunning = spawnDaemon(config.browser, buildBrowserArgs(config), env);
+    }
+
+    started = true;
+    record({ ts: now().toISOString(), action: "start" });
+    return { ...(await baseStatus(config)), running: true };
+  }
+
+  async function baseStatus(config: DesktopConfig): Promise<DesktopStatus> {
+    return {
+      enabled: config.enabled,
+      running: started,
+      display: desktopDisplay(config),
+      geometry: config.geometry,
+      vnc: {
+        enabled: config.vnc.enabled,
+        port: config.vnc.port,
+        bind: config.vnc.bind,
+        passwordFile: config.vnc.enabled && existsSync(passFile) ? passFile : null,
+      },
+      persist: config.persist,
+      profileDir: config.profileDir,
+      browserRunning,
+    };
+  }
+
+  async function screenshot(): Promise<
+    { ok: true; data: string; mimeType: string; note: string } | { ok: false; error: string }
+  > {
+    const config = deps.config();
+    const current = await ensureStarted();
+    if (!current.running) return { ok: false, error: current.reason ?? "desktop is not running" };
+
+    const env = { DISPLAY: desktopDisplay(config) };
+    rmSync(screenshotPath, { force: true });
+    const shot = await run("scrot", ["-o", screenshotPath], env);
+    if (shot.code !== 0 || !existsSync(screenshotPath)) {
+      return {
+        ok: false,
+        error: `scrot failed (${shot.code}): ${shot.stderr.trim() || shot.stdout.trim()}`,
+      };
+    }
+    const bytes = readFileSync(screenshotPath);
+    if (bytes.byteLength > config.screenshotMaxBytes) {
+      return {
+        ok: false,
+        error: `screenshot is ${bytes.byteLength} bytes, over desktop.screenshotMaxBytes (${config.screenshotMaxBytes})`,
+      };
+    }
+    return {
+      ok: true,
+      data: bytes.toString("base64"),
+      mimeType: "image/png",
+      note: `${bytes.byteLength} bytes · display ${desktopDisplay(config)} · ${config.geometry}`,
+    };
+  }
+
+  async function input(action: DesktopInputAction): Promise<{ ok: boolean; message: string }> {
+    const config = deps.config();
+    const env = { DISPLAY: desktopDisplay(config) };
+    if (action.action === "stop") {
+      await stop();
+      record({ ts: now().toISOString(), action: "stop" });
+      return { ok: true, message: "desktop stopped (processes keep their own lifetime)" };
+    }
+    const current = await ensureStarted();
+    if (!current.running) return { ok: false, message: current.reason ?? "desktop is not running" };
+
+    const window = await activeWindow(env);
+    const stamp = now().toISOString();
+    const settle = () => sleep(config.inputSettleMs);
+
+    switch (action.action) {
+      case "move": {
+        if (action.x === undefined || action.y === undefined) {
+          return { ok: false, message: "move needs x and y" };
+        }
+        const result = await run("xdotool", ["mousemove", String(action.x), String(action.y)], env);
+        record({ ts: stamp, action: "move", x: action.x, y: action.y, window });
+        await settle();
+        return {
+          ok: result.code === 0,
+          message: result.stderr.trim() || `moved to ${action.x},${action.y}`,
+        };
+      }
+      case "click": {
+        if (action.x === undefined || action.y === undefined) {
+          return { ok: false, message: "click needs x and y" };
+        }
+        const button = action.button ?? 1;
+        await run("xdotool", ["mousemove", String(action.x), String(action.y)], env);
+        const result = await run("xdotool", ["click", String(button)], env);
+        record({ ts: stamp, action: "click", x: action.x, y: action.y, button, window });
+        await settle();
+        return {
+          ok: result.code === 0,
+          message: result.stderr.trim() || `clicked ${button} at ${action.x},${action.y}`,
+        };
+      }
+      case "type": {
+        if (action.text === undefined) return { ok: false, message: "type needs text" };
+        const result = await run("xdotool", ["type", "--delay", "12", action.text], env);
+        record({ ts: stamp, action: "type", text: action.text, window });
+        await settle();
+        return {
+          ok: result.code === 0,
+          message: result.stderr.trim() || `typed ${action.text.length} characters`,
+        };
+      }
+      case "key": {
+        if (action.key === undefined)
+          return { ok: false, message: "key needs a keysym, e.g. Return or ctrl+l" };
+        const result = await run("xdotool", ["key", action.key], env);
+        record({ ts: stamp, action: "key", key: action.key, window });
+        await settle();
+        return { ok: result.code === 0, message: result.stderr.trim() || `pressed ${action.key}` };
+      }
+      case "scroll": {
+        const direction = action.direction ?? "down";
+        const amount = Math.max(1, Math.min(20, action.amount ?? 3));
+        const button = direction === "up" ? 4 : 5;
+        const result = await run(
+          "xdotool",
+          ["click", "--repeat", String(amount), String(button)],
+          env,
+        );
+        record({ ts: stamp, action: "scroll", direction, amount, window });
+        await settle();
+        return {
+          ok: result.code === 0,
+          message: result.stderr.trim() || `scrolled ${direction} ${amount}`,
+        };
+      }
+      case "launch_browser": {
+        browserRunning = spawnDaemon(config.browser, buildBrowserArgs(config, action.url), env);
+        record({ ts: stamp, action: "launch_browser", url: action.url, window });
+        await settle();
+        return {
+          ok: browserRunning,
+          message: browserRunning
+            ? `launched ${config.browser}${action.url === undefined ? "" : ` at ${action.url}`} (profile: ${config.profileDir})`
+            : `failed to launch ${config.browser}`,
+        };
+      }
+      case "start": {
+        record({ ts: stamp, action: "start" });
+        return { ok: true, message: `desktop started on ${desktopDisplay(config)}` };
+      }
+      default:
+        return { ok: false, message: `unknown action ${String(action.action)}` };
+    }
+  }
+
+  async function stop(): Promise<void> {
+    started = false;
+    browserRunning = false;
+    // The X server and VNC server are detached daemons; `pkill` is the honest way to stop them
+    // without tracking pids across restarts.
+    await run("pkill", ["-f", `Xvfb ${desktopDisplay(deps.config())}`]);
+    await run("pkill", ["-f", "x11vnc"]);
+    await run("pkill", ["-f", "fluxbox"]);
+  }
+
+  async function inspect(): Promise<DesktopStatus> {
+    const config = deps.config();
+    const base = await baseStatus(config);
+    const running = config.enabled && (await displayReady({ DISPLAY: desktopDisplay(config) }));
+    return {
+      ...base,
+      running,
+      reason: config.enabled ? undefined : "desktop.enabled is false in phoenix.config.json",
+    };
+  }
+
+  return { status: inspect, ensureStarted, screenshot, input, stop };
+}
+
+function randomPassword(): string {
+  const alphabet = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => alphabet[byte % alphabet.length]).join("");
+}

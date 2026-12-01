@@ -3,6 +3,11 @@
 #
 # Exposes the Watchdog Dashboard ONLY on your private Tailnet over HTTPS
 # (https://pi-phoenix.<your-tailnet>.ts.net) with zero host ports published.
+#
+# The shared desktop (#78) is a raw TCP VNC service, so it cannot ride on `tailscale serve`.
+# With this overlay the container has no published ports at all: reach VNC by running
+#   tailscale serve --tcp 5900 tcp://127.0.0.1:5900
+# on the host (or tunnel it over ssh) — do not publish 5900 to a LAN interface.
 services:
   tailscale:
     image: tailscale/tailscale:stable

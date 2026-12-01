@@ -7,6 +7,7 @@ import {
 } from "@pi-phoenix/core";
 import { customExtensions } from "./custom/index.ts";
 import { createPhoenixExtension, type PhoenixExtensionOptions } from "./lifecycle.ts";
+import { createDesktopExtension } from "./desktop.ts";
 
 /**
  * Compile a tool policy into upstream's flags: `without` drops registrations, `defer` marks them
@@ -55,6 +56,7 @@ export function buildPhoenixRegistry(
   const extensions = [
     CodingTools,
     createPhoenixExtension(options),
+    createDesktopExtension({ configStore: options.configStore, dataDir: options.dataDir }),
     ...extraExtensions,
     ...customExtensions,
   ];

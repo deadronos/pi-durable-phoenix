@@ -124,6 +124,8 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
       toolName.startsWith("cron_") ||
       toolName.startsWith("subagent_") ||
       toolName.startsWith("memory_") ||
+      // A guest who can drive the shared desktop can read the owner's persisted browser session.
+      toolName.startsWith("desktop_") ||
       toolName === "skill_invoke" ||
       toolName === "skill_drafts") &&
     role !== "owner"

@@ -83,6 +83,73 @@ readiness.
 - Slots carry `AGENTS.md` + `docs/` + `scripts/` and a `docs:check` script in their root `package.json`, so a self-editing agent can read the guidance and validate its own doc updates before `phoenix_request_swap`.
 - Regression guard: `packages/watchdog/test/bootstrap.test.ts` asserts both the seeded slot contents and the `COPY` lines in the `Dockerfile`. Adding a new root-level doc or script means adding it in three places: `Dockerfile`, `seedSlot()`, and that test.
 
+## Shared Headless Desktop (#78)
+
+The image ships a headless X11 desktop with a browser so the agent can use GUI-only applications and
+so the owner can watch or take over. Everything is lazy: nothing starts until `desktop_input` is used.
+
+| Piece      | Choice                               | Why                                                                          |
+| ---------- | ------------------------------------ | ---------------------------------------------------------------------------- |
+| Server     | `Xvfb :99`, `-nolisten tcp`          | X never touches the network; VNC is the only remote path                     |
+| WM         | `fluxbox`                            | Without a window manager clicks land on the wrong window and keys go nowhere |
+| Input      | `xdotool`                            | Click/type/key/scroll work; **drag does not** (see #78)                      |
+| Screenshot | `scrot` → PNG                        | ~1.4k image tokens at 1280x800; cost is iteration count, not pixels          |
+| Remote     | `x11vnc` with `-rfbauth`             | Never unauthenticated; password file is generated on first start             |
+| Browser    | `chromium` with a persistent profile | `--no-sandbox` is required (no user namespaces in this container)            |
+
+### Enabling it
+
+`phoenix.config.json` → `desktop: { enabled: true }`. That is a **runtime** flag: no rebuild, no swap.
+`desktop.persist` (default **true**) keeps the Chromium profile — cookies, logins, 2FA-passed sessions
+— at `/home/phoenix/desktop/chromium` on the persisted `phoenix_home` volume, so the owner can log in
+by hand once over VNC and the agent can reuse that session. Set `persist: false` for a disposable
+desktop that wipes the profile on every start.
+
+**This is a real tradeoff, not a freebie:** a persisted session plus an agent that reads untrusted web
+content means a hostile page is one rendered "click Approve" away from acting inside a logged-in
+session. The mitigations in place are the owner-only `desktop_*` tools (guests must never see the
+owner's inbox), the #61 fence on browser output, and VNC bound to loopback. What is _not_ mitigated:
+the agent itself can still be talked into clicking something. Treat the desktop as the owner's hands,
+not as a sandbox.
+
+### Connecting over VNC
+
+`docker-compose.yml` publishes `127.0.0.1:5900`. From the host:
+
+```bash
+ssh -L 5900:127.0.0.1:5900 <host>          # or: tailscale serve --tcp 5900 tcp://127.0.0.1:5900
+vncviewer 127.0.0.1:5900                   # password: /app/runtime/data/desktop/vnc.pass
+```
+
+The password file is generated on first start (`x11vnc -storepasswd`, mode 0600) on the runtime
+volume. Read it with `sudo cat /app/runtime/data/desktop/vnc.pass`… it is hashed, so if it is lost,
+delete it and restart the desktop to regenerate. The Tailscale overlay publishes no ports at all;
+use `tailscale serve --tcp` there.
+
+Every synthetic input action appends one JSONL line to
+`/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, text, and the
+frontmost window title), so "what did it click last night" has an answer.
+
+### Changing the image or the port: how that request actually travels
+
+The desktop needs two things this container cannot give itself — apt packages and a published port.
+Both live outside `packages/agent`, so a **swap is not enough**; the path is:
+
+1. Commit the `Dockerfile` / `deploy/apt-packages.txt` / `docker-compose.yml` change, push, merge to
+   `main`.
+2. Call `phoenix_request_rebuild({ ref: "<40-char sha>" })`. This writes a request to the file-based
+   broker queue (`/app/runtime/broker`, the bind-mounted `./.phoenix-broker`).
+3. The owner approves it in Telegram; the host-side `deploy/host-deploy-broker.ts` then, in the host
+   checkout of this repo: verifies the SHA is an ancestor of `origin/main`, requires a **clean**
+   working tree, ff-merges, runs `docker compose build phoenix`, then
+   `docker compose up -d --no-build --force-recreate phoenix`.
+4. Because the broker runs `docker compose` **in this repo**, a committed `ports:`/`environment:`/
+   `volumes:` change is applied by that same run — that is how the 5900 mapping arrives. There is no
+   separate overlay to request; the compose file _is_ the overlay.
+
+Volumes survive a rebuild, so the browser profile and the VNC password persist across it. Slots
+survive too: the rebuilt image changes `/app`, not the live slot, so agent code still arrives by swap.
+
 ## What Slot Preflight Covers (#63)
 
 `phoenix_preflight` (and the pre-check inside `phoenix_request_swap`) runs `pnpm -r typecheck`,

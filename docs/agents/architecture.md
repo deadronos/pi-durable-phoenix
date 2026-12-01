@@ -217,6 +217,22 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## Shared headless desktop (#78)
+
+`packages/core/src/desktop.ts` holds policy and command shapes; `packages/agent/src/desktop.ts` owns
+the process lifecycle (`Xvfb` → `fluxbox` → `x11vnc` → browser, started lazily on first use) and the
+JSONL action log; `packages/agent/src/tools/desktop.ts` exposes `desktop_status`,
+`desktop_screenshot` and `desktop_input`.
+
+Two invariants worth keeping:
+
+- **Processes are injected.** The manager takes `run` and `spawnDaemon`, so the whole start sequence
+  and every input action is unit-testable without X, and the tests assert the VNC password file
+  exists _before_ the server starts.
+- **Owner-only.** `roles.ts` gates `desktop_*`: a guest who can screenshot a persisted browser
+  session can read the owner's mail. The browser profile lives under the persisted home volume, which
+  is what makes "log in once, reuse the session" work — and what makes the gate non-negotiable.
+
 ## Untrusted content (#61)
 
 Tool output that came from outside this process — a fetched page, an MCP server, `curl` inside bash — is
