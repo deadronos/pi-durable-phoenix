@@ -282,10 +282,11 @@ describe("desktop lifecycle (#78)", () => {
       );
       assert.match(launcher, /chromium\.desktop/, "the dock starts with the browser");
 
-      // A human rearranging the dock must survive the next start.
+      // A human rearranging the dock must survive the next start (seeding is marker-based).
       writeFileSync(panelXml, "<!-- custom -->");
       await h.desktop.ensureStarted();
       assert.equal(readFileSync(panelXml, "utf8"), "<!-- custom -->", "existing layout is kept");
+      assert.equal(existsSync(join(home, ".config", "xfce4", ".phoenix-panel-seeded")), true);
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
