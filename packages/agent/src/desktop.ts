@@ -208,6 +208,11 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     // A window manager is required for focus and for click-to-raise; without it clicks land on the
     // wrong window and keyboard input has nowhere to go.
     spawnDaemon("fluxbox", [], env);
+    // fluxbox's compiled default root command is `fbsetbg -l`, which pops a modal xmessage dialog
+    // ("Something went wrong while setting the wallpaper") because no wallpaper setter is installed.
+    // Left alone it sits over the desktop and burns vision tokens on every screenshot.
+    await sleep(400);
+    await run("pkill", ["-x", "xmessage"]);
 
     const pass = await ensurePasswordFile(config);
     if (config.vnc.enabled && pass !== null) {
@@ -360,7 +365,7 @@ export function createDesktop(deps: DesktopDeps): Desktop {
         };
       }
       case "start": {
-        record({ ts: stamp, action: "start" });
+        // ensureStarted() already logged this action; logging again would double every start.
         return { ok: true, message: `desktop started on ${desktopDisplay(config)}` };
       }
       default:
@@ -373,9 +378,11 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     browserRunning = false;
     // The X server and VNC server are detached daemons; `pkill` is the honest way to stop them
     // without tracking pids across restarts.
-    await run("pkill", ["-f", `Xvfb ${desktopDisplay(deps.config())}`]);
-    await run("pkill", ["-f", "x11vnc"]);
-    await run("pkill", ["-f", "fluxbox"]);
+    // `-x` matches the process name exactly: `pkill -f x11vnc` would also kill any shell whose
+    // command line merely mentions x11vnc, including the agent's own bash calls.
+    await run("pkill", ["-x", "Xvfb"]);
+    await run("pkill", ["-x", "x11vnc"]);
+    await run("pkill", ["-x", "fluxbox"]);
   }
 
   async function inspect(): Promise<DesktopStatus> {
