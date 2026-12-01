@@ -67,6 +67,8 @@ export interface SessionManagerOptions {
   defaultModel: SessionModelRef | null;
   /** cwd handed to subagent conversations (normally the staging slot). */
   stagingDir: string;
+  /** Injectable clock (tests use a fake one); defaults to `Date.now`. */
+  now?: () => number;
 }
 
 /** A browser-owned chat: its own conversation, but no durable task and no submission. */
@@ -444,6 +446,7 @@ export class SessionManager {
   private readonly maxConcurrent: number;
   private readonly retention: () => SessionRetentionConfig;
   private readonly compactionThresholdTokens: number;
+  private readonly clock: () => number;
 
   constructor(options: SessionManagerOptions) {
     this.harness = options.harness;
@@ -456,6 +459,37 @@ export class SessionManager {
     this.maxConcurrent = options.maxConcurrent ?? 3;
     this.retention = options.retention ?? (() => DEFAULT_SESSION_RETENTION);
     this.compactionThresholdTokens = options.compactionThresholdTokens ?? 20_000;
+    this.clock = options.now ?? (() => Date.now());
+  }
+
+  /**
+   * Record activity for the session that owns `conversationId` (#126), and renew its write lease.
+   *
+   * `delta` moves the in-flight tool counter: `1` when a tool starts, `-1` when it finishes (the
+   * `afterTool` hook runs for error results too). A `delta` of `0` only stamps liveness — that is
+   * what a model message does.
+   *
+   * Why this exists: `state` and `updatedAt` only move on lifecycle transitions, so a run that never
+   * settles is frozen at `running` and looks exactly like healthy long work. Why the lease renews
+   * here: `LEASE_TTL_MS` used to be written once at run start with no renewal, so any run longer than
+   * two minutes silently lost the staging write lease while it was still writing (#126 finding c).
+   */
+  async noteActivity(conversationId: ConversationId, delta: 0 | 1 | -1 = 0): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const record = Object.values(doc.sessions).find(
+        (row) => row.conversationId === conversationId,
+      );
+      if (record === undefined) return;
+      const now = this.clock();
+      record.lastActivityAt = now;
+      if (delta !== 0) record.inFlightTools = Math.max(0, (record.inFlightTools ?? 0) + delta);
+      const lease = await tx.doc(SessionLeaseDoc);
+      if (lease.lease.holder === record.key) {
+        lease.lease.renewedAt = now;
+        lease.lease.expiresAt = now + LEASE_TTL_MS;
+      }
+    }, BACKGROUND_CONTEXT);
   }
 
   private async readAll(): Promise<Record<string, SessionRecord>> {
@@ -538,6 +572,8 @@ export class SessionManager {
       costUsd: 0,
       costKnown: true,
       turns: 0,
+      lastActivityAt: now,
+      inFlightTools: 0,
     };
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
@@ -602,6 +638,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[key] = record;
       return record;
@@ -663,6 +701,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[key] = record;
       return record;
@@ -779,6 +819,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[WORKER_SESSION_KEY] = record;
       return record;
@@ -821,6 +863,8 @@ export class SessionManager {
         usdBudget: input.usdBudget ?? null,
         maxTurns: input.maxTurns ?? null,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
         lastSummary: null,
         lastError: null,
         updatedAt: now,

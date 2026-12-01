@@ -98,6 +98,7 @@ import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
+import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
 import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
@@ -224,6 +225,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  /** Activity bookkeeping for the session owning a conversation (#126). */
+  noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
   toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
   toolUsage(): Promise<string | null>;
@@ -539,6 +542,11 @@ export async function createPhoenixRuntime(
   });
 
   const skillsExtension = createSkillsExtension(getSkillManager);
+  // Session liveness (#126): bound to the SessionManager once it exists, like `sessionsProxy`.
+  let sessionActivityRef: SessionActivityApi | undefined;
+  const sessionActivityExtension = createSessionActivityExtension({
+    api: () => sessionActivityRef,
+  });
 
   let codemodeSandbox: CodemodeSandbox | undefined;
   const extraExtensions: Extension[] = [
@@ -551,6 +559,7 @@ export async function createPhoenixRuntime(
     untrusted.extension,
     toolSearchExt,
     approvalExt,
+    sessionActivityExtension,
   ];
   if (initialBehavior.codemode?.enabled) {
     const mb = initialBehavior.codemode.memoryLimitMb ?? 256;
@@ -722,6 +731,7 @@ export async function createPhoenixRuntime(
       modelId: initialBehavior.model.modelId,
     },
     stagingDir: config.stagingDir,
+    ...(options.now === undefined ? {} : { now: options.now }),
     retention: () => {
       const retention = configStore.get().sessions?.retention;
       if (retention === undefined) return DEFAULT_SESSION_RETENTION;
@@ -734,6 +744,10 @@ export async function createPhoenixRuntime(
     },
   });
   sessionManagerRef = sessionManager;
+  sessionActivityRef = {
+    noteTool: async (conversationId, delta) => sessionManager.noteActivity(conversationId, delta),
+    noteMessage: async (conversationId) => sessionManager.noteActivity(conversationId),
+  };
   const root = await harness.root(BACKGROUND_CONTEXT, {
     agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
   });
@@ -1208,6 +1222,10 @@ export async function createPhoenixRuntime(
 
     pruneSessions(pruneOptions) {
       return sessionManager.pruneSessions(pruneOptions);
+    },
+
+    noteSessionActivity(conversationId, delta) {
+      return sessionManager.noteActivity(conversationId, delta ?? 0);
     },
 
     thinking() {

@@ -73,7 +73,33 @@ export type SessionRecord = {
   /** False when the provider reports no pricing (cost stays 0) — budgets must not fail then. */
   costKnown: boolean;
   turns: number;
+  /**
+   * Liveness signal (#126): the last time this session did something observable — a tool started
+   * or finished, or the model produced a message. Written far more often than `updatedAt`, which
+   * only moves on lifecycle transitions; that is why a wedged session used to look healthy.
+   *
+   * Optional so rows written before #126 stay readable: read it through `sessionActivityAt()`,
+   * which falls back to `updatedAt`.
+   */
+  lastActivityAt?: number;
+  /**
+   * Tool calls that have started and not finished yet (#126). The supervisor never nudges while
+   * this is above zero: a 900 s `pnpm test` is work, not a hang. Read via `sessionInFlightTools()`.
+   */
+  inFlightTools?: number;
 };
+
+/** `lastActivityAt`, falling back to `updatedAt` for rows written before #126. */
+export function sessionActivityAt(
+  record: Pick<SessionRecord, "lastActivityAt" | "updatedAt">,
+): number {
+  return record.lastActivityAt ?? record.updatedAt;
+}
+
+/** In-flight tool count of a row written before #126 counts as zero. */
+export function sessionInFlightTools(record: Pick<SessionRecord, "inFlightTools">): number {
+  return record.inFlightTools ?? 0;
+}
 
 export const SessionsDoc = defineDoc<{
   sessions: Record<string, SessionRecord>;
