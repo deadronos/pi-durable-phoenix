@@ -88,6 +88,7 @@ import {
 import {
   ApprovalManager,
   type ApprovalRequest,
+  ApprovalsDoc,
   createApprovalExtension,
   type PendingApproval,
 } from "./approvals.ts";
@@ -776,6 +777,11 @@ export async function createPhoenixRuntime(
   }
 
   cronManager = new CronManager(harness, cronBundle.cronTask);
+  // Materialize the approvals document at boot: `observeDoc()` cannot watch a document that does
+  // not exist yet, and the Control UI streams its pending approvals (#112).
+  await harness.commit(async (tx) => {
+    await tx.doc(ApprovalsDoc);
+  }, BACKGROUND_CONTEXT);
   await approvalManager.start();
   harness.resume();
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);

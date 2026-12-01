@@ -3,11 +3,12 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { LiveDoc } from "@earendil-works/pi-durable";
+import { LiveDoc, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { MAIN_SESSION_KEY, SessionsDoc, WORKER_SESSION_KEY } from "@pi-phoenix/core";
+import { ApprovalsDoc } from "../src/approvals.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function scenario(t: TestContext) {
@@ -165,3 +166,155 @@ it(
     assert.doesNotMatch(committed, /sample-private-credential-1234/);
   },
 );
+
+type ApprovalSeed = { taskId: number; requestId: string };
+
+async function seedSleepingTools(
+  runtime: Awaited<ReturnType<ReturnType<typeof scenario>["open"]>>,
+  seeds: { conversationId: number; callId: string; approval: ApprovalSeed; summary: string }[],
+) {
+  await runtime.harness.commit(async (tx) => {
+    const approvals = await tx.doc(ApprovalsDoc);
+    for (const seed of seeds) {
+      const live = await tx.doc(LiveDoc, seed.conversationId as never);
+      live.tools = [
+        {
+          callId: seed.callId,
+          name: "bash",
+          status: "sleeping",
+          taskId: seed.approval.taskId as never,
+        },
+      ];
+      approvals.pending[seed.approval.requestId] = {
+        requestId: seed.approval.requestId,
+        taskId: seed.approval.taskId as never,
+        signalKey: seed.approval.requestId,
+        toolName: "bash",
+        summary: seed.summary,
+        expiresAt: Date.now() + 60_000,
+        createdAt: Date.now(),
+        notified: true,
+      };
+    }
+  }, BACKGROUND_CONTEXT);
+}
+
+/** Collect `session` frames until `predicate` holds for the latest one. */
+function sessionFrames(
+  runtime: Awaited<ReturnType<ReturnType<typeof scenario>["open"]>>,
+  key: string,
+) {
+  const frames: { status: string; approvals: { requestId: string }[] }[] = [];
+  const waiters: (() => void)[] = [];
+  let detach: (() => void) | undefined;
+  const ready = runtime
+    .controlUiObserve(key, {
+      emit(event) {
+        if (event.type !== "session") return;
+        frames.push(
+          event.data.live as unknown as { status: string; approvals: { requestId: string }[] },
+        );
+        for (const waiter of waiters.splice(0)) waiter();
+      },
+      end: () => undefined,
+    })
+    .then((value) => {
+      detach = value;
+    });
+  return {
+    ready,
+    frames,
+    stop: () => detach?.(),
+    async until(predicate: () => boolean, what: string): Promise<void> {
+      const deadline = Date.now() + 5_000;
+      while (!predicate()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+          setTimeout(resolve, 50);
+        });
+      }
+    },
+  };
+}
+
+it("projects only the selected conversation's approvals", async (t) => {
+  const { open } = scenario(t);
+  const runtime = await open();
+  t.after(() => runtime.close());
+  const chat = await runtime.createChatSession({ title: "Other work" });
+  await seedSleepingTools(runtime, [
+    {
+      conversationId: ROOT_CONVERSATION_ID,
+      callId: "root-call",
+      approval: { taskId: 901, requestId: "root-req" },
+      summary: "root command",
+    },
+    {
+      conversationId: chat.conversationId,
+      callId: "chat-call",
+      approval: { taskId: 902, requestId: "chat-req" },
+      summary: "chat command",
+    },
+  ]);
+
+  const main = sessionFrames(runtime, MAIN_SESSION_KEY);
+  t.after(main.stop);
+  await main.ready;
+  await main.until(() => main.frames.length > 0, "the first session frame");
+  const latest = main.frames.at(-1)!;
+  assert.equal(latest.status, "approval");
+  assert.deepEqual(
+    latest.approvals?.map(({ requestId }) => requestId),
+    ["root-req"],
+    "another conversation's approval is not actionable here",
+  );
+
+  const other = sessionFrames(runtime, chat.key);
+  t.after(other.stop);
+  await other.ready;
+  await other.until(() => other.frames.length > 0, "the chat frame");
+  assert.deepEqual(
+    other.frames.at(-1)!.approvals?.map(({ requestId }) => requestId),
+    ["chat-req"],
+  );
+});
+
+it("streams an approval that arrives while the view is open", { timeout: 10_000 }, async (t) => {
+  const { open } = scenario(t);
+  const runtime = await open();
+  t.after(() => runtime.close());
+  await runtime.harness.commit(async (tx) => {
+    const live = await tx.doc(LiveDoc, ROOT_CONVERSATION_ID);
+    live.tools = [{ callId: "root-call", name: "bash", status: "sleeping", taskId: 901 as never }];
+  }, BACKGROUND_CONTEXT);
+
+  const stream = sessionFrames(runtime, MAIN_SESSION_KEY);
+  t.after(stream.stop);
+  await stream.ready;
+  await stream.until(
+    () => stream.frames.some((frame) => frame.status === "waiting"),
+    "the sleeping tool frame",
+  );
+  assert.equal(stream.frames.at(-1)!.approvals, undefined);
+
+  await runtime.harness.commit(async (tx) => {
+    const approvals = await tx.doc(ApprovalsDoc);
+    approvals.pending["root-req"] = {
+      requestId: "root-req",
+      taskId: 901 as never,
+      signalKey: "root-req",
+      toolName: "bash",
+      summary: "rm -rf /tmp/scratch",
+      expiresAt: Date.now() + 60_000,
+      createdAt: Date.now(),
+      notified: true,
+    };
+  }, BACKGROUND_CONTEXT);
+
+  await stream.until(
+    () => stream.frames.at(-1)?.approvals?.length === 1,
+    "the approval frame, observed rather than polled",
+  );
+  assert.equal(stream.frames.at(-1)!.status, "approval");
+});
