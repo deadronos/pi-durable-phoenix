@@ -56,7 +56,8 @@ describe("formatLiveStatus live progress", () => {
 
   it("prefers the approval prompt over tool output", () => {
     const text = formatLiveStatus(liveWithTool({ name: "bash", status: "sleeping" }));
-    assert.equal(text, "🔐 Waiting for approval on `bash` (turn 1)...");
+    // No backticks: Telegram renders them literally (no parse_mode) — plain name reads better.
+    assert.equal(text, "🔐 Waiting for approval on bash (turn 1)...");
   });
 });
 
@@ -103,5 +104,14 @@ describe("reasoning display (#23)", () => {
     assert.equal(normalizeShowThinking("bogus"), "off");
     assert.equal(normalizeShowThinking("LIVE"), "live");
     assert.equal(normalizeShowThinking(" final "), "final");
+  });
+
+  it("shows how long the turn has been running, so a slow turn is visibly slow", () => {
+    const live = { run: { turns: 2 } } as unknown as LiveState;
+    const short = formatLiveStatus(live, { startedAt: 1_000, now: 5_000 });
+    assert.equal(short, "⏳ Thinking (turn 3)...", "under ten seconds adds no clock");
+
+    const long = formatLiveStatus(live, { startedAt: 1_000, now: 1_000 + 312_000 });
+    assert.equal(long, "⏳ Thinking (turn 3 · 5m 12s)...");
   });
 });

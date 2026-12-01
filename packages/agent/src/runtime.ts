@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
@@ -305,26 +305,38 @@ function thinkingTail(text: string, maxChars = 400): string {
   return `…${collapsed.slice(-maxChars)}`;
 }
 
+/** `· 5m 12s`, so a long turn is visibly long rather than apparently wedged. */
+function elapsedSuffix(startedAt: number | undefined, now: number): string {
+  if (startedAt === undefined || startedAt <= 0) return "";
+  const seconds = Math.max(0, Math.round((now - startedAt) / 1000));
+  if (seconds < 10) return "";
+  const minutes = Math.floor(seconds / 60);
+  return minutes >= 1
+    ? ` · ${String(minutes)}m ${String(seconds % 60)}s`
+    : ` · ${String(seconds)}s`;
+}
+
 export function formatLiveStatus(
   live: LiveState | undefined,
-  options: { showThinking?: ShowThinking } = {},
+  options: { showThinking?: ShowThinking; startedAt?: number; now?: number } = {},
 ): string | undefined {
   if (!live?.run) {
     return undefined;
   }
   const turn = live.run.turns + 1;
+  const elapsed = elapsedSuffix(options.startedAt, options.now ?? Date.now());
   if (live.compactions && live.compactions.length > 0) {
-    return `⏳ Compacting conversation context (turn ${turn})...`;
+    return `⏳ Compacting conversation context (turn ${turn}${elapsed})...`;
   }
   if (live.tools && live.tools.length > 0) {
     const sleeping = live.tools.find((t) => t.status === "sleeping");
     if (sleeping) {
-      return `🔐 Waiting for approval on \`${sleeping.name}\` (turn ${turn})...`;
+      return `🔐 Waiting for approval on ${sleeping.name} (turn ${turn}${elapsed})...`;
     }
     const running = live.tools.filter((t) => t.status === "running" || t.status === "waiting");
     if (running.length > 0) {
       const names = running.map((t) => t.name).join(", ");
-      const header = `⏳ Running ${names} (turn ${turn})...`;
+      const header = `⏳ Running ${names} (turn ${turn}${elapsed})...`;
       // Surface the running tool's retained output tail so the wait is legible.
       const withOutput = running.find((t) => t.output !== undefined && t.output.trim() !== "");
       if (withOutput === undefined) return header;
@@ -333,10 +345,10 @@ export function formatLiveStatus(
     }
   }
   if (live.generation?.retry) {
-    return `⏳ Retrying model request (attempt ${live.generation.attempt}, turn ${turn})...`;
+    return `⏳ Retrying model request (attempt ${live.generation.attempt}, turn ${turn}${elapsed})...`;
   }
 
-  const base = `⏳ Thinking (turn ${turn})...`;
+  const base = `⏳ Thinking (turn ${turn}${elapsed})...`;
   if (options.showThinking !== "live") return base;
   const thinking = extractThinking(live.generation?.message as { content?: readonly unknown[] });
   if (thinking === "") return base;
@@ -914,9 +926,11 @@ export async function createPhoenixRuntime(
     let stopProgressWatch: (() => void) | undefined;
     if (promptOptions?.onProgress) {
       let lastStatus = "";
+      const turnStartedAt = Date.now();
       const emitStatus = (live: LiveState | undefined) => {
         const text = formatLiveStatus(live, {
           showThinking: normalizeShowThinking(configStore.get().telegram?.showThinking),
+          startedAt: turnStartedAt,
         });
         if (text && text !== lastStatus) {
           lastStatus = text;
@@ -1369,6 +1383,32 @@ export async function createPhoenixRuntime(
             readJsonIfExists<RollbackNotice>(ipc.rollbackNoticePath)?.rolledBackAt ===
             rollback.rolledBackAt,
         );
+      }
+
+      // A crash restart used to be invisible: post-boot notices covered rollback, swap, rebuild and
+      // wake-ups, but not "I died and came back" — so a 3 a.m. crash loop sent zero messages (#93).
+      // The watchdog writes last-crash.log on every crash; announce it once, deduped by mtime.
+      if (rollback === undefined && existsSync(ipc.lastCrashLogPath)) {
+        const crashStat = statSync(ipc.lastCrashLogPath);
+        const crashMarkPath = join(config.dataDir, "last-crash-announced.json");
+        const announced = readJsonIfExists<{ mtimeMs: number }>(crashMarkPath);
+        if (announced?.mtimeMs !== crashStat.mtimeMs) {
+          const firstLine =
+            readFileSync(ipc.lastCrashLogPath, "utf8")
+              .split("\n")
+              .map((line) => line.trim())
+              .find((line) => line !== "") ?? "(no crash log content)";
+          const id = `crash:${String(crashStat.mtimeMs)}`;
+          await ingest(
+            crashMarkPath,
+            {
+              id,
+              message: `♻️ Restarted after a crash (gen ${config.generation}): ${firstLine}`,
+            },
+            () => true,
+          );
+          writeJsonAtomic(crashMarkPath, { mtimeMs: crashStat.mtimeMs, announcedAt: Date.now() });
+        }
       }
 
       const swap = readJsonIfExists<SwapSuccessNotice>(ipc.swapSuccessNoticePath);
