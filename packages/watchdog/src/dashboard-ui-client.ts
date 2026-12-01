@@ -367,12 +367,14 @@ export function renderDashboardClient(): string {
         }
         const collapsed = new Set(preferences.collapsedRegions);
         const collapsing = !collapsed.has(region);
-        if (!collapsing) {
-          collapsed.delete(region);
-        } else {
+        if (collapsing) {
           collapsed.add(region);
+        } else {
+          collapsed.delete(region);
         }
-        const presentation = normalizeWorkspacePresentation(Array.from(collapsed));
+        const presentation = collapsing
+          ? normalizeWorkspacePresentation(Array.from(collapsed))
+          : { mode: "expanded", collapsedRegions: [] };
         preferences.mode = presentation.mode;
         preferences.collapsedRegions = presentation.collapsedRegions;
         applyPreferences();

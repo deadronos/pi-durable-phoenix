@@ -30,6 +30,7 @@ class FakeElement {
   attributes: Record<string, string> = {};
   ownerDocument: { activeElement: FakeElement | null } | null = null;
   focusCount = 0;
+  private listeners = new Map<string, Array<() => void>>();
 
   get textContent(): string {
     return this.content;
@@ -83,6 +84,16 @@ class FakeElement {
   removeAttribute(name: string): void {
     delete this.attributes[name];
     if (name === "title") this.title = "";
+  }
+
+  addEventListener(type: string, listener: () => void): void {
+    const listeners = this.listeners.get(type) ?? [];
+    listeners.push(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  click(): void {
+    for (const listener of this.listeners.get("click") ?? []) listener();
   }
 }
 
@@ -224,6 +235,110 @@ function modalBehaviorHarness() {
     get route() {
       return route || api.getRoute();
     },
+  };
+}
+
+function regionToggleHarness(mode: "expanded" | "compact" | "focus") {
+  const normalization = clientFunctions(
+    "      function normalizeWorkspacePresentation(",
+    "      function renderAsyncState(",
+  );
+  const toggles = clientFunctions(
+    "      function regionUsesMobileSheet(",
+    "      function openMobileSheet(",
+  );
+  const bindings = clientFunctions(
+    '      for (const control of document.querySelectorAll("[data-collapse-region]"))',
+    '      for (const control of document.querySelectorAll("[data-collapse-panel]"))',
+  );
+  const save = clientFunctions(
+    "      function savePreferences()",
+    "      function applyPreferences()",
+  );
+  const regions = ["primary-rail", "context-rail", "runtime-inspector"] as const;
+  const collapsedByMode = {
+    expanded: [],
+    compact: ["context-rail", "runtime-inspector"],
+    focus: [...regions],
+  } satisfies Record<typeof mode, string[]>;
+  const controls = new Map<string, FakeElement>();
+  for (const region of regions) {
+    const collapse = new FakeElement();
+    collapse.dataset.collapseRegion = region;
+    controls.set(`collapse:${region}`, collapse);
+    const restore = new FakeElement();
+    restore.dataset.restoreRegion = region;
+    controls.set(`restore:${region}`, restore);
+  }
+  const targets = Object.fromEntries(
+    regions.map((region) => [region, new FakeElement()]),
+  ) as Record<(typeof regions)[number], FakeElement>;
+  const persisted: string[] = [];
+  const document = {
+    activeElement: null,
+    querySelectorAll(selector: string) {
+      if (selector === "[data-collapse-region]") {
+        return regions.map((region) => controls.get(`collapse:${region}`)!);
+      }
+      if (selector === "[data-restore-region]") {
+        return regions.map((region) => controls.get(`restore:${region}`)!);
+      }
+      return [];
+    },
+  };
+  const preferences = {
+    mode,
+    collapsedRegions: [...collapsedByMode[mode]],
+  };
+  const api = new Function(
+    "document",
+    "localStorage",
+    "preferences",
+    "targets",
+    "primarySheetQuery",
+    "secondarySheetQuery",
+    `const PREFERENCE_STORAGE_KEY = "phoenix_control_ui_preferences_v1";
+     const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+     let mobileOpenRegion = null;
+     function openMobileSheet() {}
+     function closeMobileSheet() {}
+     function applyPreferences() {
+       for (const region of COLLAPSIBLE_REGIONS) {
+         targets[region].hidden = preferences.collapsedRegions.includes(region);
+       }
+     }
+     function focusRegion(region, collapsing) {
+       const target = targets[region];
+       if (!collapsing && target) target.focus();
+     }
+     ${normalization}
+     ${save}
+     ${toggles}
+     ${bindings}
+     applyPreferences();
+     return { toggleRegion, preferences };`,
+  )(
+    document,
+    {
+      setItem(key: string, value: string) {
+        assert.equal(key, "phoenix_control_ui_preferences_v1");
+        persisted.push(value);
+      },
+    },
+    preferences,
+    targets,
+    { matches: false },
+    { matches: false },
+  ) as {
+    toggleRegion(region: string): void;
+    preferences: typeof preferences;
+  };
+
+  return {
+    api,
+    controls,
+    targets,
+    persisted,
   };
 }
 
@@ -1070,6 +1185,47 @@ describe("Control UI Shell Contract", () => {
       collapsedRegions: [],
     });
     assert.deepEqual(normalize(regions), { mode: "focus", collapsedRegions: regions });
+  });
+
+  it("makes restore buttons switch Compact and Focus to Expanded persistently", () => {
+    for (const initial of ["compact", "focus"] as const) {
+      for (const region of ["context-rail", "runtime-inspector"] as const) {
+        const harness = regionToggleHarness(initial);
+
+        harness.controls.get(`restore:${region}`)!.click();
+
+        assert.equal(harness.api.preferences.mode, "expanded");
+        assert.deepEqual(harness.api.preferences.collapsedRegions, []);
+        assert.equal(harness.targets["primary-rail"].hidden, false);
+        assert.equal(harness.targets["context-rail"].hidden, false);
+        assert.equal(harness.targets["runtime-inspector"].hidden, false);
+        assert.deepEqual(JSON.parse(harness.persisted.at(-1)!), harness.api.preferences);
+      }
+    }
+
+    for (const region of ["primary-rail", "context-rail", "runtime-inspector"] as const) {
+      const harness = regionToggleHarness("focus");
+
+      harness.controls.get(`restore:${region}`)!.click();
+
+      assert.equal(harness.api.preferences.mode, "expanded");
+      assert.deepEqual(harness.api.preferences.collapsedRegions, []);
+    }
+  });
+
+  it("keeps direct collapse derivation for open regions canonical", () => {
+    const harness = regionToggleHarness("expanded");
+
+    harness.controls.get("collapse:context-rail")!.click();
+
+    assert.equal(harness.api.preferences.mode, "compact");
+    assert.deepEqual(harness.api.preferences.collapsedRegions, [
+      "context-rail",
+      "runtime-inspector",
+    ]);
+    assert.equal(harness.targets["primary-rail"].hidden, false);
+    assert.equal(harness.targets["context-rail"].hidden, true);
+    assert.equal(harness.targets["runtime-inspector"].hidden, true);
   });
 
   it("repairs restored preferences with inconsistent modes and region visibility", () => {

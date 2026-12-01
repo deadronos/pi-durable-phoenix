@@ -42,7 +42,7 @@ The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/a
 
 - **Theme:** `"ember"` (default), `"bone"`, or `"graphite"`. Stored and restored per browser.
 - **Workspace mode:** `"expanded"` (all regions visible), `"compact"` (primary rail only, context rail and runtime inspector hidden), or `"focus"` (all shell chrome hidden except restore controls). Default: `"expanded"`.
-- **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Manual and restored combinations are normalized to a canonical Expanded, Compact, or Focus mode before persistence.
+- **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Manual desktop collapses derive the nearest canonical Expanded, Compact, or Focus mode before persistence; explicit restore actions from Compact or Focus transition to Expanded with every region visible.
 - **Collapsed Overview panels:** an independent persisted set for each operational panel. Narrow-view rail/sheet visibility remains a transient modal presentation so a first mobile load does not cover the workspace.
 - **Chat behavior defaults** (Phase B+): stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning.
 
@@ -110,7 +110,7 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 
 - Dashboard HTTP, authorization, SSE, and action endpoints retain existing integration tests.
 - Renderer unit tests verify navigation landmarks, collapse state, theme rendering, and accessible labels.
-- Browser-state tests verify snapshot validation, reconnect/live log chronology, global mutation feedback, coherent mode normalization, and preference persistence to `localStorage`; executable fake-DOM tests cover narrow-sheet inert state, focus movement/trapping/return, and dismissal.
+- Browser-state tests verify snapshot validation, reconnect/live log chronology, global mutation feedback, coherent mode normalization, actionable restore-button persistence, and preference persistence to `localStorage`; executable fake-DOM tests cover narrow-sheet inert state, focus movement/trapping/return, and dismissal.
 
 ## Live Progress & Output Redaction
 
