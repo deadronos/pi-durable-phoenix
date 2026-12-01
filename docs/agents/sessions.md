@@ -72,8 +72,9 @@ The view shows turn accounting for workers and tasks.
 
 The dashboard reads the primary owner conversation and shared delegation records. Separate Telegram
 user conversations stay outside that registry. Agent tools that access shared sessions are reserved
-for the primary owner and its workers. Older delegation rows already stored under the shared owner
-registry can predate this restriction.
+for the primary owner and its workers. Telegram operators with the owner role can still use
+`/agents` and `/agent`. A message explicitly steered through `/agent` becomes part of that worker's
+shared transcript. Older delegation rows can also predate the model-tool restriction.
 
 Transcript pages contain up to 50 entries in conversation order. Use the preceding page's
 `nextBefore` value to request older messages. The cursor is an exclusive entry position within the
