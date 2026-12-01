@@ -659,6 +659,14 @@ describe("Control UI Shell Contract", () => {
     assert.match(html, /data-theme="graphite"/);
   });
 
+  it("serves inline client script that parses", () => {
+    const html = renderDashboardHtml();
+    const start = html.indexOf("<script>") + "<script>".length;
+    const end = html.indexOf("</script>", start);
+    assert.notEqual(end, -1, "missing inline script terminator");
+    assert.doesNotThrow(() => new Function(html.slice(start, end)));
+  });
+
   it("renders accessible route targets for every workspace", () => {
     const html = renderDashboardHtml();
     for (const route of ["overview", "chat", "sessions", "automations", "runtime", "settings"]) {
