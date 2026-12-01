@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
+import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
   createWatchdogSqliteBackup,
   listWatchdogBackups,
@@ -199,9 +200,16 @@ export function createDashboardServer(
   const html = renderDashboardHtml();
   const sseClients = new Set<ServerResponse>();
   const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
+  // noVNC on the dashboard (#89): the desktop is raw RFB, which no browser can open directly.
+  const desktopProxy = createDesktopSocketProxy({ dataDir: supervisor.paths.dataDir });
 
   const server = createServer((req, res) => {
     void handleRequest(req, res);
+  });
+  server.on("upgrade", (req, socket, head) => {
+    if (desktopProxy.handleUpgrade(req, socket, head)) return;
+    // Unknown upgrade path: close it rather than leaving the socket dangling.
+    socket.destroy();
   });
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -237,6 +245,8 @@ export function createDashboardServer(
       sendJson(res, 403, { error: "Cross-origin mutation rejected" });
       return;
     }
+
+    if (handleDesktopStatic(req, res, url, sendJson)) return;
 
     if (controlProxy.handle(req, res, url)) return;
 

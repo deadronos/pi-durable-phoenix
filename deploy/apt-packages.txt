@@ -59,6 +59,9 @@ xxd
 #   scrot: screenshots as PNG (~1.4k image tokens at 1280x800)
 #   x11-utils: xdpyinfo, the readiness probe for "is the display up"
 xvfb
+# novnc: the browser client for the desktop (#89), served from /usr/share/novnc by the dashboard.
+# 280 KB — websockify is deliberately absent: the dashboard tunnels RFB over its own WebSocket.
+novnc
 fluxbox
 xdotool
 x11vnc

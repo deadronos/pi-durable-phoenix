@@ -217,6 +217,20 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## noVNC on the dashboard (#89)
+
+`packages/watchdog/src/desktop-proxy.ts` serves the noVNC client from `/usr/share/novnc` at
+`/desktop/*` and tunnels RFB over a WebSocket at `/desktop/websockify`, so a browser can reach the
+desktop that only Screen Sharing could reach before.
+
+- **No `websockify`.** It is a byte relay; `net.connect(5900, "127.0.0.1")` piped both ways is the
+  same thing with one less process and one less port.
+- **The proxy is reachability, not authentication.** The dashboard may have no token, so the RFB
+  password stays the gate — which is exactly why `:3030` must stay loopback/tailnet-only.
+- **Bounded and narrow.** Only `text/html|js|css|svg|png|woff2` are served, `..` segments are rejected
+  _after_ decoding (`..%2f` survives WHATWG normalisation), and any upgrade path other than
+  `/desktop/websockify` is destroyed.
+
 ## Backups (#57)
 
 `packages/core/src/backups.ts` snapshots a **set** — `agent.sqlite`, `memory.sqlite`,

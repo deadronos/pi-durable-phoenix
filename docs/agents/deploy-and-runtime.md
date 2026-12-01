@@ -208,16 +208,21 @@ password is generated, with the clear text written to
 one-way, and a secret nobody can read is a lockout, not a credential. `desktop_status` reports
 `vnc.passwordSource` so you know which of the two is in play.
 
-**Safari and other browsers cannot open VNC.** This is a raw RFB server (`RFB 003.008`), not HTTP:
-`vnc://127.0.0.1:5901` works only because macOS hands that URL to the Screen Sharing app. To view it
-in a browser tab you need an HTML5 client — `novnc` plus `websockify` are both in Debian trixie
-(`novnc 1.6.0`, `websockify 0.12.0`) and are not installed today. The two routes:
+**This is raw RFB (`RFB 003.008`), not HTTP.** `vnc://127.0.0.1:5901` works on macOS only because the
+OS hands that URL to the Screen Sharing app; Safari and every other browser cannot open VNC directly.
 
-- **`websockify` on its own port**: publish `127.0.0.1:6080`, run
-  `websockify 6080 127.0.0.1:5900` and serve noVNC's `vnc.html`; open `http://127.0.0.1:6080/vnc.html`.
-- **Mount noVNC on the dashboard** (`:3030`, already tailnet-exposed over HTTPS) with a WebSocket
-  upgrade proxied to `127.0.0.1:5900`. One port, no new publish, but it inherits the dashboard's
-  trust model — which is "loopback or tailnet only", since there is no auth token.
+### Browser access (noVNC on the dashboard, #89)
+
+`http://127.0.0.1:3030/desktop/vnc.html` — the dashboard serves the noVNC client from
+`/usr/share/novnc` and tunnels RFB over a WebSocket at `/desktop/websockify`. Works in Safari,
+Firefox, or an iPad on the tailnet. There is **no `websockify` process**: the dashboard opens a plain
+TCP connection to `127.0.0.1:5900` and pipes both directions, which is all websockify does.
+
+**The proxy is not authentication.** The dashboard may have no token at all, so the RFB password
+(`x11vnc -rfbauth`) remains the gate — noVNC prompts for it. What the proxy changes is reachability:
+anything that can reach `:3030` can now reach the VNC port, which is one more reason `:3030` stays
+loopback/tailnet-only. Static serving is limited to `text/html`, `js`, `css`, `svg`, `png`, fonts;
+`..` segments are rejected after decoding, and any other upgrade path is destroyed.
 
 The Tailscale overlay publishes no ports at all; use `tailscale serve --tcp` there.
 
