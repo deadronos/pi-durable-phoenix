@@ -43,6 +43,45 @@ export interface SessionSummaryPayload {
   updatedAt: number;
   lastSummary: string | null;
   lastError: string | null;
+  /** Accounting, so `/agents` answers "did it do anything?" without opening the dashboard (#101). */
+  turns?: number;
+  usedTokens?: number;
+  costUsd?: number;
+  readOnly?: boolean;
+}
+
+/**
+ * One block per session for `/agents`: position, kind, model, age, then what the worker has actually
+ * done (`turns`, tokens, cost) — the difference between "parked doing nothing" and "ran and failed"
+ * was invisible before (#101).
+ */
+export function formatSessionBlocks(
+  sessions: readonly SessionSummaryPayload[],
+  now = Date.now(),
+): string[] {
+  return sessions.map((session) => {
+    const model =
+      session.model === null ? "default" : `${session.model.provider}/${session.model.modelId}`;
+    const detail = session.lastError ?? session.lastSummary;
+    const age = Math.max(0, Math.round((now - session.updatedAt) / 60_000));
+    const work: string[] = [];
+    if (session.turns !== undefined) work.push(`${String(session.turns)} turn(s)`);
+    if (session.usedTokens !== undefined && session.usedTokens > 0) {
+      work.push(`${(session.usedTokens / 1_000).toFixed(1)}k tok`);
+    }
+    if (session.costUsd !== undefined && session.costUsd > 0) {
+      work.push(`$${session.costUsd.toFixed(3)}`);
+    }
+    const kind = session.readOnly === true ? `${session.kind} · read-only` : session.kind;
+    return [
+      `• ${session.key}`,
+      `  ${describeSessionPosition(session)} · ${kind} · ${model} · ${String(age)}m ago`,
+      work.length > 0 ? `  ${work.join(" · ")}` : null,
+      detail === null ? null : `  ${detail.slice(0, 140)}`,
+    ]
+      .filter((line): line is string => line !== null)
+      .join("\n");
+  });
 }
 
 /**
@@ -524,20 +563,23 @@ export function createTelegramBridge(
       );
       return;
     }
-    const lines = sessions.map((session) => {
-      const model =
-        session.model === null ? "default" : `${session.model.provider}/${session.model.modelId}`;
-      const detail = session.lastError ?? session.lastSummary;
-      const age = Math.max(0, Math.round((Date.now() - session.updatedAt) / 60_000));
-      return [
-        `• ${session.key}`,
-        `  ${describeSessionPosition(session)} · ${session.kind} · ${model} · ${String(age)}m ago`,
-        detail === null ? null : `  ${detail.slice(0, 120)}`,
-      ]
-        .filter((line): line is string => line !== null)
-        .join("\n");
-    });
-    await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n\n"));
+    const lease = await runtime.leaseStatus?.();
+    const active = sessions.filter(
+      (session) => session.kind !== "main" && session.state === "running",
+    );
+    const header: string[] = [];
+    if (lease !== undefined && lease.holder !== null) {
+      const secondsLeft = Math.max(0, Math.round((lease.expiresAt - Date.now()) / 1_000));
+      header.push(`Staging lease: ${lease.holder} (releases in ${String(secondsLeft)}s)`);
+    }
+    header.push(
+      `${String(active.length)} running of ${String(sessions.length)} session(s)${
+        lease?.holder == null ? " · no write lease held" : ""
+      }`,
+    );
+
+    const lines = formatSessionBlocks(sessions);
+    await sendChunked((chunk) => ctx.reply(chunk), `${header.join("\n")}\n\n${lines.join("\n\n")}`);
   });
 
   bot.command("agent", async (ctx) => {

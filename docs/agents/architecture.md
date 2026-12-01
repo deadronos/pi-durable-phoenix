@@ -255,6 +255,17 @@ Three operator-facing rules, all from the UX review:
 Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
 names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
 
+## Orchestration surfaces (#101)
+
+`/agents` renders one block per session with its accounting — `turns`, tokens, cost, and a `read-only`
+marker — so a worker that ran and failed is distinguishable from one that never started. The renderer
+is a pure function (`formatSessionBlocks`) in the channel package, unit-tested without a bot.
+
+Delegation split: read-only workers (`subagent_spawn({ readOnly: true })`) skip the global staging
+write lease and run concurrently; anything that edits the staging slot takes it. The flag is an
+assertion by the caller, not a sandbox — documented in `sessions.md`, because the protection it waives
+is real.
+
 ## Backups (#57)
 
 `packages/core/src/backups.ts` snapshots a **set** — `agent.sqlite`, `memory.sqlite`,

@@ -261,3 +261,21 @@ Runs are also accounted for when settling **fails**: `afterRun` wraps its body, 
 increments `turns`, records `Settle failed: …` in `lastError` and releases the lease. Before that, a
 failed settle left the session parked at `running` with `turns: 0` and no error — the worker had done
 the work, and nothing said so.
+
+## The `/agents` view (#101)
+
+`/agents` answers "did this worker do anything?" rather than "does a row exist":
+
+```
+Staging lease: agent:main:subagent-review-arch (releases in 42s)
+1 running of 4 session(s)
+
+• agent:main:subagent-review-arch
+  running (parked at turn boundary) · task · read-only · p/m · 3m ago
+  0 turn(s)
+```
+
+`turns`, tokens and cost come from the run accounting; a session with no accounting makes no claim of
+work, which is how a stalled worker is told apart from an idle one. `read-only` is shown because it
+explains why that worker is not holding the write lease. Rendering lives in `formatSessionBlocks()`
+(`packages/channel-telegram/src/telegram.ts`) so it is unit-tested without a bot.
