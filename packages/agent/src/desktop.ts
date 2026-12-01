@@ -225,9 +225,11 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 /**
  * `xdotool key` arguments are keysym names and chords (`Return`, `ctrl+l`, `alt+Tab`). Anything
  * else is not a keystroke, and a value starting with `-` would be parsed as an xdotool flag (#108).
+ *
+ * Digits are keysyms in their own right: `xdotool key 1` and `ctrl+1` are how a browser switches
+ * tabs, so a letters-only rule silently broke tab switching (review finding on #108).
  */
-const KEYSYM_PART =
-  /^(?:[A-Za-z][A-Za-z0-9_]{0,31}|F(?:[1-9]|1[0-2]|[2-3][0-9]|4[0-9]|5[0-9]|6[0-9]|7[0-5])|0x[0-9a-fA-F]{4})$/;
+const KEYSYM_PART = /^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[0-9]|0x[0-9a-fA-F]{1,4})$/;
 
 export function isValidKeysym(key: string): boolean {
   if (key.length === 0 || key.length > 64) return false;

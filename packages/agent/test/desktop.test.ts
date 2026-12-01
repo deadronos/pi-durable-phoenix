@@ -555,6 +555,14 @@ describe("desktop hardening (#108)", () => {
       for (const key of ["Return", "ctrl+l", "alt+Tab", "F5", "super+space"]) {
         assert.equal(isValidKeysym(key), true, `${key} is a valid chord`);
       }
+      // Digits are keysyms: `ctrl+1` is how a browser switches to the first tab (#108 review).
+      for (const key of ["1", "0", "ctrl+1", "alt+2", "0x41"]) {
+        assert.equal(isValidKeysym(key), true, `${key} is a valid keysym or chord`);
+      }
+      // The delimiter is what stops flag injection, so a leading dash stays rejected either way.
+      for (const key of ["-1", "--1", "ctrl+-"]) {
+        assert.equal(isValidKeysym(key), false, `${key} must stay rejected`);
+      }
     } finally {
       h.cleanup();
     }
