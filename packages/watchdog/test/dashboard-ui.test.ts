@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { renderDashboardClient } from "../src/dashboard-ui-client.ts";
+import { renderDashboardShell } from "../src/dashboard-ui-shell.ts";
+import { renderDashboardStyles } from "../src/dashboard-ui-styles.ts";
 import { renderDashboardHtml } from "../src/dashboard-ui.ts";
 
 describe("Control UI Shell Contract", () => {
@@ -37,5 +40,13 @@ describe("Control UI Shell Contract", () => {
     ]) {
       assert.match(html, new RegExp(`id="${id}"`));
     }
+  });
+
+  it("composes the split renderer sections into one document", () => {
+    const html = renderDashboardHtml();
+    assert.equal(html.match(/<!doctype html>/g)?.length, 1);
+    assert.ok(html.includes(renderDashboardShell()));
+    assert.ok(html.includes(renderDashboardStyles()));
+    assert.ok(html.includes(renderDashboardClient()));
   });
 });

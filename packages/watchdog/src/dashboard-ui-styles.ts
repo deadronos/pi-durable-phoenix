@@ -1,0 +1,428 @@
+export function renderDashboardStyles(): string {
+  return `      :root {
+        --bg-light: #f6f8fa;
+        --bg-dark: #0d1117;
+        --surface-light: #ffffff;
+        --surface-dark: #161b22;
+        --border-light: #d0d7de;
+        --border-dark: #30363d;
+        --text-light: #1f2328;
+        --text-dark: #e6edf3;
+        --muted-light: #59636e;
+        --muted-dark: #8b949e;
+        --blue-light: #0969da;
+        --blue-dark: #58a6ff;
+        --green-light: #1a7f37;
+        --green-dark: #3fb950;
+        --amber-light: #9a6700;
+        --amber-dark: #d29922;
+        --red-light: #cf222e;
+        --red-dark: #f85149;
+
+        --bg: var(--bg-light);
+        --surface: var(--surface-light);
+        --border: var(--border-light);
+        --text: var(--text-light);
+        --muted: var(--muted-light);
+        --blue: var(--blue-light);
+        --green: var(--green-light);
+        --amber: var(--amber-light);
+        --red: var(--red-light);
+
+        @media (prefers-color-scheme: dark) {
+          --bg: var(--bg-dark);
+          --surface: var(--surface-dark);
+          --border: var(--border-dark);
+          --text: var(--text-dark);
+          --muted: var(--muted-dark);
+          --blue: var(--blue-dark);
+          --green: var(--green-dark);
+          --amber: var(--amber-dark);
+          --red: var(--red-dark);
+        }
+
+        @supports (color: light-dark(white, black)) {
+          --bg: light-dark(var(--bg-light), var(--bg-dark));
+          --surface: light-dark(var(--surface-light), var(--surface-dark));
+          --border: light-dark(var(--border-light), var(--border-dark));
+          --text: light-dark(var(--text-light), var(--text-dark));
+          --muted: light-dark(var(--muted-light), var(--muted-dark));
+          --blue: light-dark(var(--blue-light), var(--blue-dark));
+          --green: light-dark(var(--green-light), var(--green-dark));
+          --amber: light-dark(var(--amber-light), var(--amber-dark));
+          --red: light-dark(var(--red-light), var(--red-dark));
+        }
+
+        color-scheme: light dark;
+        accent-color: var(--blue);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        line-height: 1.5;
+      }
+
+      .container {
+        max-width: 1100px;
+        margin: 0 auto;
+        padding: 1.5rem 1.25rem 3rem;
+      }
+
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 1rem;
+        margin-bottom: 1.5rem;
+        padding-bottom: 1rem;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 0.75rem;
+      }
+
+      .brand h1 {
+        margin: 0;
+        font-size: 1.35rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.4rem;
+        padding: 0.2rem 0.65rem;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--muted);
+      }
+
+      .dot.ok { background: var(--green); }
+      .dot.warn { background: var(--amber); }
+      .dot.err { background: var(--red); }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+        gap: 1rem;
+        margin-bottom: 1.25rem;
+      }
+
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 1rem 1.15rem;
+      }
+
+      .card.active-blue {
+        border-color: var(--blue);
+        box-shadow: 0 0 0 1px var(--blue);
+      }
+
+      .card.active-green {
+        border-color: var(--green);
+        box-shadow: 0 0 0 1px var(--green);
+      }
+
+      .card-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 0.65rem;
+      }
+
+      .card-title {
+        margin: 0;
+        font-size: 1rem;
+        font-weight: 600;
+      }
+
+      .kv {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.35rem 1rem;
+        font-size: 0.88rem;
+      }
+
+      .kv dt {
+        color: var(--muted);
+      }
+
+      .kv dd {
+        margin: 0;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        word-break: break-all;
+      }
+
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        margin-bottom: 1.25rem;
+      }
+
+      button {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        padding: 0.5rem 0.9rem;
+        border-radius: 8px;
+        font-size: 0.88rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      button:hover:not(:disabled) {
+        border-color: var(--blue);
+      }
+
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+
+      button.primary {
+        background: var(--blue);
+        border-color: var(--blue);
+        color: #ffffff;
+      }
+
+      button.danger {
+        border-color: var(--red);
+        color: var(--red);
+      }
+
+      .log-panel {
+        margin-top: 1rem;
+      }
+
+      pre.logs {
+        margin: 0.5rem 0 0;
+        padding: 0.9rem 1rem;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #0d1117;
+        color: #e6edf3;
+        color-scheme: dark;
+        accent-color: var(--blue-dark);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.8rem;
+        max-height: 360px;
+        overflow: auto;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+
+      pre.crash {
+        border-color: var(--red);
+      }
+
+      .muted {
+        color: var(--muted);
+        font-size: 0.85rem;
+      }
+
+      .form-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem;
+        align-items: flex-end;
+        margin-top: 0.75rem;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+        flex: 1 1 200px;
+      }
+
+      .field label {
+        font-size: 0.8rem;
+        font-weight: 600;
+        color: var(--muted);
+      }
+
+      .field input,
+      .field select {
+        padding: 0.45rem 0.65rem;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-size: 0.88rem;
+      }
+
+      a {
+        color: var(--blue);
+      }
+
+      textarea.config-editor {
+        width: 100%;
+        min-height: 220px;
+        margin-top: 0.65rem;
+        padding: 0.75rem 0.9rem;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.82rem;
+        line-height: 1.45;
+        resize: vertical;
+      }
+
+      dialog:modal {
+        overscroll-behavior: contain;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        background: var(--surface);
+        color: var(--text);
+        max-width: 440px;
+        width: calc(100% - 2rem);
+        padding: 1.25rem;
+      }
+
+      dialog::backdrop {
+        overflow: hidden;
+        overscroll-behavior: contain;
+        background: rgb(0 0 0 / 0.55);
+      }
+
+      dialog h1 {
+        margin: 0 0 0.5rem;
+        font-size: 1.1rem;
+      }
+
+      dialog p {
+        margin: 0 0 1.1rem;
+        color: var(--muted);
+        font-size: 0.9rem;
+      }
+
+      .dialog-actions {
+        display: flex;
+        justify-content: flex-end;
+        gap: 0.6rem;
+      }
+
+      .control-ui-shell {
+        min-height: 100vh;
+        display: grid;
+        grid-template-columns: 12rem minmax(0, 1fr) 15rem;
+      }
+
+      .primary-rail,
+      .secondary-rails {
+        padding: 1.25rem 1rem;
+        background: var(--surface);
+      }
+
+      .primary-rail {
+        border-right: 1px solid var(--border);
+      }
+
+      .secondary-rails {
+        display: grid;
+        align-content: start;
+        gap: 1rem;
+        border-left: 1px solid var(--border);
+      }
+
+      .context-rail,
+      .runtime-inspector {
+        padding: 0.85rem;
+        border: 1px solid var(--border);
+        border-radius: 10px;
+      }
+
+      .shell-brand {
+        display: block;
+        margin-bottom: 1.25rem;
+        color: var(--text);
+        font-weight: 700;
+        text-decoration: none;
+      }
+
+      #primary-navigation {
+        display: grid;
+        gap: 0.35rem;
+      }
+
+      #primary-navigation button {
+        width: 100%;
+        text-align: left;
+      }
+
+      .control-ui-workspace {
+        min-width: 0;
+      }
+
+      .workspace-toolbar,
+      .control-group {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+      }
+
+      .workspace-toolbar {
+        justify-content: space-between;
+        padding: 0.75rem 1.25rem;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+
+      .workspace-toolbar button {
+        padding: 0.35rem 0.65rem;
+        font-size: 0.78rem;
+      }
+
+      @media (max-width: 1100px) {
+        .control-ui-shell {
+          grid-template-columns: 11rem minmax(0, 1fr);
+        }
+
+        .secondary-rails {
+          display: none;
+        }
+      }
+
+      @media (max-width: 760px) {
+        .control-ui-shell {
+          display: block;
+        }
+
+        .primary-rail {
+          border-right: 0;
+          border-bottom: 1px solid var(--border);
+        }
+
+        #primary-navigation {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }`;
+}
