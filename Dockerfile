@@ -31,12 +31,11 @@ RUN ln -sf /usr/bin/fdfind /usr/local/bin/fd
 
 # Shared headless desktop (#78). Xvfb cannot create /tmp/.X11-unix as a non-root user, and the
 # container drops to `phoenix` (uid 1001), so the directory is created here with the sticky bit.
-# Browser profile lives under /home/phoenix (persisted volume) so logins survive a rebuild.
+# The browser profile lives under /home/phoenix (persisted volume) so logins survive a rebuild; that
+# directory is created with the user below, because `chown phoenix` needs the account to exist.
 RUN set -eux; \
   mkdir -p /tmp/.X11-unix; \
-  chmod 1777 /tmp/.X11-unix; \
-  mkdir -p /home/phoenix/desktop/chromium; \
-  chown -R phoenix:phoenix /home/phoenix/desktop
+  chmod 1777 /tmp/.X11-unix
 
 COPY deploy/npm-packages.txt /tmp/npm-packages.txt
 RUN set -eux; \
@@ -71,7 +70,7 @@ RUN groupadd --system --gid 1001 phoenix \
   && useradd --system --uid 1001 --gid phoenix --create-home --shell /bin/bash phoenix \
   && echo "phoenix ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/phoenix \
   && chmod 0440 /etc/sudoers.d/phoenix \
-  && mkdir -p /app/runtime /app/runtime/broker /home/phoenix/workspace /home/phoenix/.local/bin /opt/phoenix/bin /pnpm-store \
+  && mkdir -p /app/runtime /app/runtime/broker /home/phoenix/workspace /home/phoenix/.local/bin /home/phoenix/desktop/chromium /opt/phoenix/bin /pnpm-store \
   && chown -R phoenix:phoenix /app/runtime /home/phoenix /opt/phoenix /pnpm-store
 
 ENV PHOENIX_RUNTIME_DIR=/app/runtime

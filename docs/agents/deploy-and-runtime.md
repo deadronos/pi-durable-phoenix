@@ -114,12 +114,16 @@ not as a sandbox.
 
 ### Connecting over VNC
 
-`docker-compose.yml` publishes `127.0.0.1:5900`. From the host:
+`docker-compose.yml` publishes `127.0.0.1:5901` (host) → container `5900`. From the host:
 
 ```bash
-ssh -L 5900:127.0.0.1:5900 <host>          # or: tailscale serve --tcp 5900 tcp://127.0.0.1:5900
-vncviewer 127.0.0.1:5900                   # password: /app/runtime/data/desktop/vnc.pass
+ssh -L 5901:127.0.0.1:5901 <host>          # or: tailscale serve --tcp 5900 tcp://127.0.0.1:5901
+vncviewer 127.0.0.1:5901                   # password: /app/runtime/data/desktop/vnc.pass
 ```
+
+The host side is deliberately not 5900: macOS ships Screen Sharing on 5900, so publishing it fails
+to bind and the container (and any rollback that recreates it) never starts. Inside the container
+`x11vnc` still listens on 5900.
 
 The password file is generated on first start (`x11vnc -storepasswd`, mode 0600) on the runtime
 volume. Read it with `sudo cat /app/runtime/data/desktop/vnc.pass`… it is hashed, so if it is lost,
@@ -144,8 +148,8 @@ Both live outside `packages/agent`, so a **swap is not enough**; the path is:
    working tree, ff-merges, runs `docker compose build phoenix`, then
    `docker compose up -d --no-build --force-recreate phoenix`.
 4. Because the broker runs `docker compose` **in this repo**, a committed `ports:`/`environment:`/
-   `volumes:` change is applied by that same run — that is how the 5900 mapping arrives. There is no
-   separate overlay to request; the compose file _is_ the overlay.
+   `volumes:` change is applied by that same run — that is how the 5901 VNC mapping arrives. There is
+   no separate overlay to request; the compose file _is_ the overlay.
 
 Volumes survive a rebuild, so the browser profile and the VNC password persist across it. Slots
 survive too: the rebuilt image changes `/app`, not the live slot, so agent code still arrives by swap.

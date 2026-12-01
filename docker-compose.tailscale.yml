@@ -6,8 +6,10 @@
 #
 # The shared desktop (#78) is a raw TCP VNC service, so it cannot ride on `tailscale serve`.
 # With this overlay the container has no published ports at all: reach VNC by running
-#   tailscale serve --tcp 5900 tcp://127.0.0.1:5900
+#   tailscale serve --tcp 5900 tcp://127.0.0.1:5901
 # on the host (or tunnel it over ssh) — do not publish 5900 to a LAN interface.
+# The publish in docker-compose.yml is 127.0.0.1:5901 -> 5900, since the
+# Mac host already owns 5900 (Screen Sharing).
 services:
   tailscale:
     image: tailscale/tailscale:stable
