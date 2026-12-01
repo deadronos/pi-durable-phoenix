@@ -1,0 +1,62 @@
+# Next Recommended Issue Batches
+
+Prioritized execution batches for the review issues tracked under umbrellas #111, #115, #119, and #124. Batches are ordered by security/stability risk and to minimize merge conflicts (bugfixes and perf before structural refactors).
+
+---
+
+## Batch 1 — P0 Security & Crash-Proofing (Umbrella #111)
+
+Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, and Tailscale deploy regressions first.
+
+- [ ] **#107** — `security(watchdog)`: enforce auth/origin/host on WebSocket upgrade, add HTTP security headers, guard `handleRequest`/stream errors, fix `desktop-proxy.ts` backpressure & 502-after-101.
+- [ ] **#108** — `security(desktop)`: add `--` delimiter & keysym allowlist to `xdotool`, `mkdirSync(stateDir)` before spawning daemons, redact typed text in action log, add runner timeouts.
+- [ ] **#109** — `security(redaction)`: scrub sensitive keys in `/config` (including ≤7-char VNC/MCP secrets), fix `redact.ts` occurrence/ordering/masking bugs, redact error logs.
+- [ ] **#110** — `bug(deploy)`: preserve Docker Compose overlays (`COMPOSE_FILE`) in `host-deploy-broker.ts`, add PID stale-lock recovery & request byte cap, fix Tailscale/Dockerfile comments.
+
+**Execution note:** `#107`, `#108`, and `#110` touch disjoint packages and can be worked in parallel; `#109` is small and can run alongside.
+
+---
+
+## Batch 2 — P0/P1 Agent Runtime & Authorization Correctness (Umbrella #115)
+
+Fix durable task idempotency, state-loss bugs, concurrency races, and role/path boundaries.
+
+- [ ] **#113** — `bug(agent)`: fix `flushToolUsage` lifetime counter wipe, scope `LoopGuard` per `conversationId`, fix `showThinking: "final"` (`answer?.model?.[0]`), detach `handlePostBootNotices()` from fatal boot exit.
+- [ ] **#112** — `bug(agent)`: fix `control-ui-chat-task.ts` stuck `admit` & post-commit mirror loss, wire `hotZone.reload()`/`configure()`/`withOriginMarker()` for browser prompts, scope `live.approvals` per conversation.
+- [ ] **#114** — `security(roles)`: stop misclassifying browser chats/cron as subagents, add `realpathSync()` to `isWithinDir()`, gate `mcp__*`/plugin/hot tools to `owner`, fix subagent `maxTurns`/`spawnWarm`/`steer`.
+
+**Execution note:** Land `#113` before `#112` (both touch `packages/agent/src/runtime.ts`); `#114` can run in parallel.
+
+---
+
+## Batch 3 — P1 Operator UX & Usability (Umbrella #124)
+
+Fix broken user-facing controls and command drift before refactoring the UI and Telegram modules.
+
+- [ ] **#120** — `bug(ui)`: fix Chat `<details>` tool output, independent desktop region collapse, per-session draft restoration, `<dialog>` new chat, bootstrap auto-retry, hide unwired Settings/placeholder rails, fix mobile 1-col nav & a11y.
+- [ ] **#121** — `bug(telegram)`: fix broken `/rebuild` menu command, reconcile `/start`/`/status`/`/help`/`README.md`, add unknown-command & error replies, fix raw Markdown, surface suppressed `deploy-report.ts` warnings.
+
+**Execution note:** `#120` (`packages/watchdog`) and `#121` (`packages/channel-telegram` + `packages/core`) are completely disjoint and can run in parallel.
+
+---
+
+## Batch 4 — P1 Performance & Resource Bounds (Umbrella #119)
+
+Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrashing.
+
+- [ ] **#116** — `perf(storage)`: offload SQLite backups off main thread, remove duplicate `integrity_check`, fix hyphenated `stampOf()` & partial-set cleanup, add WAL/`busy_timeout`/statement caching to `memory.ts` & `delivery.ts`.
+- [ ] **#117** — `perf(agent)`: key `SkillManager`/`PluginManager` ESM imports by `mtimeMs`, reject impossible cron dates (`0 0 31 2 *`), parallelize preflight/MCP/git-diff, hoist regexes & serialize `ApprovalManager.reconcile()`.
+- [ ] **#118** — `perf(watchdog)`: batch SSE log appends with `requestAnimationFrame`, replace `JSON.stringify` diffing in Sessions, cache `lastCrashLog`, tail-read audit log, fix $O(N^2)$ WebSocket framing & add gzip/ETag.
+
+**Execution note:** `#116`, `#117`, and `#118` are largely disjoint and can run in parallel once Batch 3 lands.
+
+---
+
+## Batch 5 — P2 Structural Modularity & CI/Docs Hardening (Umbrella #124)
+
+Lock in stricter tooling/docs checks and pay down structural debt once active bugfixes have landed.
+
+- [ ] **#123** — `chore(ci,docs)`: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
+- [ ] **#122** — `refactor(modularity)`: extract Watchdog Control UI JS/CSS into typechecked/linted assets, deduplicate Chat/Sessions control client, split `runtime.ts`, `telegram.ts`, `sessions.ts`, and `tools/lifecycle.ts`.
+
+**Execution note:** Land `#123` first so strict lint/TS checks protect the `#122` refactor.
