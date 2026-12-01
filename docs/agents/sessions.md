@@ -42,6 +42,7 @@ agent:main:main                     the owner conversation (this agent)
 agent:main:subagent-worker          reserved warm worker (P3)
 agent:main:subagent-<slug>          one per delegated task
 agent:main:subagent-<slug>-2        dedupe suffix
+agent:main:chat-<slug>              independent Control UI chat
 ```
 
 `parseSessionKey()` accepts `^agent:([a-z0-9][a-z0-9-]{0,31}):([a-z0-9][a-z0-9-]{0,47})$`.
@@ -54,7 +55,7 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 | field                                                       | meaning                                      |
 | ----------------------------------------------------------- | -------------------------------------------- |
 | `key`, `conversationId`, `parentKey`                        | identity and lineage                         |
-| `kind`: `main` / `worker` / `task`                          | reporting and policy                         |
+| `kind`: `main` / `worker` / `task` / `chat`                 | reporting and policy                         |
 | `state`: `idle` / `running` / `waiting` / `done` / `failed` | cheap listing without loading a conversation |
 | `title`, `persona`, `model`                                 | human labels and routing                     |
 | `createdAt`, `updatedAt`, `lastSummary`, `lastError`        | the "what happened" trail                    |
@@ -81,9 +82,33 @@ Transcript pages contain up to 50 entries in conversation order. Use the precedi
 `nextBefore` value to request older messages. The cursor is an exclusive entry position within the
 selected conversation. The projection redacts text before bounding it and emits channel labels
 such as Telegram, cron or subagent when attribution is available. Legacy messages can have unknown
-provenance. Live events show activity and tool state. Committed transcript entries carry the redacted
-output. Browser prompt, steer, cancel,
-compact and approval capabilities are disabled.
+provenance. Live events show activity and tool state, including pending approval request IDs.
+Committed transcript entries carry the redacted output.
+
+## Control UI chat (Phase C)
+
+`Shared Main` is `agent:main:main`: one Pi Durable conversation admitted from both the browser and
+Telegram. It is not a second transcript store, and the browser never owns conversation state.
+
+- A browser prompt is a durable task (`phoenix.control-ui-chat`) with two checkpoints: `admit`
+  resolves the conversation and records the request, `settled` reads the answer and mirrors it.
+- `ControlUiPromptDoc` is the dedupe boundary: one `requestId` admits one turn. A retry with the
+  same ID returns the original task instead of admitting again.
+- Busy sends default to `whenBusy: "followUp"`. Steering is explicit (`mode: "steer"`) and goes
+  through the same task, so it also survives a slot restart.
+- `abort`, `compact` and approval decisions resolve a `SessionRecord.conversationId` server-side;
+  the browser never supplies a raw conversation ID.
+- Independent browser chats are `kind: "chat"` rows created by `SessionManager.createChat()`
+  (`PhoenixRuntime.createChatSession()`). They get an owner conversation with deploy tools removed,
+  a deterministic title from the session name, and no durable task; they are never mirrored to
+  Telegram.
+- A settled Shared Main turn mirrors its input (`web:<requestId>:input`) and final answer
+  (`web:<requestId>:output`) to the authenticated owner Telegram chat only, after redaction. Stable
+  IDs make delivery retries idempotent; Telegram-origin turns are never echoed back.
+- Reconnect rebuilds the view from the projection (`snapshot`, `session`, `transcript`), so a
+  reloaded page reconstructs the same conversation from Pi Durable instead of browser memory.
+- When the agent adapter is unavailable the proxy returns 503 and the Chat workspace keeps the last
+  valid projection visible with a reconnecting status; drafts stay local until a send succeeds.
 
 ## Operations (P1)
 
