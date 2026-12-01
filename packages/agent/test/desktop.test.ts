@@ -40,7 +40,9 @@ function harness(options: { screenshot?: Buffer; window?: string } = {}) {
   };
 
   const desktop = createDesktop({
-    config: () => resolveDesktopConfig({ enabled: true, persist: true }),
+    // Never the real /home/phoenix path: CI must not need write access to it.
+    config: () =>
+      resolveDesktopConfig({ enabled: true, persist: true, profileDir: join(dataDir, "chromium") }),
     dataDir,
     run,
     spawnDaemon,
@@ -150,7 +152,7 @@ describe("desktop lifecycle (#78)", () => {
       assert.equal(ok.ok, true);
       const browser = h.daemons.find((d) => d.command === "chromium");
       assert.ok(browser !== undefined);
-      assert.ok(browser.args.includes("--user-data-dir=/home/phoenix/desktop/chromium"));
+      assert.ok(browser.args.includes(`--user-data-dir=${join(h.dataDir, "chromium")}`));
       assert.equal(browser.args.at(-1), "https://example.com");
     } finally {
       h.cleanup();

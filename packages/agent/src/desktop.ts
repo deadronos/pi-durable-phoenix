@@ -175,12 +175,17 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     }
 
     const env = { DISPLAY: desktopDisplay(config) };
-    if (config.persist) {
+    try {
+      if (!config.persist) {
+        // Disposable mode: no cookies, no logins, nothing to leak between tasks.
+        rmSync(config.profileDir, { recursive: true, force: true });
+      }
       mkdirSync(config.profileDir, { recursive: true });
-    } else {
-      // Disposable mode: no cookies, no logins, nothing to leak between tasks.
-      rmSync(config.profileDir, { recursive: true, force: true });
-      mkdirSync(config.profileDir, { recursive: true });
+    } catch (err) {
+      return {
+        ...base,
+        reason: `browser profile directory ${config.profileDir} is not writable: ${String(err)}`,
+      };
     }
 
     if (!(await displayReady(env))) {
