@@ -116,6 +116,11 @@ describe("desktop lifecycle (#78)", () => {
         .trim()
         .split("\n");
       assert.equal(lines.length, 1, "only the start action is logged, not the screenshot");
+      // fluxbox's wallpaper-error popup is closed after start: it is modal and covers the screen.
+      assert.ok(
+        h.calls.some((c) => c.command === "pkill" && c.args.join(" ") === "-x xmessage"),
+        "start must clear the fbsetbg popup",
+      );
     } finally {
       h.cleanup();
     }
@@ -134,7 +139,11 @@ describe("desktop lifecycle (#78)", () => {
         .split("\n")
         .map((line) => JSON.parse(line) as Record<string, unknown>);
       const actions = lines.map((l) => l.action);
-      assert.deepEqual(actions, ["start", "click", "type", "key"]);
+      assert.deepEqual(
+        actions,
+        ["start", "click", "type", "key"],
+        "one line per action, no duplicates",
+      );
       assert.equal(lines[1]?.x, 300);
       assert.equal(lines[1]?.button, 1);
       assert.equal(lines[1]?.window, "Login — Chromium");
