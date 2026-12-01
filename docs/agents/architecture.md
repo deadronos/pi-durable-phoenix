@@ -159,6 +159,19 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 - `Telegram` progress edits are clamped to 3 500 chars; on failure or abort the live message is **finalised** (`⏹ Failed: …`) instead of being deleted, so a turn never leaves a stale "thinking" bubble.
 - Everything user-visible is redacted first (`redactText`/`redactAndClamp`) and only then split/truncated — redacting after a split can leave a secret fragment no pattern matches.
 - Reasoning is **not** displayed: `LiveState.generation.message` carries `thinking` parts, but showing them is opt-in work (issue #23) because reasoning routinely contains secrets.
+- **Patterns are the fallback, not the control** (#109). `/config` dumps the whole file, and a
+  `desktop.vnc.password` is ≤8 characters by design (RFB truncates) — below every pattern's length
+  floor. `redactConfigSnapshot()` therefore walks the config tree first and replaces
+  credential-named values (`password|passwd|passphrase|secret|token|api_key|private_key|credential`)
+  and every MCP server `env` value with `[redacted]`, then `formatConfigSnapshot()` runs the text
+  patterns over the JSON. `mask()` keeps no head/tail hint below 16 characters, because a 4+4 hint on
+  a 9–12 character secret is most of the secret.
+- Replacement is offset-based (`matchAll` with the `d` flag), not `whole.replace(target, …)`: the
+  latter masked the _first_ occurrence of the matched text, so `https://secret123:secret123@host`
+  redacted the username and left the password in place. `anthropic` runs before `openai` (and
+  `openai` excludes `sk-ant-`) because `sk-ant-…` also matches the openai shape; the PEM body may not
+  contain another `-----BEGIN` header and is length bounded, so unclosed headers cannot backtrack
+  quadratically. GrammY handler errors and Control UI `{ error }` bodies pass through `redactText()`.
 
 ## Telegram Delivery
 

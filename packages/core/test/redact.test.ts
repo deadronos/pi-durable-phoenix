@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { redactAndClamp, redactSecrets } from "../src/redact.ts";
+import { redactAndClamp, redactConfigSnapshot, redactSecrets } from "../src/redact.ts";
 
 // Fixtures are assembled at runtime so push-protection scanners do not treat these
 // test values as live credentials. They must still match the redaction patterns.
@@ -83,5 +83,80 @@ describe("redactSecrets", () => {
     const clamped = redactAndClamp(`padding padding ${secret}`, 30);
     assert.ok(clamped.length <= 30);
     assert.ok(!clamped.includes(secret.slice(0, 10)), `partial secret leaked: ${clamped}`);
+  });
+});
+
+describe("redactSecrets edge cases (#109)", () => {
+  it("masks the password when user and password are the same string", () => {
+    const url = "https://secret123:secret123@example.test/path";
+    const { text } = redactSecrets(url);
+    assert.equal(text, "https://secret123:[redacted]@example.test/path");
+    assert.equal(text.split("secret123").length - 1, 1, "username occurrence must survive");
+  });
+
+  it("matches sk-ant- keys with the anthropic pattern instead of the openai one", () => {
+    const key = fixture("sk", "-ant-api03-", "abcdefghijklmnopqrstuvwxyz");
+    const { text, hits } = redactSecrets(`key ${key} end`);
+    assert.equal(hits, 1);
+    assert.equal(text, "key [redacted:sk-a…wxyz] end");
+  });
+
+  it("hides short secrets completely instead of revealing most of them", () => {
+    // 9–15 characters: a 4+4 hint would expose almost the whole secret.
+    const { text } = redactSecrets(`postgres://phoenix:hunter2pw@db:5432/phoenix`);
+    assert.ok(text.includes(":[redacted]@"), `unexpected mask: ${text}`);
+    assert.ok(!text.includes("hunter2pw"));
+  });
+
+  it("survives a wall of unclosed PEM headers without swallowing a real key", () => {
+    const unclosed = Array.from({ length: 2_000 }, () => "-----BEGIN RSA PRIVATE KEY-----").join(
+      "\n",
+    );
+    const key = fixture(
+      "-----BEGIN OPENSSH PRIVATE KEY-----",
+      "\n",
+      "FIXTURE-NOT-A-KEY-MATERIAL",
+      "\n",
+      "-----END OPENSSH PRIVATE KEY-----",
+    );
+    const started = performance.now();
+    const { text, hits } = redactSecrets(`${unclosed}\n${key}\n`);
+    const elapsed = performance.now() - started;
+    assert.ok(hits >= 1, "the closed key must still be redacted");
+    assert.ok(!text.includes("FIXTURE-NOT-A-KEY-MATERIAL"));
+    // Coarse guard: the old lazy `[\\s\\S]*?` pattern was quadratic in the header count.
+    assert.ok(elapsed < 1_000, `redaction took ${elapsed.toFixed(0)}ms`);
+  });
+});
+
+describe("redactConfigSnapshot", () => {
+  const config = {
+    model: { provider: "opencode", modelId: "deepseek-v4" },
+    desktop: {
+      enabled: true,
+      vnc: { enabled: true, port: 5900, bind: "127.0.0.1", password: "vnc1234" },
+    },
+    mcp: {
+      servers: {
+        notion: { enabled: true, command: "npx", env: { NOTION_TOKEN: "ntn_short" } },
+      },
+    },
+    roles: { users: { "123": { role: "owner" } } },
+  };
+
+  it("redacts short secrets that the text patterns cannot see", () => {
+    const text = JSON.stringify(redactConfigSnapshot(config));
+    assert.ok(!text.includes("vnc1234"), text);
+    assert.ok(!text.includes("ntn_short"), text);
+    assert.ok(text.includes('"password":"[redacted]"'), text);
+  });
+
+  it("keeps non-sensitive structure intact and does not mutate the input", () => {
+    const snapshot = redactConfigSnapshot(config) as typeof config;
+    assert.equal(snapshot.model.modelId, "deepseek-v4");
+    assert.equal(snapshot.desktop.vnc.port, 5900);
+    assert.equal(snapshot.desktop.vnc.bind, "127.0.0.1");
+    assert.equal(snapshot.roles.users["123"]!.role, "owner");
+    assert.equal(config.desktop.vnc.password, "vnc1234", "input must not be mutated");
   });
 });

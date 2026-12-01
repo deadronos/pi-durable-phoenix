@@ -8,6 +8,7 @@ import {
   type MemoryManager,
   oppositeSlot,
   redactAndClamp,
+  redactConfigSnapshot,
   redactText,
   type PersonaManager,
   type PhoenixConfigStore,
@@ -82,6 +83,26 @@ export function formatSessionBlocks(
       .filter((line): line is string => line !== null)
       .join("\n");
   });
+}
+
+/** GrammY throws non-Error values; log a redacted message rather than a raw object dump. */
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/**
+ * Render the whole config for Telegram. The file goes out verbatim otherwise: `desktop.vnc.password`
+ * is ≤8 characters by design (RFB truncates), so pattern-based redaction alone lets it through.
+ * Field-name scrubbing runs first, then the text patterns as a second line of defence.
+ */
+export function formatConfigSnapshot(config: unknown): string {
+  return redactText(JSON.stringify(redactConfigSnapshot(config), null, 2));
 }
 
 /**
@@ -427,7 +448,7 @@ export function createTelegramBridge(
       title: "Data",
       commands: [
         ["backup", "list backup sets, or `now` to create one"],
-        ["config", "effective config digest (`json` for the whole file)"],
+        ["config", "current config with secrets redacted"],
       ],
     },
     {
@@ -610,10 +631,9 @@ export function createTelegramBridge(
 
   bot.command("config", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
-    const behavior = runtime.configStore.get();
     await sendChunked(
       (chunk) => ctx.reply(chunk),
-      `Current phoenix.config.json:\n${JSON.stringify(behavior, null, 2)}`,
+      `Current phoenix.config.json:\n${formatConfigSnapshot(runtime.configStore.get())}`,
     );
   });
 
@@ -1272,7 +1292,7 @@ export function createTelegramBridge(
 
   bot.catch((err) => {
     if (err.error instanceof TelegramInputPersistenceError) throw err.error;
-    console.error("[pi-phoenix] Telegram bot error:", err.error);
+    console.error("[pi-phoenix] Telegram bot error:", redactText(errorText(err.error)));
   });
 
   return {
@@ -1290,7 +1310,7 @@ export function createTelegramBridge(
             })),
         )
         .catch((err: unknown) => {
-          console.error("[pi-phoenix] setMyCommands failed:", err);
+          console.error("[pi-phoenix] setMyCommands failed:", redactText(errorText(err)));
         });
       startPromise = bot
         .start({
