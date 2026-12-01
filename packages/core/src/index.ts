@@ -181,4 +181,5 @@ export {
   UserConversationsDoc,
 } from "./roles.ts";
 export * from "./control-ui.ts";
+export * from "./compaction.ts";
 export * from "./desktop.ts";
