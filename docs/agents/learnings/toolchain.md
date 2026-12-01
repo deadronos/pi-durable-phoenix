@@ -5,3 +5,6 @@
 
 2026-12-01T11:50Z [control-ui, template-literals]
 Control UI client/session scripts are template literals in `packages/watchdog/src/dashboard-ui-client.ts` and `dashboard-ui-sessions.ts`, so a single-backslash escape such as `split("\n")` is evaluated at render time and shipped as a raw newline, making the whole inline script fail to parse (dashboard renders but never polls or connects). Fix: write `\\n` in those files, and keep the `renderDashboardHtml()` parse test in `packages/watchdog/test/dashboard-ui.test.ts` green.
+
+2026-12-01T14:05Z [preflight, slots, dependency-direction]
+Slot preflight can never typecheck the agent test suite: a slot holds `packages/{core,channel-telegram,agent}/src` and no `packages/watchdog`, so `packages/agent/test/preflight.test.ts` importing `../../watchdog/src/bootstrap.ts` broke `pnpm -r typecheck` the moment the test dir was copied into a slot (TS2307). Moving the seeding helper into `core` looked cleaner but would have made the **watchdog depend on core** — the watchdog imports only node builtins on purpose, so it can boot when the agent code is broken. Correct fix: a test-local fixture (`packages/agent/test/slot-fixture.ts`) plus a guard test that fails on any slot-test import of a package a slot lacks. Duplication is the cheaper cost here, and the fixture is self-checking because the real preflight runs against it.

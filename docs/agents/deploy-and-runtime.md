@@ -83,6 +83,34 @@ readiness.
 - Slots carry `AGENTS.md` + `docs/` + `scripts/` and a `docs:check` script in their root `package.json`, so a self-editing agent can read the guidance and validate its own doc updates before `phoenix_request_swap`.
 - Regression guard: `packages/watchdog/test/bootstrap.test.ts` asserts both the seeded slot contents and the `COPY` lines in the `Dockerfile`. Adding a new root-level doc or script means adding it in three places: `Dockerfile`, `seedSlot()`, and that test.
 
+## What Slot Preflight Covers (#63)
+
+`phoenix_preflight` (and the pre-check inside `phoenix_request_swap`) runs `pnpm -r typecheck`,
+`oxlint` and `oxfmt --check` **inside the staging slot**. A slot is not the monorepo:
+
+| Present in a slot                            | Absent from a slot               |
+| -------------------------------------------- | -------------------------------- |
+| `packages/{core,channel-telegram,agent}/src` | `packages/*/test`                |
+| `docs/`, `scripts/`, `AGENTS.md`             | `packages/watchdog` (image code) |
+| root configs + toolchain devDeps             | `.git`, CI workflows             |
+
+So preflight proves the **shipped source** compiles and lints; it cannot prove the **test suite** does.
+That gap used to be invisible: `packages/agent/test/preflight.test.ts` imported
+`../../watchdog/src/bootstrap.ts`, so copying the test directory into a slot made preflight fail with
+`TS2307` — the agent suite was never typechecked in the environment where agents actually work.
+
+Fixed by giving the test a local fixture (`packages/agent/test/slot-fixture.ts`) that seeds a
+slot-shaped workspace itself, plus a guard test asserting that no file under
+`packages/{core,channel-telegram,agent}/test` imports a package a slot does not contain (relative
+`../../watchdog/...` and `@pi-phoenix/watchdog` both count). The fixture deliberately duplicates the
+layout from `packages/watchdog/src/bootstrap.ts` rather than sharing it, because the watchdog depends
+on nothing but node builtins — it has to boot when the agent code is broken, so it must not start
+importing shared packages to please a test. Drift is caught by running the real preflight against the
+fixture.
+
+**Practical rule:** stage `src` (plus `core/test` if you changed it) into a slot; test-only changes are
+verified in CI, not by preflight.
+
 ## Key Runtime Gotchas
 
 - **`NODE_ENV=production` in Docker:** `Dockerfile` sets `ENV NODE_ENV=production`. Any `pnpm install` invoked at runtime (such as `seedSlot()` in `bootstrap.ts`) must override `NODE_ENV=development` (and unset `npm_config_production`) or pnpm will omit `devDependencies` (`oxlint`, `oxfmt`, `typescript`).

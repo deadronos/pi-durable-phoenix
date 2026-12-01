@@ -265,7 +265,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const phoenixPreflight = defineTool({
     name: "phoenix_preflight",
     description:
-      "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap.",
+      "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap. Covers packages/{core,channel-telegram,agent}/src only — a slot contains no test directories and no packages/watchdog, so test-suite and watchdog type errors surface in CI, not here (#63).",
     parameters: obj({}),
     replay: "safe",
     execute: async () => {
