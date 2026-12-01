@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync }
 import { request, type IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { it, type TestContext } from "node:test";
-import { CONTROL_UI_SOCKET_NAME, MAIN_SESSION_KEY } from "@pi-phoenix/core";
+import { CONTROL_UI_SOCKET_NAME, MAIN_SESSION_KEY, type SessionRecord } from "@pi-phoenix/core";
 import { type ControlUiEventSink } from "../src/control-ui-projection.ts";
 
 const encodedMain = encodeURIComponent(MAIN_SESSION_KEY);
@@ -12,12 +12,13 @@ const encodedMain = encodeURIComponent(MAIN_SESSION_KEY);
 function socketRequest(
   socketPath: string,
   path: string,
-  options: { method?: string; headers?: Record<string, string> } = {},
+  options: { method?: string; headers?: Record<string, string>; body?: string } = {},
 ): Promise<IncomingMessage> {
+  const { body, ...rest } = options;
   return new Promise((resolve, reject) => {
-    request({ socketPath, path, ...options }, resolve)
+    request({ socketPath, path, ...rest }, resolve)
       .on("error", reject)
-      .end();
+      .end(body);
   });
 }
 
@@ -33,6 +34,9 @@ async function fixture(t: TestContext) {
   let sink: ControlUiEventSink | undefined;
   let detached = 0;
   let requestSeen: unknown;
+  let prompts = 0;
+  let promptSeen: unknown;
+  let created: unknown;
   const capabilities = {
     sessionsRead: true,
     transcriptRead: true,
@@ -50,6 +54,15 @@ async function fixture(t: TestContext) {
     controlUiTranscript: async (key: string, query: unknown) => {
       requestSeen = query;
       return key === MAIN_SESSION_KEY ? { entries: [], nextBefore: null } : undefined;
+    },
+    createChatSession: async (input: unknown) => {
+      created = input;
+      return { key: "agent:main:chat-new", kind: "chat" } as unknown as SessionRecord;
+    },
+    enqueueControlUiPrompt: async (input: unknown) => {
+      prompts += 1;
+      promptSeen = input;
+      return { requestId: "web:1", sessionKey: MAIN_SESSION_KEY, taskId: "7" };
     },
     controlUiObserve: async (key: string | undefined, observer: ControlUiEventSink) => {
       if (key !== undefined && key !== MAIN_SESSION_KEY) return undefined;
@@ -69,6 +82,9 @@ async function fixture(t: TestContext) {
     sink: () => sink,
     detached: () => detached,
     requestSeen: () => requestSeen,
+    prompts: () => prompts,
+    promptSeen: () => promptSeen,
+    created: () => created,
   };
 }
 
@@ -102,9 +118,43 @@ it("serves only the fixed read routes on an owner-only Unix socket", async (t) =
     assert.equal(response.statusCode, statusCode, path);
     await json(response);
   }
-  const mutation = await socketRequest(socketPath, "/v1/sessions", { method: "POST" });
-  assert.equal(mutation.statusCode, 405);
-  await json(mutation);
+  const created = await socketRequest(socketPath, "/v1/sessions", {
+    method: "POST",
+    body: JSON.stringify({ title: "Web planning" }),
+    headers: { "content-type": "application/json" },
+  });
+  assert.equal(created.statusCode, 201);
+  assert.deepEqual(await json(created), { key: "agent:main:chat-new", kind: "chat" });
+  assert.deepEqual(f.created(), { title: "Web planning" });
+  const prompt = await socketRequest(socketPath, `/v1/sessions/${encodedMain}/prompt`, {
+    method: "POST",
+    body: JSON.stringify({ requestId: "web:1", text: "Deploy the staging slot" }),
+    headers: { "content-type": "application/json" },
+  });
+  assert.equal(prompt.statusCode, 202);
+  assert.equal(((await json(prompt)) as { requestId: string }).requestId, "web:1");
+  assert.equal(f.prompts(), 1);
+  assert.deepEqual(f.promptSeen(), {
+    sessionKey: MAIN_SESSION_KEY,
+    requestId: "web:1",
+    text: "Deploy the staging slot",
+    mode: "followUp",
+  });
+  const badPrompt = await socketRequest(socketPath, `/v1/sessions/${encodedMain}/prompt`, {
+    method: "POST",
+    body: JSON.stringify({ requestId: "web:2", text: "", mode: "reject" }),
+  });
+  assert.equal(badPrompt.statusCode, 400);
+  await json(badPrompt);
+  const tooLarge = await socketRequest(socketPath, `/v1/sessions/${encodedMain}/prompt`, {
+    method: "POST",
+    headers: { "content-length": String(65_537) },
+  });
+  assert.equal(tooLarge.statusCode, 413);
+  await json(tooLarge);
+  const deleteRoute = await socketRequest(socketPath, "/v1/sessions", { method: "DELETE" });
+  assert.equal(deleteRoute.statusCode, 405);
+  await json(deleteRoute);
   const huge = await socketRequest(socketPath, "/v1/sessions", {
     headers: { "content-length": String(65_537) },
   });
