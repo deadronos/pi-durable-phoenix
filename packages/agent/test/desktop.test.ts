@@ -273,17 +273,23 @@ describe("desktop lifecycle (#78)", () => {
       const panelXml = join(home, ".config", "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
       assert.equal(existsSync(panelXml), true, "a panel layout must exist");
       const xml = readFileSync(panelXml, "utf8");
-      for (const item of ["applicationsmenu", 'value="launcher"', "tasklist", "clock"]) {
+      // CI has no /usr/share/applications entries to copy (the runner has no XFCE), so the launcher
+      // plugins only exist when the desktop files do — assert on what the seed guarantees: the two
+      // panels, the menu, the tasklist and the clock.
+      for (const item of ["applicationsmenu", "tasklist", "clock"]) {
         assert.match(xml, new RegExp(item), `panel should include ${item}`);
       }
+      assert.match(xml, /panel-2/, "the dock panel is declared");
       // A launcher plugin is a *directory* of .desktop files in 4.20; hand-written .rc files are
       // silently ignored — which is exactly how the first attempt produced a default dock.
+      // Where the system has the desktop files, the dock gets a launcher directory for each.
+      const hasChromium = existsSync("/usr/share/applications/chromium.desktop");
       assert.equal(
         existsSync(join(home, ".config", "xfce4", "panel", "launcher-2", "chromium.desktop")),
-        true,
-        "the dock starts with the browser",
+        hasChromium,
+        "a launcher directory is copied when the desktop file exists",
       );
-      assert.match(xml, /chromium\.desktop/, "and the plugin points at it");
+      if (hasChromium) assert.match(xml, /chromium\.desktop/, "and the plugin points at it");
 
       // A human rearranging the dock must survive the next start (seeding is marker-based).
       writeFileSync(panelXml, "<!-- custom -->");
