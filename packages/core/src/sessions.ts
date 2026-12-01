@@ -8,7 +8,7 @@ export const WORKER_SESSION_KEY = "agent:main:subagent-worker";
 const KEY_PATTERN = /^agent:([a-z0-9][a-z0-9-]{0,31}):([a-z0-9][a-z0-9-]{0,47})$/;
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
-export type SessionKind = "main" | "worker" | "task";
+export type SessionKind = "main" | "worker" | "task" | "chat";
 export type SessionState = "idle" | "running" | "waiting" | "done" | "failed" | "archived";
 
 /**

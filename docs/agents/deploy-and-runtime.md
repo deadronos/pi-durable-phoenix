@@ -46,7 +46,9 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 - The HTTP listener remains running and responsive.
 - SSE stream (`/api/events`) notifies the browser of heartbeat timeout or resume.
 - The browser preserves the last valid runtime snapshot and shows "Live stream reconnecting" status while SSE reconnects.
-- Sessions keeps the last valid session and transcript in memory while its separate agent stream reconnects. A worker booted from a slot without the adapter leaves the Sessions API unavailable until a compatible worker starts.
+- Sessions and Chat keep the last valid projection in memory while their separate agent stream reconnects. A worker booted from a slot without the adapter leaves the control API unavailable (503) until a compatible worker starts; the Chat workspace disables its composer instead of guessing state.
+- Chat mutations are durable tasks, so a prompt admitted just before a slot swap survives the restart. Reconnect re-reads the projection, and a retry reusing the same `requestId` returns the recorded task instead of admitting a second turn.
+- Shared Main mirroring to Telegram uses stable `web:<requestId>:input` / `web:<requestId>:output` queue IDs. Delivery is owner-only, happens after redaction, and is retried independently: a Telegram outage never blocks the browser turn. Telegram-origin turns are never mirrored back, because that channel already delivered them.
 - Invalid or incomplete snapshot updates are rejected by `buildSnapshotView` before DOM mutation, so stale data never corrupts the display.
 
 **Blue/Green slot swap or agent rebuild:**

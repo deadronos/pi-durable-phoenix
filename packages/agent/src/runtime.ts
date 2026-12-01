@@ -36,6 +36,10 @@ import {
   buildDeployReport,
   ConversationPersonaDoc,
   ConversationRoleDoc,
+  ControlUiPromptDoc,
+  type ControlUiPromptRecord,
+  type ControlUiPromptRequest,
+  type ControlUiPromptResult,
   createMemoryExtension,
   createSqliteBackup,
   type DeployReport,
@@ -61,6 +65,7 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
+  SessionsDoc,
   textOf,
   thinkingOf,
   type UserRole,
@@ -82,10 +87,11 @@ import {
 import { createBootNoticeTask, importBootNotice, type BootNotice } from "./boot-notices.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { createExecutionEnvironments } from "./execution-env.ts";
+import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
 import { controlUiPromptEntry } from "./control-ui-provenance.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
-import { createSubagentTask, SessionManager } from "./sessions.ts";
+import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
@@ -120,6 +126,8 @@ export interface PhoenixRuntimeOptions {
   models?: Models;
   onSwapRequested: (flag: RestartFlagPayload) => void;
   onProactiveMessage?: (text: string, id: string) => Promise<void>;
+  /** Owner-channel mirror for a settled Shared Main browser prompt. */
+  onControlUiSettled?: (record: ControlUiPromptRecord, answer: string) => Promise<void>;
   onStorageFailed?: () => void;
   onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
   /** Default token budget for subagents (null = unlimited). */
@@ -175,6 +183,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
   sessions(): Promise<SessionRecord[]>;
+  createChatSession(input?: ChatSessionInput): Promise<SessionRecord>;
+  enqueueControlUiPrompt(request: ControlUiPromptRequest): Promise<ControlUiPromptResult>;
   spawnSubagent(input: {
     task: string;
     title?: string;
@@ -620,6 +630,14 @@ export async function createPhoenixRuntime(
     },
   });
   registry.install(defineExtension({ name: "phoenix-subagent", tasks: [subagentTask] }));
+  const controlUiChatTask = createControlUiChatTask({
+    readAssistantText: (conversationId, entryId) =>
+      readConversationEntryText(harness!, conversationId, entryId),
+    ...(options.onControlUiSettled === undefined ? {} : { onSettled: options.onControlUiSettled }),
+  });
+  registry.install(
+    defineExtension({ name: "phoenix-control-ui-chat", tasks: [controlUiChatTask] }),
+  );
   const sessionManager = new SessionManager({
     harness,
     registry,
@@ -988,6 +1006,58 @@ export async function createPhoenixRuntime(
 
     sessions() {
       return sessionManager.list();
+    },
+
+    createChatSession(input) {
+      return sessionManager.createChat(input);
+    },
+
+    async enqueueControlUiPrompt(request) {
+      const sessions = await harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+      const record = sessions?.sessions[request.sessionKey];
+      if (record === undefined || record.state === "archived") {
+        throw new Error("Unknown session");
+      }
+      const conversation = await harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
+      if (conversation === undefined) throw new Error("Session conversation is unavailable");
+      return conversation.commit(async (tx) => {
+        const doc = await tx.doc(ControlUiPromptDoc);
+        const existing = doc.requests[request.requestId];
+        if (existing !== undefined) {
+          return {
+            requestId: existing.requestId,
+            sessionKey: existing.sessionKey,
+            taskId: existing.taskId,
+          };
+        }
+        const input = {
+          sessionKey: request.sessionKey,
+          conversationId: record.conversationId,
+          requestId: request.requestId,
+          text: request.text,
+          mode: request.mode,
+        };
+        const taskId = await tx.createTask(controlUiChatTask, input, {
+          conversationId: record.conversationId,
+          ownership: { kind: "conversation" },
+          background: true,
+        });
+        doc.requests[request.requestId] = {
+          requestId: request.requestId,
+          taskId: String(taskId),
+          sessionKey: request.sessionKey,
+          source: "browser",
+          text: request.text,
+          settled: false,
+          createdAt: Date.now(),
+          settledAt: null,
+        };
+        return {
+          requestId: request.requestId,
+          sessionKey: request.sessionKey,
+          taskId: String(taskId),
+        };
+      }, BACKGROUND_CONTEXT);
     },
 
     spawnSubagent(input) {

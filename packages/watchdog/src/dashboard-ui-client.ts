@@ -489,6 +489,7 @@ export function renderDashboardClient(): string {
           }
         }
         void sessionsView.setActive(route === "sessions");
+        void chatView.setActive(route === "chat");
       }
 
       for (const control of document.querySelectorAll("[data-collapse-region]")) {
@@ -1355,7 +1356,417 @@ export function renderDashboardClient(): string {
         });
       }
 
+      function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets }) {
+        const baseUrl = "/api/control/v1";
+        const DRAFT_STORAGE_KEY = "phoenix_control_ui_chat_drafts_v1";
+        const MAIN_KEY = "agent:main:main";
+        const byId = (id) => document.getElementById(id);
+        const select = byId("chat-session-select");
+        const newButton = byId("chat-new-session");
+        const refreshButton = byId("chat-refresh");
+        const status = byId("chat-status");
+        const connection = byId("chat-connection");
+        const transcript = byId("chat-transcript");
+        const live = byId("chat-live");
+        const form = byId("chat-composer");
+        const input = byId("chat-input");
+        const sendButton = byId("chat-send");
+        const steerButton = byId("chat-steer");
+        const stopButton = byId("chat-stop");
+        const compactButton = byId("chat-compact");
+        const approveButton = byId("chat-approve");
+        const denyButton = byId("chat-deny");
+        const draftNote = byId("chat-draft-note");
+        const capabilityNote = byId("chat-capability-note");
+        const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+        const element = (tag, text, className = "") => {
+          const node = document.createElement(tag);
+          node.textContent = text;
+          node.className = className;
+          return node;
+        };
+        const label = (value) => value[0].toUpperCase() + value.slice(1).replaceAll("-", " ");
+        const isText = (value) => typeof value === "string";
+        let active = false;
+        let capabilities = null;
+        let sessions = [];
+        let key = null;
+        let entries = [];
+        let pendingApproval = null;
+        let source = null;
+        let sourceUrl = null;
+        let retry = null;
+        let request = null;
+
+        const chatDefaults = () => presets();
+        const sessionName = (session) => session.key === MAIN_KEY ? "Shared Main" : session.title || session.key;
+
+        function validSession(item) {
+          return item && isText(item.key) && ["main", "chat"].includes(item.kind) &&
+            isText(item.title) && ["idle", "running", "waiting", "done", "failed", "archived"].includes(item.state);
+        }
+
+        function validPage(page) {
+          return Array.isArray(page?.entries) && page.entries.every((entry) => entry && isText(entry.id) &&
+            isText(entry.text) && ["user", "assistant", "tool", "system"].includes(entry.role) &&
+            ["browser", "telegram", "cron", "subagent", "unknown"].includes(entry.source) &&
+            (entry.toolName === undefined || isText(entry.toolName)));
+        }
+
+        function validLive(value) {
+          return value && ["idle", "running", "waiting", "retrying", "compacting", "approval"].includes(value.status) &&
+            Array.isArray(value.tools) && Array.isArray(value.approvals || []);
+        }
+
+        function readDrafts() {
+          try {
+            const stored = JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || "{}");
+            return stored && typeof stored === "object" ? stored : {};
+          } catch {
+            return {};
+          }
+        }
+
+        function readDraft(sessionKey) {
+          const draft = readDrafts()[sessionKey];
+          return draft && isText(draft.text) && isText(draft.requestId) ? draft : null;
+        }
+
+        function writeDraft(sessionKey, draft) {
+          if (!chatDefaults().preserveDrafts) return;
+          const drafts = readDrafts();
+          drafts[sessionKey] = draft;
+          try {
+            localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
+          } catch {
+            /* storage is presentation-only */
+          }
+        }
+
+        function clearDraft(sessionKey) {
+          const drafts = readDrafts();
+          delete drafts[sessionKey];
+          try {
+            localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(drafts));
+          } catch {
+            /* storage is presentation-only */
+          }
+        }
+
+        function newRequestId() {
+          const random = typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() :
+            String(Date.now()) + Math.random().toString(16).slice(2);
+          return "web:" + random;
+        }
+
+        function renderSessions() {
+          const visible = sessions.filter(validSession);
+          select.textContent = "";
+          for (const session of visible) {
+            const option = element("option", sessionName(session) + " · " + label(session.state));
+            option.value = session.key;
+            select.append(option);
+          }
+          select.value = key || MAIN_KEY;
+          byId("chat-scope").textContent = key === MAIN_KEY ? "Shared Main" : "Independent chat";
+        }
+
+        function renderTranscript() {
+          transcript.textContent = "";
+          const latest = entries.slice(-50);
+          for (const entry of latest) {
+            const row = element("li", "");
+            const information = [label(entry.role), label(entry.source)];
+            if (entry.toolName) information.push(entry.toolName);
+            if (Number.isFinite(entry.timestamp)) information.push(dateFormat.format(entry.timestamp));
+            row.append(element("div", information.join(" · "), "muted"));
+            if (entry.role === "tool" && !chatDefaults().expandToolOutput) {
+              row.append(element("details", ""), element("p", entry.text.split("\n")[0].slice(0, 160), "session-output"));
+            } else {
+              row.append(element("p", entry.text, "session-output"));
+            }
+            transcript.append(row);
+          }
+          if (!latest.length) transcript.append(element("li", "No messages yet.", "muted"));
+        }
+
+        function renderLive(value) {
+          live.textContent = "";
+          pendingApproval = null;
+          if (!value) {
+            renderControls(false, false);
+            return;
+          }
+          const position = [value.status === "approval" ? "Awaiting approval" : label(value.status)];
+          if (value.turn != null) position.push("Turn " + value.turn);
+          if (value.attempt != null) position.push("Attempt " + value.attempt);
+          if (value.retryAt != null) position.push("Retry " + dateFormat.format(value.retryAt));
+          live.append(element("p", position.join(" · "), "muted"));
+          if (value.error) live.append(element("p", value.error, "session-output"));
+          if (chatDefaults().showToolActivity && value.tools.length) {
+            const tools = element("ul", "");
+            for (const tool of value.tools.slice(0, 20)) {
+              tools.append(element("li", tool.name + " · " + label(tool.status), "muted"));
+            }
+            live.append(tools);
+          }
+          const approval = value.approvals && value.approvals[0];
+          if (approval) {
+            pendingApproval = approval.requestId;
+            live.append(element("p", "Approval needed · " + approval.toolName + " · " + approval.summary, "session-output"));
+          }
+          renderControls(true, value.status === "approval" && Boolean(pendingApproval));
+        }
+
+        function renderControls(connected, canApprove) {
+          const flags = capabilities || {};
+          sendButton.disabled = !active || !flags.prompts || !connected;
+          steerButton.disabled = !active || !flags.steer || !connected;
+          stopButton.disabled = !active || !flags.cancel || !connected;
+          compactButton.disabled = !active || !flags.compact || !connected;
+          approveButton.disabled = !active || !flags.approvals || !canApprove;
+          denyButton.disabled = !active || !flags.approvals || !canApprove;
+        }
+
+        async function readJson(path, signal) {
+          const response = await apiFetch(baseUrl + path, { signal });
+          if (!response.ok) throw response.status;
+          return response.json();
+        }
+
+        async function loadTranscript(signal) {
+          if (!key) return;
+          const page = await readJson("/sessions/" + encodeURIComponent(key) + "/transcript?limit=50", signal);
+          if (!validPage(page)) throw new Error("Invalid transcript page");
+          entries = page.entries;
+          renderTranscript();
+        }
+
+        async function refresh() {
+          if (!active) return;
+          request?.abort();
+          const controller = new AbortController();
+          request = controller;
+          renderAsyncState(status, "loading", "Checking chat capabilities…");
+          try {
+            const flags = await readJson("/capabilities", controller.signal);
+            if (controller.signal.aborted) return;
+            if (!flags || typeof flags.prompts !== "boolean") throw new Error("Invalid capabilities");
+            capabilities = flags;
+            capabilityNote.hidden = Boolean(flags.prompts);
+            form.hidden = !flags.prompts;
+            if (!flags.prompts) {
+              renderAsyncState(status, "ready", "Chat needs the agent control adapter. Sessions remain read-only.");
+              return;
+            }
+            renderAsyncState(connection, "loading", "Loading conversations…");
+            const snapshot = await readJson("/sessions", controller.signal);
+            if (controller.signal.aborted) return;
+            if (!Array.isArray(snapshot?.sessions)) throw new Error("Invalid session list");
+            sessions = snapshot.sessions;
+            const known = sessions.filter(validSession);
+            if (!known.some((session) => session.key === key)) {
+              key = known.some((session) => session.key === MAIN_KEY) ? MAIN_KEY : known[0]?.key || null;
+            }
+            renderSessions();
+            if (!key) {
+              renderAsyncState(status, "ready", "No conversations available.");
+              return;
+            }
+            await loadTranscript(controller.signal);
+            connect();
+            renderAsyncState(status, "ready", sessionName({ key, title: "" }) + " ready");
+          } catch (error) {
+            if (controller.signal.aborted) return;
+            renderAsyncState(status, error === 401 ? "unauthorized" : "error",
+              error === 401 ? "Dashboard authentication required." :
+                error === 503 ? "The agent control adapter is unavailable." : "Unable to load chat.");
+          } finally {
+            if (request === controller) request = null;
+          }
+        }
+
+        function closeStream() {
+          clearTimeout(retry);
+          retry = null;
+          source?.close();
+          source = null;
+          sourceUrl = null;
+        }
+
+        function connect() {
+          if (!active || !key || !capabilities?.events) return;
+          const url = withTokenQuery(baseUrl + "/events?session=" + encodeURIComponent(key));
+          if (source && sourceUrl === url) return;
+          closeStream();
+          renderAsyncState(connection, "loading", "Connecting…");
+          const stream = new EventSource(url);
+          source = stream;
+          sourceUrl = url;
+          stream.onerror = () => {
+            if (source !== stream) return;
+            renderAsyncState(connection, "loading", "Live connection lost. Reconnecting…");
+            if (stream.readyState === EventSource.CLOSED) {
+              closeStream();
+              retry = setTimeout(() => {
+                retry = null;
+                if (active) void refresh();
+              }, 3000);
+            }
+          };
+          const listen = (event, handle) => {
+            stream.addEventListener(event, (message) => {
+              if (source !== stream) return;
+              try {
+                handle(JSON.parse(message.data));
+              } catch {
+                /* ignore malformed frames */
+              }
+            });
+          };
+          listen("snapshot", (snapshot) => {
+            if (!Array.isArray(snapshot?.sessions)) return;
+            sessions = snapshot.sessions;
+            renderSessions();
+            renderAsyncState(connection, "ready", "Live");
+          });
+          listen("session", (update) => {
+            if (update?.key !== key || !validLive(update.live)) return;
+            renderLive(update.live);
+          });
+          listen("transcript", (page) => {
+            if (!validPage(page) || !page.entries.length) return;
+            entries = page.entries;
+            renderTranscript();
+          });
+        }
+
+        async function mutate(path, body, done) {
+          if (!key) return;
+          renderAsyncState(status, "loading", "Sending…");
+          let result;
+          try {
+            const response = await apiFetch(baseUrl + path, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            result = await response.json().catch(() => ({}));
+            if (!response.ok) throw response.status;
+            renderAsyncState(status, "ready", done);
+            return result;
+          } catch (error) {
+            renderAsyncState(status, error === 401 ? "unauthorized" : "error",
+              error === 401 ? "Dashboard authentication required." :
+                error === 404 ? "That conversation is no longer available." :
+                  error === 409 ? result?.error || "The agent rejected that action." :
+                    "The action could not be delivered.");
+          }
+        }
+
+        async function send(mode) {
+          const text = input.value.trim();
+          if (!key || !text) return;
+          const existing = readDraft(key);
+          const requestId = existing?.requestId || newRequestId();
+          writeDraft(key, { text, requestId });
+          const path = mode === "steer" ?
+            "/sessions/" + encodeURIComponent(key) + "/actions/steer" :
+            "/sessions/" + encodeURIComponent(key) + "/prompt";
+          const result = await mutate(path, { requestId, text, mode: mode === "steer" ? "steer" : "followUp" },
+            mode === "steer" ? "Steer queued" : "Queued for " + sessionName({ key, title: "" }));
+          if (result) {
+            input.value = "";
+            clearDraft(key);
+            draftNote.textContent = "";
+          }
+        }
+
+        select.addEventListener("change", () => {
+          key = select.value;
+          entries = [];
+          renderTranscript();
+          renderLive(null);
+          closeStream();
+          void loadTranscript().then(() => connect()).catch(() => renderAsyncState(status, "error", "Unable to load that conversation."));
+        });
+        newButton.addEventListener("click", () => {
+          void (async () => {
+            const title = window.prompt("Name this conversation", "");
+            if (title === null) return;
+            const response = await apiFetch(baseUrl + "/sessions", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(title.trim() ? { title } : {}),
+            });
+            const session = await response.json().catch(() => null);
+            if (!response.ok || !isText(session?.key)) {
+              renderAsyncState(status, "error", "The conversation could not be created.");
+              return;
+            }
+            await refresh();
+            key = session.key;
+            renderSessions();
+            await loadTranscript();
+            connect();
+            input.focus();
+          })();
+        });
+        refreshButton.addEventListener("click", () => void refresh());
+        form.addEventListener("submit", (event) => {
+          event.preventDefault();
+          void send("followUp");
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter" || event.shiftKey || !chatDefaults().enterSends) return;
+          event.preventDefault();
+          void send("followUp");
+        });
+        input.addEventListener("input", () => {
+          if (!key) return;
+          draftNote.textContent = input.value ? "Draft saved" : "";
+          if (input.value) writeDraft(key, { text: input.value, requestId: readDraft(key)?.requestId || newRequestId() });
+          else clearDraft(key);
+        });
+        steerButton.addEventListener("click", () => void send("steer"));
+        stopButton.addEventListener("click", () => void mutate("/sessions/" + encodeURIComponent(key) + "/actions/abort", { action: "abort" }, "Stop requested"));
+        compactButton.addEventListener("click", () => void mutate("/sessions/" + encodeURIComponent(key) + "/actions/compact", { action: "compact" }, "Compaction requested"));
+        const decide = (allow) => {
+          if (!pendingApproval) return;
+          void mutate("/approvals/" + encodeURIComponent(pendingApproval), { allow, actor: "control-ui" },
+            allow ? "Approved" : "Denied");
+        };
+        approveButton.addEventListener("click", () => decide(true));
+        denyButton.addEventListener("click", () => decide(false));
+
+        async function setActive(next) {
+          if (next === active) return;
+          active = next;
+          if (!active) {
+            request?.abort();
+            request = null;
+            closeStream();
+            renderControls(false, false);
+            return;
+          }
+          if (chatDefaults().preserveDrafts && key) {
+            const draft = readDraft(key);
+            if (draft) input.value = draft.text;
+          }
+          await refresh();
+        }
+
+        renderControls(false, false);
+        return { setActive, refresh };
+      }
+
 ${renderDashboardSessionsClient()}      const sessionsView = createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv });
+      const chatView = createChatView({
+        apiFetch,
+        withTokenQuery,
+        renderAsyncState,
+        presets: () => preferences.chatDefaults,
+      });
       setRoute(
         window.location.hash.replace(/^#route-/, "") ||
           preferences.chatDefaults.defaultLanding ||

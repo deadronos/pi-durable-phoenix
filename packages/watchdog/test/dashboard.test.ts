@@ -394,7 +394,7 @@ describe("Watchdog control UI proxy", () => {
       (await fetch(base + "/sessions/agent:main:main/transcript", { headers })).status,
       404,
     );
-    assert.equal((await fetch(base + "/sessions", { headers, method: "POST" })).status, 405);
+    assert.equal((await fetch(base + "/sessions", { headers, method: "PUT" })).status, 405);
     assert.deepEqual(requests, []);
 
     const allowed = await fetch(
@@ -414,6 +414,84 @@ describe("Watchdog control UI proxy", () => {
       "/v1" + transcript + "?limit=50&before=42",
       "/v1" + transcript + "?limit=1",
     ]);
+  });
+
+  it("forwards allowlisted chat mutations with their bodies", async (t) => {
+    const { dashboard, socketPath } = controlProxyFixture(t);
+    const seen: { url: string; method: string; body: string }[] = [];
+    const agent = createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        seen.push({ url: req.url ?? "", method: req.method ?? "", body });
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    await listenOnSocket(agent, socketPath);
+    t.after(() => closeSocketServer(agent));
+    const { host, port } = await dashboard.start();
+    const base = `http://${host}:${port}/api/control/v1`;
+    const headers = {
+      authorization: "Bearer control-test-token",
+      "content-type": "application/json",
+    };
+    const mutation = async (path: string, body: unknown) => {
+      const response = await fetch(base + path, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+      });
+      await response.text();
+      return response.status;
+    };
+    const main = "/sessions/agent%3Amain%3Amain";
+
+    assert.equal(await mutation("/sessions", { title: "Web planning" }), 200);
+    for (const path of [
+      `${main}/prompt`,
+      `${main}/actions/steer`,
+      `${main}/actions/abort`,
+      `${main}/actions/compact`,
+      "/approvals/req-1",
+    ]) {
+      assert.equal(
+        await mutation(path, {
+          requestId: "web:1",
+          text: "go",
+          action: "abort",
+          allow: true,
+          actor: "owner",
+        }),
+        200,
+        path,
+      );
+    }
+    assert.equal(await mutation("/private", { title: "x" }), 404);
+    assert.equal(await mutation("/sessions/%2Fprivate/prompt", { text: "x" }), 404);
+    assert.equal(await mutation("/approvals/bad id", { allow: true }), 404);
+    const tooLarge = await fetch(base + "/sessions", {
+      method: "POST",
+      headers,
+      body: "x".repeat(70 * 1024),
+    });
+    assert.equal(tooLarge.status, 413);
+    await tooLarge.text();
+
+    assert.deepEqual(
+      seen.map(({ url, method }) => ({ url, method })),
+      [
+        { url: "/v1/sessions", method: "POST" },
+        { url: "/v1/sessions/agent%3Amain%3Amain/prompt", method: "POST" },
+        { url: "/v1/sessions/agent%3Amain%3Amain/actions/steer", method: "POST" },
+        { url: "/v1/sessions/agent%3Amain%3Amain/actions/abort", method: "POST" },
+        { url: "/v1/sessions/agent%3Amain%3Amain/actions/compact", method: "POST" },
+        { url: "/v1/approvals/req-1", method: "POST" },
+      ],
+    );
+    assert.deepEqual(JSON.parse(seen[0]!.body), { title: "Web planning" });
   });
 
   it("ends stale agent streams and accepts a fresh stream after restart", async (t) => {

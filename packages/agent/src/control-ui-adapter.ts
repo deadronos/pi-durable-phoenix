@@ -5,6 +5,9 @@ import { join } from "node:path";
 import {
   CONTROL_UI_SOCKET_NAME,
   isControlUiSessionKey,
+  normalizeControlUiActionRequest,
+  normalizeControlUiPromptRequest,
+  normalizeControlUiSessionCreateRequest,
   normalizeControlUiTranscriptRequest,
 } from "@pi-phoenix/core";
 import type { ControlUiEventSink } from "./control-ui-projection.ts";
@@ -16,8 +19,41 @@ const SOCKET_PROBE_TIMEOUT_MS = 1_000;
 
 type AdapterRuntime = Pick<
   PhoenixRuntime,
-  "controlUiCapabilities" | "controlUiSnapshot" | "controlUiTranscript" | "controlUiObserve"
+  | "controlUiCapabilities"
+  | "controlUiSnapshot"
+  | "controlUiTranscript"
+  | "controlUiObserve"
+  | "controlUiSessionConversationId"
+  | "createChatSession"
+  | "enqueueControlUiPrompt"
+  | "abort"
+  | "compact"
+  | "resolveApproval"
 > & { config: Pick<PhoenixRuntime["config"], "dataDir"> };
+
+type Body = { ok: true; value: unknown } | { ok: false; status: number; error: string };
+
+async function readJsonBody(req: IncomingMessage): Promise<Body> {
+  const length = Number(req.headers["content-length"] ?? 0);
+  if (length > REQUEST_LIMIT) return { ok: false, status: 413, error: "Request body too large" };
+  if (req.headers["transfer-encoding"] !== undefined) {
+    return { ok: false, status: 400, error: "Chunked request bodies are not supported" };
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = chunk as Buffer;
+    size += buffer.length;
+    if (size > REQUEST_LIMIT) return { ok: false, status: 413, error: "Request body too large" };
+    chunks.push(buffer);
+  }
+  try {
+    const text = Buffer.concat(chunks).toString("utf8");
+    return { ok: true, value: text === "" ? {} : JSON.parse(text) };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON body" };
+  }
+}
 
 export type ControlUiAdapter = {
   start(): Promise<{ socketPath: string }>;
@@ -151,15 +187,121 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
     flush();
   }
 
+  async function post(req: IncomingMessage, res: ServerResponse, path: string) {
+    const body = await readJsonBody(req);
+    if (!body.ok) {
+      res.setHeader("Connection", "close");
+      json(res, body.status, { error: body.error });
+      return;
+    }
+    try {
+      if (path === "/v1/sessions") {
+        const created = await runtime.createChatSession(
+          normalizeControlUiSessionCreateRequest(body.value),
+        );
+        json(res, 201, created);
+        return;
+      }
+      const promptMatch = /^\/v1\/sessions\/([^/]+)\/prompt$/.exec(path);
+      if (promptMatch !== null) {
+        let key = "";
+        try {
+          key = decodeURIComponent(promptMatch[1] ?? "");
+        } catch {
+          // Treated like any other unknown session below.
+        }
+        const request = normalizeControlUiPromptRequest(key, body.value);
+        if (request === undefined) {
+          json(res, 400, { error: "Invalid prompt request" });
+          return;
+        }
+        json(res, 202, await runtime.enqueueControlUiPrompt(request));
+        return;
+      }
+      const actionMatch = /^\/v1\/sessions\/([^/]+)\/actions\/(steer|abort|compact)$/.exec(path);
+      if (actionMatch !== null) {
+        let key = "";
+        try {
+          key = decodeURIComponent(actionMatch[1] ?? "");
+        } catch {
+          // Rejected below.
+        }
+        if (!isControlUiSessionKey(key)) {
+          json(res, 400, { error: "Invalid session key" });
+          return;
+        }
+        const conversationId = await runtime.controlUiSessionConversationId(key);
+        if (conversationId === undefined) {
+          json(res, 404, { error: "Unknown session" });
+          return;
+        }
+        if (actionMatch[2] === "steer") {
+          const request = normalizeControlUiPromptRequest(key, body.value);
+          if (request === undefined) {
+            json(res, 400, { error: "Invalid steer request" });
+            return;
+          }
+          json(res, 202, await runtime.enqueueControlUiPrompt({ ...request, mode: "steer" }));
+          return;
+        }
+        const action = normalizeControlUiActionRequest(body.value);
+        if (action?.action === "abort") {
+          await runtime.abort(conversationId);
+          json(res, 200, { ok: true });
+          return;
+        }
+        if (action?.action === "compact") {
+          json(res, 200, {
+            ok: true,
+            result: await runtime.compact(action.instructions, conversationId),
+          });
+          return;
+        }
+        json(res, 400, { error: "Invalid session action" });
+        return;
+      }
+      const approvalMatch = /^\/v1\/approvals\/([^/]+)$/.exec(path);
+      if (approvalMatch !== null) {
+        let requestId = "";
+        try {
+          requestId = decodeURIComponent(approvalMatch[1] ?? "");
+        } catch {
+          // Rejected below.
+        }
+        const action = normalizeControlUiActionRequest(body.value, requestId);
+        if (action?.action !== "approve") {
+          json(res, 400, { error: "Invalid approval decision" });
+          return;
+        }
+        const result = await runtime.resolveApproval(
+          action.requestId,
+          action.allow,
+          action.actor,
+          action.reason,
+        );
+        if (!result.ok) {
+          json(res, 409, { error: result.summary ?? "Approval could not be resolved" });
+          return;
+        }
+        json(res, 200, result);
+        return;
+      }
+      missing(res);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Prompt could not be admitted";
+      json(res, message === "Unknown session" ? 404 : 409, { error: message });
+    }
+  }
+
   async function dispatch(req: IncomingMessage, res: ServerResponse) {
-    if (req.method !== "GET") {
-      res.setHeader("Allow", "GET");
+    if (req.method !== "GET" && req.method !== "POST") {
+      res.setHeader("Allow", "GET, POST");
       res.setHeader("Connection", "close");
       json(res, 405, { error: "Method not allowed" });
       return;
     }
     const length = Number(req.headers["content-length"] ?? 0);
-    if (length > REQUEST_LIMIT || req.headers["transfer-encoding"] !== undefined || length > 0) {
+    if (req.method === "GET" && (length > 0 || req.headers["transfer-encoding"] !== undefined)) {
       res.setHeader("Connection", "close");
       json(res, length > REQUEST_LIMIT ? 413 : 400, { error: "Request body is not supported" });
       return;
@@ -173,6 +315,10 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
     const question = target.indexOf("?");
     const path = question < 0 ? target : target.slice(0, question);
     const query = new URLSearchParams(question < 0 ? "" : target.slice(question + 1));
+    if (req.method === "POST") {
+      await post(req, res, path);
+      return;
+    }
     if (path === "/v1/capabilities") {
       json(res, 200, runtime.controlUiCapabilities());
     } else if (path === "/v1/sessions") {

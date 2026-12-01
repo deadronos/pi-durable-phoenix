@@ -452,6 +452,39 @@ export function renderDashboardStyles(): string {
         overflow-wrap: anywhere;
       }
 
+      .chat-layout {
+        display: grid;
+        gap: 1rem;
+      }
+
+      .chat-thread {
+        min-width: 0;
+      }
+
+      .chat-composer {
+        display: grid;
+        gap: 0.5rem;
+        border-top: 1px solid var(--border);
+        padding-top: 0.85rem;
+        margin-top: 1rem;
+      }
+
+      .chat-composer textarea {
+        width: 100%;
+        font: inherit;
+        color: inherit;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.6rem 0.75rem;
+        resize: vertical;
+      }
+
+      .session-live ul {
+        margin: 0.4rem 0 0;
+        padding-left: 1.1rem;
+      }
+
       @media (min-width: 900px) {
         .sessions-layout {
           grid-template-columns: minmax(12rem, 0.85fr) minmax(0, 2fr);

@@ -4,6 +4,7 @@ import {
   AgentDoc,
   CompactionEntry,
   type Conversation,
+  type ConversationId,
   type ConversationView,
   type EntryId,
   type EntryRecord,
@@ -20,6 +21,7 @@ import {
   CONTROL_UI_TRANSCRIPT_LIMIT,
   type ControlUiCapabilities,
   type ControlUiLive,
+  type ControlUiPendingApproval,
   type ControlUiSession,
   type ControlUiSessionEvent,
   type ControlUiSessionSnapshot,
@@ -150,6 +152,7 @@ async function readTranscript(
 export function projectControlUiLive(
   live: LiveState | undefined,
   approvalTasks: ReadonlySet<TaskId>,
+  pending: readonly ControlUiPendingApproval[] = [],
 ): ControlUiLive {
   const slots = [...(live?.tools ?? []), ...(live?.nestedTools ?? [])];
   const retry = live?.generation?.retry ?? live?.compactions?.find((item) => item.retry)?.retry;
@@ -183,6 +186,15 @@ export function projectControlUiLive(
     ...(live?.generation !== undefined ? { attempt: live.generation.attempt } : {}),
     ...(retry !== undefined ? { retryAt: retry.at } : {}),
     ...(error !== undefined ? { error: safeText(error) } : {}),
+    ...(pending.length === 0
+      ? {}
+      : {
+          approvals: pending.slice(0, 5).map((item) => ({
+            requestId: safeLabel(item.requestId),
+            toolName: safeLabel(item.toolName),
+            summary: safeText(item.summary),
+          })),
+        }),
     tools: slots.slice(0, LIVE_TOOL_LIMIT).map((slot) => ({
       name: safeLabel(slot.name),
       status: slot.status,
@@ -248,11 +260,11 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         sessionsRead: true,
         transcriptRead: true,
         events: true,
-        prompts: false,
-        steer: false,
-        cancel: false,
-        compact: false,
-        approvals: false,
+        prompts: true,
+        steer: true,
+        cancel: true,
+        compact: true,
+        approvals: true,
       };
     },
 
@@ -264,6 +276,10 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
       ]);
       return buildSnapshot(records, { usage, live, model: agent?.model });
+    },
+
+    async controlUiSessionConversationId(key: string): Promise<ConversationId | undefined> {
+      return (await conversationFor(key))?.id;
     },
 
     async controlUiTranscript(
@@ -340,7 +356,17 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         const approvalTasks = new Set(
           Object.values(approvals?.pending ?? {}).map(({ taskId }) => taskId),
         );
-        emit({ type: "session", data: { key, live: projectControlUiLive(live, approvalTasks) } });
+        emit({
+          type: "session",
+          data: {
+            key,
+            live: projectControlUiLive(
+              live,
+              approvalTasks,
+              Object.values(approvals?.pending ?? {}),
+            ),
+          },
+        });
         if (view.entries !== previousEntries) {
           previousEntries = view.entries;
           emit({

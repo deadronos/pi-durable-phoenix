@@ -33,6 +33,7 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 - **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, modal narrow-view drawers/sheets), theme tokens (Ember warm/neutral default, Bone light, Graphite low-chroma dark, AA-contrast accent ink), semantic status colors, motion and reduced-motion support.
 - **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state.
 - **`dashboard-ui-sessions.ts`** — Sessions search, details, transcript pagination, and reconnect state.
+- **Chat view (inside `dashboard-ui-client.ts`)** — Capability-gated composer for Shared Main and independent chats: durable prompts, steer/stop/compact/approvals, live tool cards, and per-session drafts.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
 
 The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
@@ -45,7 +46,7 @@ The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/a
 - **Workspace mode:** `"expanded"` (all regions visible), `"compact"` (primary rail only, context rail and runtime inspector hidden), or `"focus"` (all shell chrome hidden except restore controls). Default: `"expanded"`.
 - **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Manual desktop collapses derive the nearest canonical Expanded, Compact, or Focus mode before persistence; explicit restore actions from Compact or Focus transition to Expanded with every region visible.
 - **Collapsed Overview panels:** an independent persisted set for each operational panel. Narrow-view rail/sheet visibility remains a transient modal presentation so a first mobile load does not cover the workspace.
-- **Chat behavior defaults** (Phase B+): stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning.
+- **Chat behavior defaults:** stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning (off by default). Per-session drafts are presentation-only and keyed by public session key.
 
 Runtime and session state **never** live in browser storage. All durable state remains in watchdog APIs and Pi Durable SQLite.
 
@@ -60,8 +61,18 @@ Runtime and session state **never** live in browser storage. All durable state r
 **Phase B live route**
 
 - **Sessions** shows searchable Phoenix sessions with parent and worker relationships, lifecycle state,
-  model, usage and budgets, and a paged transcript. The selected session streams read-only updates.
-  Chat and its browser-originated actions remain part of Phase C.
+  model, usage and budgets, and a paged transcript. The selected session streams updates; its action
+  buttons stay disabled because mutations belong to Chat.
+
+**Phase C live route**
+
+- **Chat** defaults to `agent:main:main` ("Shared Main") and can create or select independent
+  `chat` sessions. It submits prompts, steers, stops, compacts, and resolves approvals only when the
+  adapter reports the matching capability. Reasoning stays hidden until the Settings toggle is on.
+  Queued prompts report their task, live tool activity is compact by default, and failed mutations
+  keep the draft.
+- Shared Main is one Pi Durable conversation admitted by both the browser and Telegram. Browser
+  prompts are durable tasks; a reload reconstructs the same transcript from the projection.
 
 ### Session Read API
 
@@ -80,6 +91,23 @@ fields shown here and does not forward the dashboard token or upstream response 
 The proxy's shared protocol helpers use no package dependencies at runtime. Only the agent reads
 Pi Durable. It resolves public keys against `SessionsDoc` before reading a conversation and applies
 secret redaction before serialization. See [sessions.md](sessions.md) for the read model.
+
+Mutations use the same authenticated proxy with an explicit POST allowlist; anything else is 404,
+and other methods return 405. Bodies are limited to 64 KiB and forwarded as `application/json`:
+
+| Dashboard POST                                         | Agent POST                                 | Body                                   |
+| ------------------------------------------------------ | ------------------------------------------ | -------------------------------------- |
+| `/api/control/v1/sessions`                             | `/v1/sessions`                             | `{ title? }`                           |
+| `/api/control/v1/sessions/:encodedKey/prompt`          | `/v1/sessions/:encodedKey/prompt`          | `{ requestId, text, mode }`            |
+| `/api/control/v1/sessions/:encodedKey/actions/steer`   | `/v1/sessions/:encodedKey/actions/steer`   | `{ requestId, text }`                  |
+| `/api/control/v1/sessions/:encodedKey/actions/abort`   | `/v1/sessions/:encodedKey/actions/abort`   | `{ action: "abort" }`                  |
+| `/api/control/v1/sessions/:encodedKey/actions/compact` | `/v1/sessions/:encodedKey/actions/compact` | `{ action: "compact", instructions? }` |
+| `/api/control/v1/approvals/:requestId`                 | `/v1/approvals/:requestId`                 | `{ allow, actor, reason? }`            |
+
+The agent admits a prompt through the durable `phoenix.control-ui-chat` task, so the HTTP response
+is `202` with the task ID rather than the answer. Web-origin Shared Main turns are mirrored to the
+owner Telegram chat as `web:<requestId>:input` and `web:<requestId>:output` after redaction;
+independent chats and Telegram-origin turns are not mirrored.
 
 The SSE stream emits `snapshot`, `session`, and `transcript` events and sends heartbeat comments every
 15 seconds. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When

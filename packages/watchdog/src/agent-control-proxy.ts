@@ -3,26 +3,31 @@ import { join } from "node:path";
 import { pipeline } from "node:stream";
 import {
   CONTROL_UI_SOCKET_NAME,
+  isControlUiRequestId,
   isControlUiSessionKey,
   normalizeControlUiTranscriptRequest,
 } from "../../core/src/control-ui.ts";
 
 const PREFIX = "/api/control";
 const UNAVAILABLE = "Agent control adapter unavailable";
+const BODY_LIMIT = 64 * 1024;
 
-function transcriptPath(segment: string, query: URLSearchParams): string | undefined {
+function canonicalKey(segment: string): string | undefined {
   let key: string;
   try {
     key = decodeURIComponent(segment);
   } catch {
     return undefined;
   }
-  if (
-    !isControlUiSessionKey(key) ||
-    encodeURIComponent(key).toLowerCase() !== segment.toLowerCase()
-  ) {
-    return undefined;
-  }
+  return isControlUiSessionKey(key) &&
+    encodeURIComponent(key).toLowerCase() === segment.toLowerCase()
+    ? key
+    : undefined;
+}
+
+function transcriptPath(segment: string, query: URLSearchParams): string | undefined {
+  const key = canonicalKey(segment);
+  if (key === undefined) return undefined;
   const { limit, before } = normalizeControlUiTranscriptRequest({
     limit: query.has("limit") ? Number(query.get("limit")) : undefined,
     before: query.get("before"),
@@ -43,6 +48,34 @@ function resolveAgentPath(path: string, query: URLSearchParams): string | undefi
   return key === undefined ? undefined : transcriptPath(key, query);
 }
 
+/** Chat mutations are an explicit allowlist; nothing else may carry a body upstream. */
+function resolveMutationPath(path: string): string | undefined {
+  if (path === "/v1/sessions") return path;
+  const prompt = /^\/v1\/sessions\/([^/]+)\/prompt$/.exec(path)?.[1];
+  if (prompt !== undefined) {
+    const key = canonicalKey(prompt);
+    return key === undefined ? undefined : `/v1/sessions/${encodeURIComponent(key)}/prompt`;
+  }
+  const action = /^\/v1\/sessions\/([^/]+)\/actions\/(steer|abort|compact)$/.exec(path);
+  if (action !== null) {
+    const key = canonicalKey(action[1] ?? "");
+    return key === undefined
+      ? undefined
+      : `/v1/sessions/${encodeURIComponent(key)}/actions/${action[2]}`;
+  }
+  const approval = /^\/v1\/approvals\/([^/]+)$/.exec(path)?.[1];
+  if (approval === undefined) return undefined;
+  let requestId: string;
+  try {
+    requestId = decodeURIComponent(approval);
+  } catch {
+    return undefined;
+  }
+  return isControlUiRequestId(requestId)
+    ? `/v1/approvals/${encodeURIComponent(requestId)}`
+    : undefined;
+}
+
 export function createAgentControlProxy(
   dataDir: string,
   maxSseClients: number,
@@ -52,52 +85,45 @@ export function createAgentControlProxy(
   const clients = new Set<ServerResponse>();
   let streams = 0;
 
-  function handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
-    const rawPath = req.url?.split("?", 1)[0] ?? "";
-    if (!rawPath.startsWith(PREFIX + "/") && !url.pathname.startsWith(PREFIX + "/")) {
-      return false;
-    }
-    const path = rawPath.startsWith(PREFIX + "/")
-      ? resolveAgentPath(rawPath.slice(PREFIX.length), url.searchParams)
-      : undefined;
-    if (path === undefined) {
-      sendJson(res, 404, { error: "Not found" });
-      return true;
-    }
-    if (req.method !== "GET") {
-      res.setHeader("allow", "GET");
-      sendJson(res, 405, { error: "Method not allowed" });
-      return true;
-    }
-    if (Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"]) {
-      sendJson(res, 400, { error: "Request body is not supported" });
-      return true;
-    }
-
-    const isStream = path === "/v1/events" || path.startsWith("/v1/events?");
+  function forward(
+    res: ServerResponse,
+    target: string,
+    method: "GET" | "POST",
+    body?: Buffer,
+  ): void {
+    const isStream =
+      method === "GET" && (target === "/v1/events" || target.startsWith("/v1/events?"));
     if (isStream && streams >= maxSseClients) {
       sendJson(res, 503, { error: "Too many SSE connections" });
-      return true;
+      return;
     }
     clients.add(res);
     if (isStream) streams++;
-    const upstream = request({ socketPath, path, method: "GET", agent: false }, (incoming) => {
-      const status = incoming.statusCode ?? 502;
-      const streaming = isStream && status === 200;
-      const type = streaming ? "text/event-stream" : "application/json";
-      if (incoming.headers["content-type"]?.split(";", 1)[0]?.trim() !== type) {
-        incoming.destroy();
-        sendJson(res, 503, { error: UNAVAILABLE });
-        return;
-      }
-      upstream.setTimeout(streaming ? 45_000 : 10_000);
-      res.writeHead(status, {
-        "content-type": `${type}; charset=utf-8`,
-        "cache-control": "no-store, no-transform",
-      });
-      if (streaming) res.flushHeaders();
-      pipeline(incoming, res, () => {});
-    });
+    const headers =
+      body === undefined
+        ? undefined
+        : { "content-type": "application/json", "content-length": String(body.length) };
+    const timeout = isStream ? 45_000 : method === "POST" ? 60_000 : 10_000;
+    const upstream = request(
+      { socketPath, path: target, method, agent: false, headers },
+      (incoming) => {
+        const status = incoming.statusCode ?? 502;
+        const streaming = isStream && status === 200;
+        const type = streaming ? "text/event-stream" : "application/json";
+        if (incoming.headers["content-type"]?.split(";", 1)[0]?.trim() !== type) {
+          incoming.destroy();
+          sendJson(res, 503, { error: UNAVAILABLE });
+          return;
+        }
+        upstream.setTimeout(streaming ? 45_000 : timeout);
+        res.writeHead(status, {
+          "content-type": `${type}; charset=utf-8`,
+          "cache-control": "no-store, no-transform",
+        });
+        if (streaming) res.flushHeaders();
+        pipeline(incoming, res, () => {});
+      },
+    );
     upstream.setTimeout(10_000, () => upstream.destroy(new Error(UNAVAILABLE)));
     upstream.on("error", () => {
       if (res.destroyed) return;
@@ -109,7 +135,62 @@ export function createAgentControlProxy(
       if (isStream) streams--;
       upstream.destroy();
     });
-    upstream.end();
+    upstream.end(body);
+  }
+
+  function handle(req: IncomingMessage, res: ServerResponse, url: URL): boolean {
+    const rawPath = req.url?.split("?", 1)[0] ?? "";
+    if (!rawPath.startsWith(PREFIX + "/") && !url.pathname.startsWith(PREFIX + "/")) {
+      return false;
+    }
+    const inner = rawPath.startsWith(PREFIX + "/") ? rawPath.slice(PREFIX.length) : undefined;
+    const method = req.method === "POST" ? "POST" : "GET";
+    let path: string | undefined;
+    if (inner !== undefined) {
+      path =
+        method === "POST" ? resolveMutationPath(inner) : resolveAgentPath(inner, url.searchParams);
+    }
+    if (path === undefined) {
+      sendJson(res, 404, { error: "Not found" });
+      return true;
+    }
+    if (req.method !== "GET" && req.method !== "POST") {
+      res.setHeader("allow", "GET, POST");
+      sendJson(res, 405, { error: "Method not allowed" });
+      return true;
+    }
+    if (method === "GET") {
+      if (Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"]) {
+        sendJson(res, 400, { error: "Request body is not supported" });
+        return true;
+      }
+      forward(res, path, "GET");
+      return true;
+    }
+    if (Number(req.headers["content-length"] ?? 0) > BODY_LIMIT) {
+      res.setHeader("connection", "close");
+      sendJson(res, 413, { error: "Request body too large" });
+      return true;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > BODY_LIMIT) tooLarge = true;
+      else chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (tooLarge) {
+        res.setHeader("connection", "close");
+        sendJson(res, 413, { error: "Request body too large" });
+        return;
+      }
+      forward(res, path, "POST", Buffer.concat(chunks));
+    });
+    req.on("error", () => {
+      if (!res.headersSent) sendJson(res, 400, { error: "Request body could not be read" });
+    });
     return true;
   }
 
