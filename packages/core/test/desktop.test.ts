@@ -77,6 +77,10 @@ describe("desktop command shapes (#78)", () => {
     assert.ok(args.includes(`--user-data-dir=${config.profileDir}`));
     assert.ok(args.includes("--no-sandbox"), "user namespaces are unavailable in this container");
     assert.ok(args.includes("--disable-dev-shm-usage"), "/dev/shm is 64 MB by default");
+    assert.ok(
+      args.includes("--test-type"),
+      "suppresses the --no-sandbox infobar in every screenshot",
+    );
     assert.ok(args.includes("--window-size=1280,800"));
     assert.equal(args.at(-1), "https://example.com");
     assert.equal(buildBrowserArgs(config).at(-1), "about:blank");

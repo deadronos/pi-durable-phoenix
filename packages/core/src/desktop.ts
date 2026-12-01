@@ -147,6 +147,9 @@ export function buildBrowserArgs(config: DesktopConfig, url?: string): string[] 
     // Inside a container without CAP_SYS_ADMIN the user-namespace sandbox cannot initialise; the
     // process boundary (agent runs as `phoenix`, not root) is what isolates the browser here.
     "--no-sandbox",
+    // Without --test-type Chromium shows a permanent "unsupported command-line flag" infobar,
+    // which then appears in every screenshot the model pays for.
+    "--test-type",
     "--disable-dev-shm-usage",
     `--user-data-dir=${config.profileDir}`,
     "--no-first-run",
