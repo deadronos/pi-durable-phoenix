@@ -355,6 +355,58 @@ export function createTelegramBridge(
     );
   });
 
+  // 23 commands and an empty ☰ menu on a phone: the only list lived in agent docs. Registered once at
+  // boot (setMyCommands) plus /help for the full grouped list (#93).
+  const COMMAND_GROUPS: ReadonlyArray<{
+    title: string;
+    commands: ReadonlyArray<[string, string]>;
+  }> = [
+    {
+      title: "Everyday",
+      commands: [
+        ["status", "slot, generation, model, config health, backup age"],
+        ["help", "this list"],
+        ["compact", "compact the conversation context"],
+        ["reset", "start a fresh conversation (optional handoff text)"],
+        ["usage", "token usage and cost so far"],
+      ],
+    },
+    {
+      title: "Deploy",
+      commands: [
+        ["deploy", "drift between live slot, image and origin/main"],
+        ["rebuild", "request a host-side image rebuild (needs your approval)"],
+      ],
+    },
+    {
+      title: "Data",
+      commands: [
+        ["backup", "list backup sets, or `now` to create one"],
+        ["config", "effective config digest (`json` for the whole file)"],
+      ],
+    },
+    {
+      title: "Sessions & memory",
+      commands: [
+        ["agents", "list subagent sessions"],
+        ["memory", "search long-term memory"],
+        ["skill", "list / show / invoke reusable skills"],
+      ],
+    },
+  ];
+
+  bot.command("help", async (ctx) => {
+    const lines = ["Commands (anything else, just talk to me):"];
+    for (const group of COMMAND_GROUPS) {
+      lines.push("", `*${group.title}*`);
+      for (const [command, description] of group.commands) {
+        lines.push(`/${command} — ${description}`);
+      }
+    }
+    lines.push("", "Tip: the ☰ menu on your phone has the common ones.");
+    await ctx.reply(lines.join("\n"));
+  });
+
   bot.command("status", async (ctx) => {
     const access = ctx.phoenixAccess!;
     const conv = await runtime.conversationForUser(access);
@@ -1174,6 +1226,19 @@ export function createTelegramBridge(
     bot,
     async start() {
       await bot.init();
+      // Phone ☰ menu. Failures are cosmetic: never block startup on it.
+      await bot.api
+        .setMyCommands(
+          COMMAND_GROUPS.flatMap((group) => group.commands)
+            .slice(0, 20)
+            .map(([command, description]) => ({
+              command,
+              description: description.length > 120 ? `${description.slice(0, 117)}…` : description,
+            })),
+        )
+        .catch((err: unknown) => {
+          console.error("[pi-phoenix] setMyCommands failed:", err);
+        });
       startPromise = bot
         .start({
           drop_pending_updates: false,

@@ -237,6 +237,24 @@ desktop that only Screen Sharing could reach before.
   _after_ decoding (`..%2f` survives WHATWG normalisation), and any upgrade path other than
   `/desktop/websockify` is destroyed.
 
+## Deploy feedback and command discoverability (#93)
+
+Three operator-facing rules, all from the UX review:
+
+- **Teardown cannot change the exit code.** A swap is requested by exiting with `SWAP_EXIT_CODE` (42);
+  anything that throws during shutdown used to become exit 1, which the watchdog reads as a crash — so
+  the deploy silently did not happen (#88). Each teardown step is now individually guarded, and the
+  fatal-error handler honours the exit code chosen by `shutdown()`.
+- **A crash restart is announced.** `handlePostBootNotices` compares `last-crash.log` mtime against a
+  marker and sends `♻️ Restarted after a crash (gen N): <first line>` once — but not when a rollback
+  notice already explains the same crash.
+- **Commands are discoverable.** `setMyCommands` publishes the everyday set to the phone's ☰ menu at
+  boot, and `/help` prints the full grouped list; before this, 23 commands existed with an empty menu
+  and the only list lived in agent docs.
+
+Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
+names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
+
 ## Backups (#57)
 
 `packages/core/src/backups.ts` snapshots a **set** — `agent.sqlite`, `memory.sqlite`,
