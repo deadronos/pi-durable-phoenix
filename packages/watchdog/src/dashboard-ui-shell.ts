@@ -150,17 +150,63 @@ export function renderDashboardShell(): string {
       <section class="route-view container" id="route-chat" data-route-view="chat" aria-label="Chat" hidden>
         <header><div class="brand"><h1>Chat</h1></div></header>
         <section class="card">
-          <p class="muted">agent control adapter unavailable</p>
+          <p class="muted">Browser chat is unavailable during the read-only phase. <a href="#route-sessions" data-route="sessions">Open Sessions</a> to view activity and transcripts.</p>
           <button type="button" disabled>Chat unavailable</button>
         </section>
       </section>
 
       <section class="route-view container" id="route-sessions" data-route-view="sessions" aria-label="Sessions" hidden>
-        <header><div class="brand"><h1>Sessions</h1></div></header>
-        <section class="card">
-          <p class="muted">agent control adapter unavailable</p>
-          <button type="button" disabled>Sessions unavailable</button>
-        </section>
+        <header>
+          <div class="brand"><h1>Sessions</h1><span class="pill">Read-only</span></div>
+          <button type="button" id="sessions-refresh">Refresh sessions</button>
+        </header>
+        <p id="sessions-status" class="muted session-status" role="status" aria-live="polite"></p>
+        <div class="sessions-layout">
+          <section aria-label="Session list">
+            <div class="field">
+              <label for="sessions-search">Search sessions</label>
+              <input id="sessions-search" type="search" autocomplete="off" placeholder="Title, key, kind or state" />
+            </div>
+            <p id="sessions-filter-status" class="muted session-status" role="status" aria-live="polite"></p>
+            <ul id="sessions-list" class="session-list"></ul>
+          </section>
+          <article class="session-detail" id="session-selection" hidden>
+            <div class="card-header">
+              <h2 class="card-title" id="session-title"></h2>
+              <span class="pill" id="session-state"></span>
+            </div>
+            <p id="session-connection" class="muted session-status" role="status" aria-live="polite"></p>
+            <dl class="kv" id="session-details" aria-label="Session details"></dl>
+            <h3 class="card-title">Usage and budget</h3>
+            <dl class="kv" id="session-usage"></dl>
+            <section id="session-live-section" class="session-transcript-section" aria-label="Live activity" hidden>
+              <h3 class="card-title">Live activity</h3>
+              <div id="session-live"></div>
+            </section>
+            <section class="session-transcript-section" aria-labelledby="session-transcript-title">
+              <div class="card-header">
+                <h3 class="card-title" id="session-transcript-title">Transcript</h3>
+                <div class="panel-header-controls">
+                  <button type="button" id="session-transcript-older" disabled>Older</button>
+                  <button type="button" id="session-transcript-newer" disabled>Newer</button>
+                </div>
+              </div>
+              <p id="session-transcript-status" class="muted session-status" role="status" aria-live="polite"></p>
+              <ol class="session-transcript" id="session-transcript"></ol>
+            </section>
+            <details class="session-transcript-section">
+              <summary>Session actions</summary>
+              <p class="muted" id="session-actions-limit">Browser access to sessions is read-only. Use an existing Phoenix channel to send prompts or act on a session.</p>
+              <div class="panel-header-controls" aria-describedby="session-actions-limit">
+                <button type="button" disabled>Send prompt</button>
+                <button type="button" disabled>Steer</button>
+                <button type="button" disabled>Cancel</button>
+                <button type="button" disabled>Compact</button>
+                <button type="button" disabled>Resolve approval</button>
+              </div>
+            </details>
+          </article>
+        </div>
       </section>
 
       <section class="route-view container" id="route-automations" data-route-view="automations" aria-label="Automations" hidden>

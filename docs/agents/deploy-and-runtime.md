@@ -46,6 +46,7 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 - The HTTP listener remains running and responsive.
 - SSE stream (`/api/events`) notifies the browser of heartbeat timeout or resume.
 - The browser preserves the last valid runtime snapshot and shows "Live stream reconnecting" status while SSE reconnects.
+- Sessions keeps the last valid session and transcript in memory while its separate agent stream reconnects. A worker booted from a slot without the adapter leaves the Sessions API unavailable until a compatible worker starts.
 - Invalid or incomplete snapshot updates are rejected by `buildSnapshotView` before DOM mutation, so stale data never corrupts the display.
 
 **Blue/Green slot swap or agent rebuild:**
@@ -67,6 +68,10 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 **Watchdog restart/container stop:**
 
 - If the watchdog process terminates, the HTTP listener on 127.0.0.1:3030 becomes unavailable. The browser cannot recover without watchdog restart.
+
+For local headless workers, keep `PHOENIX_DATA_DIR` short enough for `phoenix-control.sock` to fit
+the operating system's filesystem Unix-socket limit. The worker binds the socket before reporting
+readiness.
 
 ## Agent Docs in the Image and in Slots
 

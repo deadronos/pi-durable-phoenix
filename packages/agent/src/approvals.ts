@@ -39,7 +39,7 @@ export type PendingApproval = ApprovalRequest & { createdAt: number };
 
 type ApprovalRecord = PendingApproval & { notified: boolean };
 
-const ApprovalsDoc = defineDoc<{ pending: Record<string, ApprovalRecord> }>({
+export const ApprovalsDoc = defineDoc<{ pending: Record<string, ApprovalRecord> }>({
   kind: "phoenix.pending_approvals",
   version: 1,
   scope: "session",

@@ -147,3 +147,4 @@ export {
   type ToolAccessContext,
   UserConversationsDoc,
 } from "./roles.ts";
+export * from "./control-ui.ts";

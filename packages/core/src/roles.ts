@@ -118,10 +118,11 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
     return `Custom tool (\`${toolName}\`) is disabled in phoenix.config.json.`;
   }
 
-  // Self-modification, cron scheduling, and private memory tools are strictly owner-only
+  // Administration, delegation, scheduling and private memory tools are owner-only.
   if (
     (toolName.startsWith("phoenix_") ||
       toolName.startsWith("cron_") ||
+      toolName.startsWith("subagent_") ||
       toolName.startsWith("memory_") ||
       toolName === "skill_invoke" ||
       toolName === "skill_drafts") &&

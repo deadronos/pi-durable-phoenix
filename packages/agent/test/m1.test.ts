@@ -161,6 +161,47 @@ describe("M1: Config, RBAC Roles & Personas", () => {
     }
   });
 
+  it("isolates secondary Telegram conversations from the shared session registry", async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-m1-session-scope-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const config = makeTempConfig(dir);
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+    const models = createModels();
+    models.setProvider(faux.provider);
+    const runtime = await createPhoenixRuntime({
+      config,
+      models,
+      onSwapRequested: () => undefined,
+    });
+    t.after(() => runtime.close());
+    runtime.configStore.update((prev) => ({
+      ...prev,
+      roles: { ...prev.roles, users: { ...prev.roles.users, "22222": { role: "owner" } } },
+    }));
+    faux.setResponses([
+      fauxAssistantMessage(fauxToolCall("phoenix_sessions", {}), { stopReason: "toolUse" }),
+      ({ messages }) => {
+        const result = messages.at(-1);
+        assert.equal(result?.role, "toolResult");
+        assert.match(JSON.stringify(result.content), /Shared Phoenix sessions are scoped to/);
+        return fauxAssistantMessage("Private conversation reply");
+      },
+    ]);
+    const secondary = await runtime.conversationForUser(runtime.resolveTelegramUser(22222));
+    assert.notEqual(secondary.id, runtime.root.id);
+    assert.equal(
+      await runtime.prompt("List shared sessions", { conversationId: secondary.id }),
+      "Private conversation reply",
+    );
+    const snapshot = await runtime.controlUiSnapshot();
+    assert.deepEqual(
+      snapshot.sessions.map(({ key }) => key),
+      ["agent:main:main"],
+    );
+    const transcript = await runtime.controlUiTranscript("agent:main:main");
+    assert.deepEqual(transcript?.entries, []);
+  });
+
   it("enforces RBAC tool blocks for trusted/guest and respects runtime config tool toggles", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-m1-rbac-"));
     try {

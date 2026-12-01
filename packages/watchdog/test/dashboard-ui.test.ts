@@ -19,6 +19,8 @@ class FakeElement {
   hidden = false;
   inert = false;
   checked = false;
+  disabled = false;
+  value = "";
   isConnected = true;
   tabIndex = -1;
   focusable = false;
@@ -93,7 +95,11 @@ class FakeElement {
   }
 
   click(): void {
-    for (const listener of this.listeners.get("click") ?? []) listener();
+    if (!this.disabled) this.dispatch("click");
+  }
+
+  dispatch(type: string): void {
+    for (const listener of this.listeners.get(type) ?? []) listener();
   }
 }
 
@@ -429,6 +435,178 @@ function clientFunctions(startMarker: string, endMarker: string): string {
   assert.notEqual(start, -1, `missing ${startMarker}`);
   assert.notEqual(end, -1, `missing ${endMarker}`);
   return client.slice(start, end);
+}
+
+const mainSession = {
+  key: "agent:main:main",
+  title: "Shared Main",
+  parentKey: null,
+  kind: "main",
+  state: "idle",
+  phase: null,
+  model: { provider: "test", modelId: "test-model" },
+  createdAt: 1,
+  updatedAt: 2,
+  lastSummary: null,
+  lastError: null,
+  lastCompactedAt: null,
+  usedTokens: 123,
+  costUsd: 0,
+  costKnown: false,
+  turns: 2,
+  budgetTokens: null,
+  usdBudget: null,
+  maxTurns: null,
+} as const;
+const workerSession = {
+  ...mainSession,
+  key: "agent:main:subagent-build",
+  title: "Build worker",
+  parentKey: mainSession.key,
+  kind: "worker",
+  state: "running",
+  phase: "awaiting-run",
+  budgetTokens: 500,
+};
+
+function transcriptPage(text: string, nextBefore: string | null = null) {
+  return {
+    entries: [{ id: text, role: "assistant", source: "telegram", text }],
+    nextBefore,
+  };
+}
+
+class FakeSessionStream {
+  static CLOSED = 2;
+  readonly url: string;
+  onerror: (() => void) | null = null;
+  readyState = 1;
+  closed = false;
+  private listeners = new Map<string, (event: { data: string }) => void>();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  addEventListener(type: string, listener: (event: { data: string }) => void) {
+    this.listeners.set(type, listener);
+  }
+
+  send(type: string, value: unknown) {
+    this.listeners.get(type)?.({ data: JSON.stringify(value) });
+  }
+
+  close() {
+    this.closed = true;
+  }
+}
+
+function sessionsViewHarness() {
+  const elements = new Map<string, FakeElement>();
+  const streams: FakeSessionStream[] = [];
+  const requests: string[] = [];
+  const pendingTranscripts = new Map<string, Promise<void>>();
+  const timers = new Set<() => void>();
+  const document = {
+    activeElement: null,
+    createElement: () => new FakeElement(),
+    getElementById(id: string) {
+      if (!elements.has(id)) elements.set(id, new FakeElement());
+      return elements.get(id)!;
+    },
+  };
+  class EventSource extends FakeSessionStream {
+    constructor(url: string) {
+      super(url);
+      streams.push(this);
+    }
+  }
+  const response = { status: 200, transcriptStatus: 200, sessions: [mainSession, workerSession] };
+  const apiFetch = async (path: string) => {
+    requests.push(path);
+    let payload: unknown;
+    let status = response.status;
+    if (path.endsWith("/capabilities")) {
+      payload = {
+        sessionsRead: true,
+        transcriptRead: true,
+        events: true,
+        prompts: false,
+        steer: false,
+        cancel: false,
+        compact: false,
+        approvals: false,
+      };
+    } else if (path.endsWith("/sessions")) {
+      payload = { sessions: response.sessions };
+    } else {
+      status = response.transcriptStatus;
+      const request = new URL(path, "http://dashboard.test");
+      const key = decodeURIComponent(request.pathname.split("/").at(-2) ?? "");
+      await pendingTranscripts.get(key);
+      payload = request.searchParams.has("before")
+        ? transcriptPage("earlier output")
+        : transcriptPage(key === mainSession.key ? "main output" : "worker output", "older+page");
+    }
+    return { status, ok: status === 200, json: async () => payload };
+  };
+  const renderAsyncState = (element: FakeElement, state: string, message: string) => {
+    element.dataset.asyncState = state;
+    element.textContent = message;
+  };
+  const setKv = (element: FakeElement, rows: string[][]) => {
+    element.textContent = rows.map(([key, value]) => `${key} ${value}`).join("\n");
+  };
+  const createView = new Function(
+    "document",
+    "EventSource",
+    "setTimeout",
+    "clearTimeout",
+    `${clientFunctions("      function createSessionsView(", "      const sessionsView =")};
+     return createSessionsView;`,
+  )(
+    document,
+    EventSource,
+    (callback: () => void) => {
+      timers.add(callback);
+      return callback;
+    },
+    (callback: () => void) => timers.delete(callback),
+  ) as (dependencies: {
+    apiFetch: typeof apiFetch;
+    renderAsyncState: typeof renderAsyncState;
+    setKv: typeof setKv;
+    withTokenQuery: (url: string) => string;
+  }) => { setActive: (active: boolean) => Promise<void>; refresh: () => Promise<void> };
+  return {
+    view: createView({
+      apiFetch,
+      renderAsyncState,
+      setKv,
+      withTokenQuery: (url) => url + "&token=test",
+    }),
+    el: document.getElementById,
+    streams,
+    requests,
+    response,
+    holdTranscript(key: string) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      pendingTranscripts.set(key, promise);
+      return resolve;
+    },
+    timers,
+    async runRetry() {
+      const next = timers.values().next().value;
+      assert.ok(next, "no retry queued");
+      timers.delete(next);
+      next();
+      await new Promise(setImmediate);
+    },
+  };
+}
+
+function elementText(element: FakeElement): string {
+  return [element.textContent, ...element.children.map(elementText)].join(" ");
 }
 
 function relativeLuminance(hex: string): number {
@@ -1101,13 +1279,164 @@ describe("Control UI Shell Contract", () => {
     }
   });
 
-  it("marks agent-backed routes as unavailable instead of simulating data", () => {
+  it("keeps Chat and Automations unavailable and provides a read-only Sessions workspace", () => {
     const html = renderDashboardHtml();
-    for (const route of ["chat", "sessions", "automations"]) {
-      const view = routeHtml(html, route);
-      assert.match(view, /disabled/);
-      assert.match(view, /agent control adapter unavailable/);
+    const chat = routeHtml(html, "chat");
+    assert.match(chat, /read-only/);
+    assert.match(chat, /href="#route-sessions"/);
+    assert.match(chat, /disabled/);
+    const automations = routeHtml(html, "automations");
+    assert.match(automations, /disabled/);
+    assert.match(automations, /agent control adapter unavailable/);
+    const sessions = routeHtml(html, "sessions");
+    assert.match(sessions, /Read-only/);
+    for (const id of [
+      "sessions-search",
+      "sessions-list",
+      "session-details",
+      "session-transcript",
+    ]) {
+      assert.match(sessions, new RegExp(`id="${id}"`));
     }
+    for (const action of ["Send prompt", "Steer", "Cancel", "Compact", "Resolve approval"]) {
+      assert.match(sessions, new RegExp(`disabled[^>]*>${action}</button>`));
+    }
+  });
+
+  it("searches session metadata and reads a bounded transcript window and live state", async () => {
+    const { view, el, streams, requests } = sessionsViewHarness();
+    await view.setActive(true);
+    assert.match(elementText(el("sessions-list")), /Shared Main .*Build worker/);
+    assert.match(elementText(el("session-transcript")), /Telegram .*main output/);
+
+    el("sessions-search").value = "build";
+    el("sessions-search").dispatch("input");
+    assert.doesNotMatch(elementText(el("sessions-list")), /Shared Main/);
+    el("sessions-list").children[0]!.children[0]!.click();
+    await new Promise(setImmediate);
+    assert.match(el("session-details").textContent, /Parent Shared Main/);
+    assert.match(el("session-details").textContent, /Phase Awaiting run/);
+    assert.match(el("session-usage").textContent, /123.*500/);
+    assert.match(elementText(el("session-transcript")), /worker output/);
+    assert.ok(streams[0]?.closed);
+    assert.match(streams.at(-1)!.url, /session=agent%3Amain%3Asubagent-build&token=test/);
+
+    el("session-transcript-older").click();
+    await new Promise(setImmediate);
+    assert.ok(requests.at(-1)?.includes("limit=50&before=older%2Bpage"));
+    assert.match(elementText(el("session-transcript")), /earlier output/);
+    assert.doesNotMatch(elementText(el("session-transcript")), /worker output/);
+
+    streams.at(-1)!.send("session", {
+      key: workerSession.key,
+      live: {
+        status: "retrying",
+        attempt: 2,
+        text: "partial reply",
+        error: "Retry scheduled",
+        tools: [
+          { name: "test tool", status: "running", droppedLines: 5, output: "partial output" },
+        ],
+      },
+    });
+    streams.at(-1)!.send("transcript", transcriptPage("newest output"));
+    assert.match(elementText(el("session-live")), /Retrying.*test tool/);
+    assert.match(elementText(el("session-live")), /Retry scheduled.*5 earlier lines omitted/);
+    assert.doesNotMatch(elementText(el("session-live")), /partial reply|partial output/);
+    assert.match(elementText(el("session-transcript")), /earlier output/);
+
+    el("session-transcript-newer").click();
+    await new Promise(setImmediate);
+    assert.match(elementText(el("session-transcript")), /newest output/);
+  });
+
+  it("retains the last valid session data on disconnect and invalid live frames", async () => {
+    const { view, el, streams, response } = sessionsViewHarness();
+    await view.setActive(true);
+    const es = streams.at(-1)!;
+    es.onerror?.();
+    assert.match(el("session-connection").textContent, /reconnecting/i);
+    es.send("snapshot", { sessions: [{ key: mainSession.key, title: 42 }] });
+    es.send("transcript", { entries: [{ id: "invalid" }] });
+    assert.match(elementText(el("sessions-list")), /Shared Main/);
+    assert.match(elementText(el("session-transcript")), /main output/);
+    assert.match(el("session-connection").textContent, /reconnecting/i);
+
+    es.send("snapshot", { sessions: [{ ...mainSession, title: "Current Main" }] });
+    es.send("transcript", transcriptPage("recovered output"));
+    assert.match(elementText(el("sessions-list")), /Current Main/);
+    assert.match(elementText(el("session-transcript")), /recovered output/);
+
+    response.status = 503;
+    await view.refresh();
+    assert.match(el("sessions-status").textContent, /unavailable/i);
+    assert.match(elementText(el("sessions-list")), /Current Main/);
+    assert.match(elementText(el("session-transcript")), /recovered output/);
+    await view.setActive(false);
+    assert.ok(es.closed);
+  });
+
+  it("retries unavailable and closed streams and cancels retries when leaving Sessions", async () => {
+    const { view, el, streams, response, runRetry, timers } = sessionsViewHarness();
+    response.status = 503;
+    await view.setActive(true);
+    assert.match(el("sessions-status").textContent, /unavailable/i);
+    assert.equal(streams.length, 0);
+
+    response.status = 200;
+    await runRetry();
+    const first = streams.at(-1)!;
+    assert.match(elementText(el("session-transcript")), /main output/);
+
+    first.readyState = FakeSessionStream.CLOSED;
+    first.onerror?.();
+    assert.ok(first.closed);
+    assert.match(el("session-connection").textContent, /reconnecting/i);
+    assert.match(elementText(el("session-transcript")), /main output/);
+
+    await runRetry();
+    const current = streams.at(-1)!;
+    assert.notEqual(current, first);
+    current.send("snapshot", { sessions: [mainSession] });
+    assert.equal(el("session-connection").textContent, "Live");
+
+    current.readyState = FakeSessionStream.CLOSED;
+    current.onerror?.();
+    await view.setActive(false);
+    assert.equal(timers.size, 0);
+  });
+
+  it("ignores late transcript and live responses from a previous selection", async () => {
+    const { view, el, streams, holdTranscript } = sessionsViewHarness();
+    const releaseMain = holdTranscript(mainSession.key);
+    const initial = view.setActive(true);
+    await new Promise(setImmediate);
+    const first = streams.at(-1)!;
+    el("sessions-list").children[1]!.children[0]!.click();
+    await new Promise(setImmediate);
+    releaseMain();
+    await initial;
+    first.send("transcript", transcriptPage("stale live output"));
+    assert.ok(first.closed);
+    assert.match(el("session-title").textContent, /Build worker/);
+    assert.match(elementText(el("session-transcript")), /worker output/);
+    assert.doesNotMatch(elementText(el("session-transcript")), /main output|stale live output/);
+    await view.setActive(false);
+  });
+
+  it("gives session authorization and empty states their own feedback", async () => {
+    const { view, el, response, timers } = sessionsViewHarness();
+    response.status = 401;
+    await view.setActive(true);
+    assert.equal(el("sessions-status").dataset.asyncState, "unauthorized");
+    assert.equal(timers.size, 0);
+
+    response.status = 200;
+    response.sessions = [];
+    await view.refresh();
+    assert.match(el("sessions-filter-status").textContent, /No sessions recorded/);
+    assert.equal(el("sessions-list").children.length, 0);
+    await view.setActive(false);
   });
 
   it("persists normalized chat presentation defaults", () => {

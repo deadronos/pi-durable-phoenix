@@ -3,6 +3,7 @@ import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { createAgentControlProxy } from "./agent-control-proxy.ts";
 import {
   createWatchdogSqliteBackup,
   listWatchdogBackups,
@@ -197,6 +198,7 @@ export function createDashboardServer(
   const maxSseClients = options.maxSseClients ?? 25;
   const html = renderDashboardHtml();
   const sseClients = new Set<ServerResponse>();
+  const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
 
   const server = createServer((req, res) => {
     void handleRequest(req, res);
@@ -235,6 +237,8 @@ export function createDashboardServer(
       sendJson(res, 403, { error: "Cross-origin mutation rejected" });
       return;
     }
+
+    if (controlProxy.handle(req, res, url)) return;
 
     if (method === "POST" || method === "PUT") {
       const contentType = req.headers["content-type"] ?? "";
@@ -493,6 +497,7 @@ export function createDashboardServer(
     },
 
     async stop() {
+      controlProxy.stop();
       for (const client of sseClients) {
         client.end();
       }
