@@ -62,6 +62,17 @@ function publicSessionKey(key: string): string {
   return `agent:main:session-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
 }
 
+/**
+ * Resolve a public key back to its stored row: the Control UI never sees a key that is unsafe to
+ * route, so writes must accept the same alias the read projection served (#112).
+ */
+export function findPublicSession(
+  records: readonly SessionRecord[],
+  key: string,
+): SessionRecord | undefined {
+  return records.find((record) => publicSessionKey(record.key) === key);
+}
+
 export function projectControlUiSessions(records: readonly SessionRecord[]): ControlUiSession[] {
   return records.map((record) => ({
     key: publicSessionKey(record.key),
@@ -268,7 +279,7 @@ function buildSnapshot(
 export function createControlUiProjection(harness: Harness, sessions: SessionManager) {
   async function conversationFor(key: string) {
     if (!isControlUiSessionKey(key)) return undefined;
-    const record = (await sessions.list()).find((session) => publicSessionKey(session.key) === key);
+    const record = findPublicSession(await sessions.list(), key);
     if (record === undefined) return undefined;
     return harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
   }

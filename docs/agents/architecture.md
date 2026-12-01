@@ -93,7 +93,10 @@ Pi Durable. It resolves public keys against `SessionsDoc` before reading a conve
 secret redaction before serialization. See [sessions.md](sessions.md) for the read model.
 
 Mutations use the same authenticated proxy with an explicit POST allowlist; anything else is 404,
-and other methods return 405. Bodies are limited to 64 KiB and forwarded as `application/json`:
+and other methods return 405. Bodies are limited to 64 KiB and forwarded as `application/json`. A
+`content-length` that is not a plain non-negative integer is answered `400` rather than parsed to
+`NaN` (which reads as "no body"), and a failed dispatch is logged through `redactText()` while the
+response stays a generic `503` — the dashboard can be reachable without auth:
 
 | Dashboard POST                                         | Agent POST                                 | Body                                   |
 | ------------------------------------------------------ | ------------------------------------------ | -------------------------------------- |
@@ -110,7 +113,9 @@ owner Telegram chat as `web:<requestId>:input` and `web:<requestId>:output` afte
 independent chats and Telegram-origin turns are not mirrored.
 
 The SSE stream emits `snapshot`, `session`, and `transcript` events and sends heartbeat comments every
-15 seconds. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When
+15 seconds. `session.live.approvals` lists only approvals whose tool task belongs to the selected
+conversation; the session-wide approvals document is watched once per stream, not read per tick, so
+a new approval reaches an open stream without another live-state change. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When
 an agent stops, the proxy closes the stale stream and the Sessions view keeps the last valid
 projection in memory while it reconnects. A missing socket returns HTTP 503. Existing dashboard
 endpoints, including the independent operational SSE stream, continue to serve.

@@ -4,6 +4,7 @@ import {
   provenanceSource,
   type MessageOrigin,
   type OriginSource,
+  type UserRole,
 } from "@pi-phoenix/core";
 
 const INPUT_KIND = "phoenix.channel_input";
@@ -22,15 +23,15 @@ export function controlUiInputEntry(source: Exclude<OriginSource, "unknown">): I
 }
 
 /**
- * Provenance for a plain `runtime.prompt()` submission, inferred from the request id convention the
- * channels already use (`tg:` for Telegram, `web:`/`browser:` for the Control UI).
+ * Channel + role of a submitted turn (#76), inferred from the request-id convention the channels
+ * already use (`tg:` for Telegram, `web:`/`browser:` for the Control UI). Shared by
+ * `runtime.prompt()` and the Control UI chat task so both stamp the same origin.
  */
-export function controlUiPromptEntry(requestId: string | undefined): InputEntry | undefined {
-  if (requestId?.startsWith("tg:")) return controlUiInputEntry("telegram");
+export function promptOrigin(requestId: string | undefined, role: UserRole): MessageOrigin {
   if (requestId?.startsWith("web:") || requestId?.startsWith("browser:")) {
-    return controlUiInputEntry("browser");
+    return { source: "browser", role };
   }
-  return undefined;
+  return { source: "telegram", role };
 }
 
 /** The channel label the Control UI transcript renders. */
