@@ -1,14 +1,19 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { resolveDesktopConfig } from "@pi-phoenix/core";
-import { createDesktop, type DesktopRunner } from "../src/desktop.ts";
+import {
+  buildPanelSeedCommands,
+  createDesktop,
+  type DesktopRunner,
+  resolveDockItems,
+} from "../src/desktop.ts";
 
 type Call = { command: string; args: string[]; env?: NodeJS.ProcessEnv };
 
-function harness(options: { screenshot?: Buffer; window?: string } = {}) {
+function harness(options: { screenshot?: Buffer; window?: string; panelAlreadyUp?: boolean } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "phoenix-desktop-"));
   const calls: Call[] = [];
   const daemons: Call[] = [];
@@ -32,6 +37,12 @@ function harness(options: { screenshot?: Buffer; window?: string } = {}) {
     }
     if (command === "xdotool" && args[0] === "getactivewindow") {
       return { code: 0, stdout: `${options.window ?? "Inbox — Chromium"}\n`, stderr: "" };
+    }
+    if (command === "xdotool" && args[0] === "search") {
+      // The panel window only exists once the panel has been spawned (optionally pre-existing).
+      const up =
+        options.panelAlreadyUp === true || daemons.some((d) => d.command === "xfce4-panel");
+      return { code: up ? 0 : 1, stdout: up ? "8388609\n" : "", stderr: up ? "" : "no window" };
     }
     return { code: 0, stdout: "", stderr: "" };
   };
@@ -155,6 +166,11 @@ describe("desktop lifecycle (#78)", () => {
         if (command === "x11vnc" && args[0] === "-storepasswd") {
           writeFileSync(args[2] ?? "", "hashed\n");
         }
+        // The panel window appears as soon as the panel is spawned; otherwise the start would poll
+        // for it until the timeout in every fake.
+        if (command === "xdotool" && args[0] === "search") {
+          return { code: 0, stdout: "8388609\n", stderr: "" };
+        }
         return { code: 0, stdout: "", stderr: "" };
       },
       spawnDaemon: (command) => {
@@ -263,39 +279,126 @@ describe("desktop lifecycle (#78)", () => {
     }
   });
 
-  it("seeds the XFCE panel and dock once, without clobbering a human's layout", async () => {
+  it("seeds the panel over xfconf, not by writing the XML behind xfconfd's back", async () => {
     const h = harness();
     const home = mkdtempSync(join(tmpdir(), "phoenix-xfce-home-"));
     const previousHome = process.env.HOME;
     process.env.HOME = home;
     try {
       await h.desktop.ensureStarted();
-      const panelXml = join(home, ".config", "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml");
-      assert.equal(existsSync(panelXml), true, "a panel layout must exist");
-      const xml = readFileSync(panelXml, "utf8");
-      // CI has no /usr/share/applications entries to copy (the runner has no XFCE), so the launcher
-      // plugins only exist when the desktop files do — assert on what the seed guarantees: the two
-      // panels, the menu, the tasklist and the clock.
-      for (const item of ["applicationsmenu", "tasklist", "clock"]) {
-        assert.match(xml, new RegExp(item), `panel should include ${item}`);
+      const xfconf = h.calls.filter((call) => call.command === "xfconf-query");
+      assert.ok(xfconf.length > 0, "the panel is seeded through xfconf-query, the supported API");
+      for (const call of xfconf) {
+        assert.equal(
+          call.env?.DBUS_SESSION_BUS_ADDRESS,
+          "unix:path=/tmp/dbus-test,guid=abc",
+          "xfconf-query must talk to the session bus the panel will use",
+        );
       }
-      assert.match(xml, /panel-2/, "the dock panel is declared");
-      // A launcher plugin is a *directory* of .desktop files in 4.20; hand-written .rc files are
-      // silently ignored — which is exactly how the first attempt produced a default dock.
-      // Where the system has the desktop files, the dock gets a launcher directory for each.
-      const hasChromium = existsSync("/usr/share/applications/chromium.desktop");
-      assert.equal(
-        existsSync(join(home, ".config", "xfce4", "panel", "launcher-2", "chromium.desktop")),
-        hasChromium,
-        "a launcher directory is copied when the desktop file exists",
+      // Seeding has to finish before the panel exists, or the panel autosaves its default layout.
+      const commands = h.calls.map((call) => call.command);
+      const lastXfconf = commands.lastIndexOf("xfconf-query");
+      const panelProbe = h.calls.findIndex(
+        (call) => call.command === "xdotool" && call.args[0] === "search",
       );
-      if (hasChromium) assert.match(xml, /chromium\.desktop/, "and the plugin points at it");
+      assert.ok(panelProbe > lastXfconf, "the seed completes before the panel is even looked for");
+      assert.equal(
+        h.daemons.some((daemon) => daemon.command === "xfce4-panel"),
+        true,
+        "the panel is spawned after the seed",
+      );
+      const seedCalls = commands.filter((command) => command === "xfconf-query").length;
+
+      // The old bug in one assertion: the layout used to be written to a path XFCE 4.20 never reads.
+      assert.equal(
+        existsSync(join(home, ".config", "xfce4", "xfce-perchannel-xml", "xfce4-panel.xml")),
+        false,
+        "no hand-written panel XML: xfconfd owns that file",
+      );
+      assert.equal(existsSync(join(home, ".config", "xfce4", ".phoenix-panel-seeded")), true);
 
       // A human rearranging the dock must survive the next start (seeding is marker-based).
-      writeFileSync(panelXml, "<!-- custom -->");
       await h.desktop.ensureStarted();
-      assert.equal(readFileSync(panelXml, "utf8"), "<!-- custom -->", "existing layout is kept");
-      assert.equal(existsSync(join(home, ".config", "xfce4", ".phoenix-panel-seeded")), true);
+      const after = h.calls.filter((call) => call.command === "xfconf-query").length;
+      assert.equal(after, seedCalls, "the marker stops a second seed from touching the layout");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      rmSync(home, { recursive: true, force: true });
+      h.cleanup();
+    }
+  });
+
+  it("docks the applications this image ships, and names them the way Debian does", () => {
+    const installed = new Set([
+      "/usr/share/applications/chromium.desktop",
+      "/usr/share/applications/xfce4-terminal.desktop",
+      "/usr/share/applications/org.xfce.mousepad.desktop",
+      "/usr/share/applications/org.pwmt.zathura.desktop",
+    ]);
+    const items = resolveDockItems(["/usr/share/applications"], (path) => installed.has(path));
+    assert.deepEqual(
+      items.map((item) => item.desktopId),
+      [
+        "chromium.desktop",
+        "xfce4-terminal.desktop",
+        "org.xfce.mousepad.desktop",
+        "org.pwmt.zathura.desktop",
+      ],
+      "only installed applications, under their real desktop ids",
+    );
+  });
+
+  it("builds the xfconf commands the panel reads back as its dock", () => {
+    const commands = buildPanelSeedCommands({
+      launchers: [
+        { pluginId: 2, desktopId: "chromium.desktop" },
+        { pluginId: 3, desktopId: "xfce4-terminal.desktop" },
+      ],
+      tasklistId: 4,
+      clockId: 5,
+    });
+    const find = (property: string) => commands.find((argv) => argv.includes(property));
+    const values = (property: string) => {
+      const argv = find(property);
+      assert.ok(argv !== undefined, `a command must set ${property}`);
+      return argv.reduce<string[]>((acc, arg, index) => {
+        if (index > 0 && argv[index - 1] === "-s") acc.push(arg);
+        return acc;
+      }, []);
+    };
+    // The plugin list is what the dock actually renders; asserting it is asserting the bug that failed.
+    assert.deepEqual(values("/panels/panel-2/plugin-ids"), ["2", "3"]);
+    assert.deepEqual(values("/panels/panel-1/plugin-ids"), ["1", "4", "5"]);
+    assert.deepEqual(values("/plugins/plugin-2/items"), ["chromium.desktop"]);
+    assert.deepEqual(values("/plugins/plugin-3/items"), ["xfce4-terminal.desktop"]);
+    assert.deepEqual(values("/plugins/plugin-2"), ["launcher"]);
+    assert.deepEqual(values("/plugins/plugin-1"), ["applicationsmenu"]);
+    // `-a` keeps a one-element launcher `items` an array; a scalar there drops the icon.
+    assert.ok(find("/plugins/plugin-2/items")?.includes("-a"));
+    // A stale default dock (demo launchers) would otherwise survive the merge.
+    assert.deepEqual(commands[0], ["-c", "xfce4-panel", "-p", "/", "-r", "-R"]);
+  });
+
+  it("does not start a second panel when one is already running and the layout is seeded", async () => {
+    const h = harness({ panelAlreadyUp: true });
+    const home = mkdtempSync(join(tmpdir(), "phoenix-xfce-home-"));
+    const previousHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      // Marker present = a human's layout (or ours from an earlier start): hands off entirely.
+      mkdirSync(join(home, ".config", "xfce4"), { recursive: true });
+      writeFileSync(join(home, ".config", "xfce4", ".phoenix-panel-seeded"), "done\n");
+      await h.desktop.ensureStarted();
+      assert.deepEqual(
+        h.daemons.map((daemon) => daemon.command).filter((name) => name !== "x11vnc"),
+        ["Xvfb", "xfwm4"],
+        "no second xfce4-panel, and the running one is not killed",
+      );
+      const pkills = h.calls
+        .filter((call) => call.command === "pkill")
+        .map((call) => call.args.join(" "));
+      assert.deepEqual(pkills, [], "never kill a panel it did not start");
     } finally {
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;

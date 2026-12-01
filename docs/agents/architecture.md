@@ -304,6 +304,12 @@ JSONL action log; `packages/agent/src/tools/desktop.ts` exposes `desktop_status`
 
 Two invariants worth keeping:
 
+- **The panel is seeded through `xfconf-query`, never by writing `xfce4-panel.xml`.** `xfconfd` owns
+  that file and caches the channel in memory, so a hand-written XML is discarded or never read at all
+  (XFCE 4.20 keeps it one directory deeper, under `xfce4/xfconf/`). `buildPanelSeedCommands()` is a
+  pure function so a test asserts the plugin-ids and launcher items the panel reads back — the values
+  that actually failed — instead of "some file exists". `docs/agents/deploy-and-runtime.md` has the
+  reproduction.
 - **Processes are injected.** The manager takes `run` and `spawnDaemon`, so the whole start sequence
   and every input action is unit-testable without X, and the tests assert the VNC password file
   exists _before_ the server starts.

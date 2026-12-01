@@ -175,11 +175,47 @@ so the owner can watch or take over. Everything is lazy: nothing starts until `d
 | Remote     | `x11vnc` with `-rfbauth`                                                  | Never unauthenticated; password file is generated on first start                                                                                                       |
 | Browser    | `chromium` with a persistent profile                                      | `--no-sandbox` is required (no user namespaces in this container)                                                                                                      |
 
-The panel layout and its launchers are written **once** on first start
-(`~/.config/xfce4/xfce-perchannel-xml/xfce4-panel.xml` plus `panel/launcher-N.rc`), and an existing
-layout is never overwritten — rearrange the dock through the GUI and it survives restarts. To add an
-app, drop its `.desktop` file on the panel, or add the desktop id to `DOCK_ITEMS` in
-`packages/agent/src/desktop.ts`.
+The panel layout and its launchers are seeded **once** on first start, through **`xfconf-query`** —
+the API the panel's own preferences dialog uses — and an existing layout is never overwritten:
+rearrange the dock through the GUI and it survives restarts. To add an app, drop its `.desktop` file
+on the panel, or add the desktop id to `DOCK_ITEMS` in `packages/agent/src/desktop.ts`.
+
+### How the panel is seeded, and why not by writing its XML (verified 2026-12-01, XFCE 4.20)
+
+`xfconfd` owns `~/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-panel.xml`. Two traps, both of which
+made four earlier attempts fail:
+
+1. **The file lives one directory deeper than it looks.** The channel XML is under `xfce4/xfconf/`,
+   not `xfce4/`. Everything written to `~/.config/xfce4/xfce-perchannel-xml/xfce4-panel.xml` was
+   never read by anything — the panel simply created its own default layout and autosaved it.
+2. **`xfconfd` caches the channel in memory** and rewrites the file behind any writer it did not see,
+   so editing the XML even at the right path is lost (or never loaded) while `xfconfd` runs.
+
+So the seed is a list of `xfconf-query -c xfce4-panel -p … -n -t … -s …` calls
+(`buildPanelSeedCommands()` in `packages/agent/src/desktop.ts`), run **before** `xfce4-panel` is
+spawned — `xfconf-query` starts `xfconfd` on demand over the session bus we created. Order matters: a
+panel that finds a finished layout at startup never autosaves its default one over it.
+
+A launcher plugin is a **directory** `~/.config/xfce4/panel/launcher-<id>/` holding the `.desktop`
+files, referenced from the plugin's `items` array; `panel/launcher-<id>.rc` is silently ignored in 4.20
+and the panel then renders an empty button. `launcher-<id>` must match the `plugin-<id>` number.
+
+Demonstrate the result on a live desktop (`DBUS_SESSION_BUS_ADDRESS` from
+`tr '\0' '\n' < /proc/$(pgrep -x xfce4-panel | tail -1)/environ`):
+
+```sh
+xfconf-query -c xfce4-panel -p /panels/panel-2/plugin-ids -v   # 2 3 4 5 6 7 8
+xfconf-query -c xfce4-panel -p /plugins/plugin-2/items -v      # chromium.desktop, …
+```
+
+`~/.config/xfce4/.phoenix-panel-seeded` is the marker: seeding runs exactly once, so a human layout is
+never clobbered. A **partially** failed seed deliberately leaves the marker out and retries next start
+rather than keeping a half-built panel. If an `xfce4-panel` window already exists on `:99` and the
+layout is already seeded, the agent does not spawn a second one (and never kills one it did not make).
+
+The start waits for the panel window (`xdotool search --class xfce4-panel`) before reporting the
+desktop as up — a screenshot taken the instant after the spawn catches an unmapped panel and looks
+exactly like a failed seed.
 
 **X11 is deliberate.** Wayland has no reliable synthetic input or root-window capture, so `Xvfb` is
 what makes click/type/screenshot work at all; do not "modernise" this.
