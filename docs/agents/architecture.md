@@ -253,6 +253,9 @@ Two invariants worth keeping:
   `pkill -f x11vnc` also matches any shell whose command line merely mentions it — including the
   agent's own `bash` call, which is how you kill your own turn. Start also clears fluxbox's
   `fbsetbg` error popup, a modal dialog that otherwise sits over every screenshot.
+- **A generated secret must be readable.** `x11vnc -storepasswd` is one-way, so when the VNC password
+  is generated the clear text lands in `vnc-password.txt` (0600) beside the hash; `desktop.vnc.password`
+  overrides it and is re-stored on start. A credential nobody can read is a lockout, not security.
 - **Screenshot noise is a cost, not cosmetics.** Chromium runs with `--test-type` purely to suppress
   the "unsupported command-line flag" infobar that `--no-sandbox` triggers: a banner rendered on
   every screenshot is paid for on every look. Same reasoning as clearing the fluxbox dialog.

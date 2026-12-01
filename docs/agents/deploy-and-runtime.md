@@ -182,10 +182,25 @@ The host side is deliberately not 5900: macOS ships Screen Sharing on 5900, so p
 to bind and the container (and any rollback that recreates it) never starts. Inside the container
 `x11vnc` still listens on 5900.
 
-The password file is generated on first start (`x11vnc -storepasswd`, mode 0600) on the runtime
-volume. Read it with `sudo cat /app/runtime/data/desktop/vnc.pass`… it is hashed, so if it is lost,
-delete it and restart the desktop to regenerate. The Tailscale overlay publishes no ports at all;
-use `tailscale serve --tcp` there.
+**The password.** `desktop.vnc.password` in `phoenix.config.json` is used verbatim (RFB truncates to
+8 characters, so pick something you can type on a phone). Leave it unset and a random 8-character
+password is generated, with the clear text written to
+`/app/runtime/data/desktop/vnc-password.txt` (0600) beside the hash file — `x11vnc -storepasswd` is
+one-way, and a secret nobody can read is a lockout, not a credential. `desktop_status` reports
+`vnc.passwordSource` so you know which of the two is in play.
+
+**Safari and other browsers cannot open VNC.** This is a raw RFB server (`RFB 003.008`), not HTTP:
+`vnc://127.0.0.1:5901` works only because macOS hands that URL to the Screen Sharing app. To view it
+in a browser tab you need an HTML5 client — `novnc` plus `websockify` are both in Debian trixie
+(`novnc 1.6.0`, `websockify 0.12.0`) and are not installed today. The two routes:
+
+- **`websockify` on its own port**: publish `127.0.0.1:6080`, run
+  `websockify 6080 127.0.0.1:5900` and serve noVNC's `vnc.html`; open `http://127.0.0.1:6080/vnc.html`.
+- **Mount noVNC on the dashboard** (`:3030`, already tailnet-exposed over HTTPS) with a WebSocket
+  upgrade proxied to `127.0.0.1:5900`. One port, no new publish, but it inherits the dashboard's
+  trust model — which is "loopback or tailnet only", since there is no auth token.
+
+The Tailscale overlay publishes no ports at all; use `tailscale serve --tcp` there.
 
 Known rendering gap: Latin/Cyrillic/Arabic render fine (`fonts-dejavu-core`), and CJK needs
 `fonts-noto-cjk` — it is in `deploy/apt-packages.txt`, so the next image rebuild picks it up. Before

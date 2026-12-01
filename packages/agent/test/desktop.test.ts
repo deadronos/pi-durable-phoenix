@@ -102,6 +102,64 @@ describe("desktop lifecycle (#78)", () => {
     }
   });
 
+  it("makes a generated VNC password readable, because a secret nobody can read is a lockout", async () => {
+    const h = harness();
+    try {
+      await h.desktop.ensureStarted();
+      const plain = readFileSync(join(h.dataDir, "desktop", "vnc-password.txt"), "utf8").trim();
+      assert.ok(plain.length > 0);
+      assert.ok(plain.length <= 8, "RFB truncates to 8 characters");
+      const storeCall = h.calls.find((c) => c.command === "x11vnc" && c.args[0] === "-storepasswd");
+      assert.equal(storeCall?.args[1], plain, "the stored hash matches the readable password");
+      assert.equal(storeCall?.args[2], join(h.dataDir, "desktop", "vnc.pass"));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("uses the configured password and re-stores it on every start", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "phoenix-desktop-pw-"));
+    const calls: Call[] = [];
+    let displayUp = false;
+    const desktop = createDesktop({
+      config: () =>
+        resolveDesktopConfig({
+          enabled: true,
+          profileDir: join(dataDir, "chromium"),
+          vnc: { password: "hunter2" },
+        }),
+      dataDir,
+      run: async (command, args, env) => {
+        calls.push({ command, args, env });
+        if (command === "xdpyinfo") return { code: displayUp ? 0 : 1, stdout: "", stderr: "" };
+        if (command === "x11vnc" && args[0] === "-storepasswd") {
+          writeFileSync(args[2] ?? "", "hashed\n");
+        }
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      spawnDaemon: (command) => {
+        if (command === "Xvfb") displayUp = true;
+        return true;
+      },
+    });
+    try {
+      await desktop.ensureStarted();
+      await desktop.ensureStarted();
+      const stores = calls.filter((c) => c.command === "x11vnc" && c.args[0] === "-storepasswd");
+      assert.equal(stores[0]?.args[1], "hunter2");
+      assert.equal(stores.length, 1, "the second start sees a live display and does not re-store");
+      assert.equal(
+        existsSync(join(dataDir, "desktop", "vnc-password.txt")),
+        false,
+        "a configured password is not copied into a plain-text file",
+      );
+      const status = await desktop.status();
+      assert.equal(status.vnc.passwordSource, "config");
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+
   it("returns a PNG image and logs nothing for a read-only look", async () => {
     const h = harness({ screenshot: Buffer.from("fake-png-bytes") });
     try {

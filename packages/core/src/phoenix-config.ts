@@ -148,6 +148,8 @@ export const PhoenixConfigSchema = obj({
           enabled: bool(),
           port: opt(int({ minimum: 1024, maximum: 65_535 })),
           bind: opt(str()),
+          /** RFB truncates to 8 characters; set it to something you can type on a phone. */
+          password: opt(str({ maxLength: 64 })),
         }),
       ),
       browser: opt(str()),
