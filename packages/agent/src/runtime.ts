@@ -43,6 +43,8 @@ import {
   type ControlUiPromptResult,
   createMemoryExtension,
   createBackupSet,
+  describeCompaction,
+  resolveCompactionSettings,
   type DeployReport,
   getIpcPaths,
   getOrCreateUserConversationId,
@@ -163,6 +165,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   /** Owner-channel sink for notices the agent must raise unprompted (config rejected, etc.). */
   setOwnerNotifier(fn: ((text: string) => Promise<void> | void) | undefined): void;
   configHealth(): ConfigHealth;
+  /** `400k of 1M (reserve 600k)` — the effective compaction trigger (#104). */
+  compactionStatus(): string;
   readonly personaManager: PersonaManager;
   readonly memoryManager: MemoryManager;
   readonly cronManager: CronManager;
@@ -648,12 +652,20 @@ export async function createPhoenixRuntime(
       now: options.now,
       settings: () => {
         const b = configStore.get();
+        const model = (options.models ?? builtinModels()).getModel(
+          b.model.provider,
+          b.model.modelId,
+        );
+        const compaction = resolveCompactionSettings(
+          b.harness.compaction,
+          model?.contextWindow ?? 0,
+        );
         return {
           steeringMode: b.harness.steeringMode,
           followUpMode: b.harness.followUpMode,
           afterFailedRun: "continue",
           retry: b.harness.retry,
-          compaction: b.harness.compaction,
+          compaction: compaction.settings,
         };
       },
       env: execution.resolve,
@@ -1231,6 +1243,17 @@ export async function createPhoenixRuntime(
 
     configHealth() {
       return configStore.health();
+    },
+
+    compactionStatus() {
+      const behavior = configStore.get();
+      const model = (options.models ?? builtinModels()).getModel(
+        behavior.model.provider,
+        behavior.model.modelId,
+      );
+      return describeCompaction(
+        resolveCompactionSettings(behavior.harness.compaction, model?.contextWindow ?? 0),
+      );
     },
 
     createBackup: createBackupNow,

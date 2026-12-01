@@ -166,6 +166,7 @@ export interface PhoenixChannelRuntime {
   }>;
   createBackup?(): BackupEntry;
   listBackups?(): BackupEntry[];
+  compactionStatus?(): string;
   configHealth?(): {
     ok: boolean;
     errors: string[];
@@ -354,6 +355,11 @@ export function createTelegramBridge(
         `Role: ${access.role} | Persona: ${persona}`,
         `Slot: ${config.slot} (gen ${config.generation}) | Staging: ${oppositeSlot(config.slot)}`,
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        // The cap that decides when context is summarised is worth seeing (#104).
+        ...(() => {
+          const compaction = runtime.compactionStatus?.();
+          return compaction === undefined ? [] : [`Compaction: ${compaction}`];
+        })(),
         // A rejected config used to be a console.warn nobody reads (#57 follow-up).
         ...(() => {
           const health = runtime.configHealth?.();
@@ -470,6 +476,11 @@ export function createTelegramBridge(
             ]
           : []),
         `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
+        // The cap that decides when context is summarised is worth seeing (#104).
+        ...(() => {
+          const compaction = runtime.compactionStatus?.();
+          return compaction === undefined ? [] : [`Compaction: ${compaction}`];
+        })(),
         // A rejected config used to be a console.warn nobody reads (#57 follow-up).
         ...(() => {
           const health = runtime.configHealth?.();

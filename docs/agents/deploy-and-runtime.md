@@ -102,6 +102,21 @@ optional, so `"vnc": { "password": "…" }` is valid instead of rejecting the wh
 change behaviour by _existing_ (a heartbeat interval, a retention policy, an MCP server's command)
 stay required — those should not be guessed.
 
+## Context cost and the compaction cap (#104)
+
+The model advertises a 1,000,000-token window; the useful context is far smaller. With the stock
+`reserveTokens: 16384` the compaction trigger sat at ~984k, so nothing compacted and every call paid
+the large-context price — measured $0.00351/call above 400k against $0.00109 below 100k, with the 8
+cache-miss calls costing $0.067–0.086 each.
+
+`harness.compaction.maxContextTokens` (default **400 000**) caps the effective window. `/status` shows
+the live value (`Compaction: 400k of 1M (reserve 600k)`) and the boot log prints it once.
+
+**Tuning, in the words of the decision:** 400k is a guess at "where deepseek is snappy" — watch for
+summaries that drop detail you still needed and raise it (500k–600k) if that happens. Lower it if
+latency or cost matter more than depth. The knob is hot-reloaded from `phoenix.config.json`, so no
+deploy is needed to change it.
+
 ## Backups (#57)
 
 Scheduled backups were **silently disabled for months**: `maybeRunScheduledBackup()` gated on

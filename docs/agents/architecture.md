@@ -255,6 +255,18 @@ Three operator-facing rules, all from the UX review:
 Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
 names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
 
+## Compaction threshold (#104)
+
+pi-durable compacts when the context exceeds `contextWindow - reserveTokens`. With a 1,000,000-token
+window and the stock 16,384 reserve that trigger sits at ~984k, so compaction effectively never fired:
+measured context ran at 343k per call (peak 572k) and cost 3.2× more than a small context
+($0.00351/call above 400k vs $0.00109 below 100k).
+
+`harness.compaction.maxContextTokens` (default 400_000) caps the _effective_ window;
+`resolveCompactionSettings()` in core widens `reserveTokens` so the trigger lands at the cap, never
+lowering an explicitly larger reserve. The effective trigger is printed at boot and in `/status`
+(`Compaction: 400k of 1M (reserve 600k)`), because a wrong cap should be visible rather than assumed.
+
 ## Orchestration surfaces (#101)
 
 `/agents` renders one block per session with its accounting — `turns`, tokens, cost, and a `read-only`

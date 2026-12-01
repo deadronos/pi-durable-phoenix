@@ -72,6 +72,11 @@ export const PhoenixConfigSchema = obj({
       reserveTokens: int({ minimum: 0 }),
       keepRecentTokens: int({ minimum: 0 }),
       backgroundTokens: int({ minimum: 0 }),
+      /**
+       * Cap the effective context window (#104). A provider window larger than the useful context
+       * means compaction never fires and every call pays the large-context price.
+       */
+      maxContextTokens: opt(int({ minimum: 50_000, maximum: 2_000_000 })),
     }),
   }),
   tools: obj({
@@ -239,6 +244,9 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): ResolvedPh
         reserveTokens: 16_384,
         keepRecentTokens: 20_000,
         backgroundTokens: 32_768,
+        // 400k measured as the sweet spot on deepseek-v4.1-flash: below the >400k cost step
+        // ($0.00351/call vs $0.00109 below 100k) while leaving room for long tool-heavy turns.
+        maxContextTokens: 400_000,
       },
     },
     tools: {

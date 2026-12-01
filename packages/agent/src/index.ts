@@ -159,6 +159,11 @@ async function main(): Promise<void> {
     );
   }
 
+  const compactionLine = runtime.compactionStatus?.();
+  if (compactionLine !== undefined) {
+    console.log(`[pi-phoenix] Compaction triggers at ${compactionLine}`);
+  }
+
   // Only start heartbeating once storage, harness, and Telegram init succeeded!
   runtime.startHeartbeat();
   console.log(
