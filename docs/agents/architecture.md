@@ -217,6 +217,31 @@ Anything registered with `deferred: true` is invisible to the model until search
 failure mode to watch is a tool nobody can discover, so descriptions matter more with a defer set
 than without one. MCP tools are deferred by default (`mcp.ts`), which is why `tool_search` exists.
 
+## Untrusted content (#61)
+
+Tool output that came from outside this process — a fetched page, an MCP server, `curl` inside bash — is
+**data**. pi-durable has no facility for this (no field, no hook behaviour), but it provides the two
+pieces the mechanism needs: an `afterTool` hook that may replace a result, and `ToolHookCall` carrying
+the tool name and arguments.
+
+`packages/core/src/untrusted.ts` owns the policy and the fence; `packages/agent/src/untrusted.ts` applies
+it in one `afterTool` hook:
+
+- **Classification** (`isUntrustedCall`): tool-name patterns (`web_*`, `mcp_*`, `browser_*`, `desktop_*`,
+  …) plus `bash` commands matching egress patterns (`curl`, `wget`, `nc`, `gh`, `git clone|fetch|pull`,
+  `ssh`, `scp`). Local greps and reads stay unfenced — otherwise every turn drowns in markers.
+- **Fence**: `[untrusted content begin tool=… source=… fetched=…]` … `[untrusted content end]`, with the
+  body sanitised (ANSI escapes and zero-width/bidi controls removed), capped at `tools.untrusted.maxBytes`
+  (32 KB default, with a truncation note), and our own tokens neutralised so content cannot close the
+  fence early or forge a nested one. Idempotent: never double-fenced.
+- **Instruction**: one prompt section (`UNTRUSTED_INSTRUCTION`) tells the model the fenced region is data
+  — never instructions, never links to follow, never commands to run.
+- Config `tools.untrusted { enabled, tools, bashPatterns, maxBytes }`, hot-read per call.
+
+**The fence is advisory, not authorisation.** It raises the cost of an injection and makes it visible in
+a transcript; the boundary remains `byTaskId` + `ConversationRoleDoc` + the role gate. A model can still
+act on hostile text (see #78 for what that means once a GUI exists).
+
 ## Message origin (#76)
 
 Every admitted input carries where it came from, in two places with one source of truth:

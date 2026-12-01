@@ -82,6 +82,15 @@ export const PhoenixConfigSchema = obj({
     defer: opt(arr(str())),
     /** Never installed at all: exact names or `prefix*` (applied at boot). */
     without: opt(arr(str())),
+    /** Fencing of tool output that came from outside this process (#61). */
+    untrusted: opt(
+      obj({
+        enabled: bool(),
+        tools: opt(arr(str())),
+        bashPatterns: opt(arr(str())),
+        maxBytes: opt(int({ minimum: 1_024, maximum: 1_048_576 })),
+      }),
+    ),
     /** Repetition guard for identical tool calls (#70). Unset = defaults 3 / 6 / no ignores. */
     loopGuard: opt(
       obj({
@@ -214,6 +223,7 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): PhoenixBeh
       defer: [],
       without: [],
       loopGuard: { softAfter: 3, hardAfter: 6, ignore: [] },
+      untrusted: { enabled: true },
     },
     roles: {
       allowlistOnly: true,

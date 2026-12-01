@@ -1,5 +1,18 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  DEFAULT_UNTRUSTED_POLICY,
+  isMarkedUntrusted,
+  isUntrustedCall,
+  markUntrusted,
+  resolveUntrustedPolicy,
+  sanitizeUntrustedText,
+  UNTRUSTED_BEGIN,
+  UNTRUSTED_END,
+  UNTRUSTED_INSTRUCTION,
+  type UntrustedMeta,
+  type UntrustedPolicy,
+} from "./untrusted.ts";
+export {
   formatOriginMarker,
   normalizeProvenance,
   provenanceSource,

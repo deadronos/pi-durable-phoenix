@@ -78,6 +78,15 @@ Formatting is Phoenix policy, but keep it at the channel edge and read only intr
 - `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
   through durable tasks), so it is the one place allowed to append display-only text.
 
+## 6c. Untrusted content: a fence in an `afterTool` hook
+
+Upstream has no untrusted-content primitive — searching pi-durable for untrusted/fence/injection terms
+returns nothing relevant. What it does provide is the right seam: `afterTool` may replace a result, and
+the call carries the tool name and arguments. Phoenix therefore classifies and fences in one hook
+(`packages/agent/src/untrusted.ts`) using policy from `packages/core/src/untrusted.ts`. Do not add a
+second mechanism, and do not fence inside individual tools: a tool added later must inherit the fence by
+being named in `tools.untrusted.tools`.
+
 ## 6b. Message origin: project upstream provenance, do not invent a field
 
 Upstream already stamps `EntryRecord.byTaskId` on anything durable work appends, and exposes no
