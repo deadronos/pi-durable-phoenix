@@ -130,6 +130,14 @@ volume. Read it with `sudo cat /app/runtime/data/desktop/vnc.pass`… it is hash
 delete it and restart the desktop to regenerate. The Tailscale overlay publishes no ports at all;
 use `tailscale serve --tcp` there.
 
+Known rendering gap: Latin/Cyrillic/Arabic render fine (`fonts-dejavu-core`), and CJK needs
+`fonts-noto-cjk` — it is in `deploy/apt-packages.txt`, so the next image rebuild picks it up. Before
+that rebuild, Chinese/Japanese pages show tofu boxes.
+
+Chromium is started with `--no-sandbox --test-type`: the first is required (no user namespaces here),
+the second suppresses the "unsupported command-line flag" infobar that would otherwise appear in
+every screenshot.
+
 Every synthetic input action appends one JSONL line to
 `/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, text, and the
 frontmost window title), so "what did it click last night" has an answer.

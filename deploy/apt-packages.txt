@@ -66,6 +66,9 @@ scrot
 x11-utils
 xterm
 fonts-dejavu-core
+# fonts-noto-cjk: without it every CJK page renders as tofu boxes (verified on example.com: the
+# Chinese paragraph is □□□□). ~56 MB for readable Japanese/Chinese/Korean pages.
+fonts-noto-cjk
 chromium
 
 # Deliberately NOT installed:

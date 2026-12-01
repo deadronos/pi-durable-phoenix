@@ -232,6 +232,13 @@ Two invariants worth keeping:
 - **Owner-only.** `roles.ts` gates `desktop_*`: a guest who can screenshot a persisted browser
   session can read the owner's mail. The browser profile lives under the persisted home volume, which
   is what makes "log in once, reuse the session" work — and what makes the gate non-negotiable.
+- **Daemons are addressed by process name, never by command line.** `stop()` uses `pkill -x`:
+  `pkill -f x11vnc` also matches any shell whose command line merely mentions it — including the
+  agent's own `bash` call, which is how you kill your own turn. Start also clears fluxbox's
+  `fbsetbg` error popup, a modal dialog that otherwise sits over every screenshot.
+- **Screenshot noise is a cost, not cosmetics.** Chromium runs with `--test-type` purely to suppress
+  the "unsupported command-line flag" infobar that `--no-sandbox` triggers: a banner rendered on
+  every screenshot is paid for on every look. Same reasoning as clearing the fluxbox dialog.
 
 ## Untrusted content (#61)
 
