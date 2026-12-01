@@ -28,6 +28,7 @@ export function renderDashboardStyles(): string {
         --green: var(--green-light);
         --amber: var(--amber-light);
         --red: var(--red-light);
+        --accent-ink: #ffffff;
 
         @media (prefers-color-scheme: dark) {
           --bg: var(--bg-dark);
@@ -68,6 +69,7 @@ export function renderDashboardStyles(): string {
         --green: #53c98b;
         --amber: #e3ad45;
         --red: #ff6b62;
+        --accent-ink: #24130a;
         color-scheme: dark;
       }
 
@@ -82,6 +84,7 @@ export function renderDashboardStyles(): string {
         --green: #237a4b;
         --amber: #936b00;
         --red: #bd2f2f;
+        --accent-ink: #fffdf8;
         color-scheme: light;
       }
 
@@ -96,6 +99,7 @@ export function renderDashboardStyles(): string {
         --green: #65b889;
         --amber: #d1aa5b;
         --red: #dc7777;
+        --accent-ink: #111315;
         color-scheme: dark;
       }
 
@@ -258,7 +262,7 @@ export function renderDashboardStyles(): string {
       button.primary {
         background: var(--blue);
         border-color: var(--blue);
-        color: #ffffff;
+        color: var(--accent-ink);
       }
 
       button.danger {
@@ -320,6 +324,19 @@ export function renderDashboardStyles(): string {
         gap: 0.65rem;
         align-items: flex-end;
         margin-top: 0.75rem;
+      }
+
+      .panel-header-controls,
+      .global-shell-status {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.5rem;
+      }
+
+      .panel-toggle {
+        padding: 0.3rem 0.55rem;
+        font-size: 0.72rem;
       }
 
       .field {
@@ -402,6 +419,23 @@ export function renderDashboardStyles(): string {
         min-height: 100vh;
         display: grid;
         grid-template-columns: 12rem minmax(0, 1fr) 15rem;
+      }
+
+      .sheet-backdrop {
+        position: fixed;
+        z-index: 35;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        border-radius: 0;
+        background: rgb(0 0 0 / 0.58);
+        backdrop-filter: blur(2px);
+        cursor: default;
+      }
+
+      .sheet-backdrop[hidden] {
+        display: none;
       }
 
       .primary-rail,
@@ -513,6 +547,18 @@ export function renderDashboardStyles(): string {
         background: var(--bg);
       }
 
+      .global-shell-status {
+        margin-left: auto;
+      }
+
+      .global-auth-banner {
+        margin: 1rem 1.25rem 0;
+      }
+
+      .action-status:empty {
+        display: none;
+      }
+
       .region-restore-controls:not(:has(button:not([hidden]))) {
         display: none;
       }
@@ -521,7 +567,8 @@ export function renderDashboardStyles(): string {
       .primary-rail[hidden],
       .context-rail[hidden],
       .runtime-inspector[hidden],
-      .secondary-rails[hidden] {
+      .secondary-rails[hidden],
+      [data-panel-content][hidden] {
         display: none;
       }
 
@@ -535,6 +582,12 @@ export function renderDashboardStyles(): string {
 
       .control-ui-shell[data-collapsed-regions~="primary-rail"][data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
         grid-template-columns: minmax(0, 1fr);
+      }
+
+      .control-ui-shell[data-workspace-mode="focus"] .workspace-toolbar
+        > .control-group[aria-label="Rail visibility"],
+      .control-ui-shell[data-workspace-mode="focus"] #theme-controls {
+        display: none;
       }
 
       .primary-rail,
@@ -592,6 +645,17 @@ export function renderDashboardStyles(): string {
           z-index: 45;
           inset: 4.5rem 0.75rem 0.75rem;
           width: auto;
+        }
+
+        .workspace-toolbar {
+          position: sticky;
+          z-index: 20;
+          top: 0;
+        }
+
+        .global-shell-status {
+          width: 100%;
+          margin-left: 0;
         }
       }
 

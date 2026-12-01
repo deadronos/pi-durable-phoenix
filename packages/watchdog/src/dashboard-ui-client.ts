@@ -4,6 +4,15 @@ export function renderDashboardClient(): string {
       const WORKSPACE_MODES = ["expanded", "compact", "focus"];
       const THEMES = ["ember", "bone", "graphite"];
       const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+      const COLLAPSIBLE_PANELS = [
+        "blue-slot",
+        "green-slot",
+        "runtime-pulse",
+        "attention",
+        "usage",
+        "backups",
+        "audit",
+      ];
       const ROUTES = ["overview", "chat", "sessions", "automations", "runtime", "settings"];
 
       function defaultChatDefaults() {
@@ -35,6 +44,25 @@ export function renderDashboardClient(): string {
       function normalizedStrings(value) {
         if (!Array.isArray(value)) return [];
         return Array.from(new Set(value.filter((item) => typeof item === "string")));
+      }
+
+      function regionsForWorkspaceMode(mode) {
+        if (mode === "focus") return [...COLLAPSIBLE_REGIONS];
+        if (mode === "compact") return ["context-rail", "runtime-inspector"];
+        return [];
+      }
+
+      function workspaceModeForRegions(regions) {
+        const collapsed = new Set(regions);
+        if (COLLAPSIBLE_REGIONS.every((region) => collapsed.has(region))) return "focus";
+        if (
+          !collapsed.has("primary-rail") &&
+          collapsed.has("context-rail") &&
+          collapsed.has("runtime-inspector")
+        ) {
+          return "compact";
+        }
+        return "expanded";
       }
 
       function renderAsyncState(target, state, safeMessage) {
@@ -106,14 +134,21 @@ export function renderDashboardClient(): string {
                 ? storedChat.autoTitleSessions
                 : defaults.chatDefaults.autoTitleSessions,
           };
+          const mode = WORKSPACE_MODES.includes(parsed.mode) ? parsed.mode : defaults.mode;
+          const storedCollapsedRegions = normalizedStrings(parsed.collapsedRegions).filter(
+            (region) => COLLAPSIBLE_REGIONS.includes(region),
+          );
+          const collapsedRegions = Array.isArray(parsed.collapsedRegions)
+            ? storedCollapsedRegions
+            : regionsForWorkspaceMode(mode);
           return {
             version: PREFERENCE_VERSION,
             theme: THEMES.includes(parsed.theme) ? parsed.theme : defaults.theme,
-            mode: WORKSPACE_MODES.includes(parsed.mode) ? parsed.mode : defaults.mode,
-            collapsedRegions: normalizedStrings(parsed.collapsedRegions).filter((region) =>
-              COLLAPSIBLE_REGIONS.includes(region),
+            mode: workspaceModeForRegions(collapsedRegions),
+            collapsedRegions,
+            collapsedPanels: normalizedStrings(parsed.collapsedPanels).filter((panel) =>
+              COLLAPSIBLE_PANELS.includes(panel),
             ),
-            collapsedPanels: normalizedStrings(parsed.collapsedPanels),
             chatDefaults,
           };
         } catch {
@@ -122,6 +157,10 @@ export function renderDashboardClient(): string {
       }
 
       let preferences = loadPreferences();
+      let mobileOpenRegion = null;
+      let mobileReturnFocus = null;
+      const primarySheetQuery = window.matchMedia("(max-width: 760px)");
+      const secondarySheetQuery = window.matchMedia("(max-width: 1100px)");
 
       function savePreferences() {
         try {
@@ -138,6 +177,7 @@ export function renderDashboardClient(): string {
         shell.dataset.theme = preferences.theme;
         shell.dataset.workspaceMode = preferences.mode;
         shell.dataset.collapsedRegions = preferences.collapsedRegions.join(" ");
+        shell.dataset.mobileOpenRegion = mobileOpenRegion || "";
 
         for (const mode of WORKSPACE_MODES) {
           for (const control of document.querySelectorAll('button[data-workspace-mode="' + mode + '"]')) {
@@ -152,10 +192,21 @@ export function renderDashboardClient(): string {
         }
 
         for (const region of COLLAPSIBLE_REGIONS) {
-          const collapsed = preferences.collapsedRegions.includes(region);
+          const collapsedByPreference = preferences.collapsedRegions.includes(region);
+          const usesMobileSheet = regionUsesMobileSheet(region);
+          const mobileOpen = mobileOpenRegion === region;
+          const collapsed = usesMobileSheet ? !mobileOpen : collapsedByPreference;
           const target = document.getElementById(region);
           const activeRegion = target?.contains(document.activeElement) ? region : "";
-          if (target) target.hidden = collapsed;
+          if (target) {
+            target.hidden = collapsed;
+            target.removeAttribute("role");
+            target.removeAttribute("aria-modal");
+            if (usesMobileSheet && mobileOpen) {
+              target.setAttribute("role", "dialog");
+              target.setAttribute("aria-modal", "true");
+            }
+          }
           for (const control of document.querySelectorAll('[data-collapse-region="' + region + '"]')) {
             control.setAttribute("aria-expanded", String(!collapsed));
           }
@@ -170,9 +221,42 @@ export function renderDashboardClient(): string {
 
         const secondaryRails = document.querySelector(".secondary-rails");
         if (secondaryRails) {
-          secondaryRails.hidden =
-            preferences.collapsedRegions.includes("context-rail") &&
-            preferences.collapsedRegions.includes("runtime-inspector");
+          secondaryRails.hidden = secondarySheetQuery.matches
+            ? !["context-rail", "runtime-inspector"].includes(mobileOpenRegion)
+            : preferences.collapsedRegions.includes("context-rail") &&
+              preferences.collapsedRegions.includes("runtime-inspector");
+        }
+
+        for (const panel of COLLAPSIBLE_PANELS) {
+          const collapsed = preferences.collapsedPanels.includes(panel);
+          for (const content of document.querySelectorAll('[data-panel-content="' + panel + '"]')) {
+            content.hidden = collapsed;
+          }
+          for (const control of document.querySelectorAll('[data-collapse-panel="' + panel + '"]')) {
+            control.setAttribute("aria-expanded", String(!collapsed));
+            control.textContent = collapsed ? "Expand" : "Collapse";
+            const existingLabel = control.getAttribute("aria-label") || "";
+            const panelLabel = existingLabel.replace("Collapse ", "").replace("Expand ", "");
+            control.setAttribute(
+              "aria-label",
+              (collapsed ? "Expand " : "Collapse ") + panelLabel,
+            );
+          }
+        }
+
+        const isModalOpen = mobileOpenRegion !== null;
+        const workspace = document.querySelector(".control-ui-workspace");
+        if (workspace) {
+          workspace.inert = isModalOpen;
+          if (isModalOpen) workspace.setAttribute("aria-hidden", "true");
+          else workspace.removeAttribute("aria-hidden");
+        }
+        const backdrop = document.querySelector("[data-close-mobile-sheets]");
+        if (backdrop) backdrop.hidden = !isModalOpen;
+        if (isModalOpen) {
+          document.body.style.overflow = "hidden";
+        } else {
+          document.body.style.removeProperty("overflow");
         }
 
         applyChatDefaults();
@@ -202,19 +286,35 @@ export function renderDashboardClient(): string {
       function setWorkspaceMode(mode) {
         if (!WORKSPACE_MODES.includes(mode)) return;
         preferences.mode = mode;
-        if (mode === "expanded") {
-          preferences.collapsedRegions = [];
-        } else if (mode === "compact") {
-          preferences.collapsedRegions = ["context-rail", "runtime-inspector"];
-        } else {
-          preferences.collapsedRegions = [...COLLAPSIBLE_REGIONS];
-        }
+        preferences.collapsedRegions = regionsForWorkspaceMode(mode);
+        closeMobileSheet(false);
         applyPreferences();
         savePreferences();
       }
 
+      function togglePanel(panel) {
+        if (!COLLAPSIBLE_PANELS.includes(panel)) return;
+        const collapsed = new Set(preferences.collapsedPanels);
+        if (collapsed.has(panel)) collapsed.delete(panel);
+        else collapsed.add(panel);
+        preferences.collapsedPanels = Array.from(collapsed);
+        applyPreferences();
+        savePreferences();
+      }
+
+      function regionUsesMobileSheet(region) {
+        return region === "primary-rail"
+          ? primarySheetQuery.matches
+          : secondarySheetQuery.matches;
+      }
+
       function toggleRegion(region) {
         if (!COLLAPSIBLE_REGIONS.includes(region)) return;
+        if (regionUsesMobileSheet(region)) {
+          if (mobileOpenRegion === region) closeMobileSheet();
+          else openMobileSheet(region, document.activeElement);
+          return;
+        }
         const collapsed = new Set(preferences.collapsedRegions);
         const collapsing = !collapsed.has(region);
         if (!collapsing) {
@@ -223,9 +323,59 @@ export function renderDashboardClient(): string {
           collapsed.add(region);
         }
         preferences.collapsedRegions = Array.from(collapsed);
+        preferences.mode = workspaceModeForRegions(preferences.collapsedRegions);
         applyPreferences();
         savePreferences();
         focusRegion(region, collapsing);
+      }
+
+      function openMobileSheet(region, returnFocus) {
+        if (!regionUsesMobileSheet(region)) return;
+        mobileReturnFocus = returnFocus;
+        mobileOpenRegion = region;
+        applyPreferences();
+        const target = document.getElementById(region);
+        if (target) {
+          target.tabIndex = -1;
+          const focusTarget = target.querySelector(
+            'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          );
+          (focusTarget || target).focus();
+        }
+      }
+
+      function closeMobileSheet(restoreFocus = true) {
+        if (!mobileOpenRegion) return;
+        const focusTarget = mobileReturnFocus;
+        mobileOpenRegion = null;
+        mobileReturnFocus = null;
+        applyPreferences();
+        if (restoreFocus && focusTarget?.isConnected) focusTarget.focus();
+      }
+
+      function trapMobileSheetFocus(event) {
+        if (!mobileOpenRegion || event.key !== "Tab") return;
+        const target = document.getElementById(mobileOpenRegion);
+        if (!target) return;
+        const focusable = Array.from(
+          target.querySelectorAll(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((element) => !element.hidden);
+        if (focusable.length === 0) {
+          event.preventDefault();
+          target.focus();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
 
       function focusRegion(region, collapsing) {
@@ -270,6 +420,9 @@ export function renderDashboardClient(): string {
       for (const control of document.querySelectorAll("[data-restore-region]")) {
         control.addEventListener("click", () => toggleRegion(control.dataset.restoreRegion));
       }
+      for (const control of document.querySelectorAll("[data-collapse-panel]")) {
+        control.addEventListener("click", () => togglePanel(control.dataset.collapsePanel));
+      }
       for (const control of document.querySelectorAll("button[data-workspace-mode]")) {
         control.addEventListener("click", () => setWorkspaceMode(control.dataset.workspaceMode));
       }
@@ -280,9 +433,30 @@ export function renderDashboardClient(): string {
         control.addEventListener("change", () => setChatDefault(control));
       }
       for (const link of document.querySelectorAll("[data-route]")) {
-        link.addEventListener("click", () => setRoute(link.dataset.route));
+        link.addEventListener("click", () => {
+          closeMobileSheet();
+          setRoute(link.dataset.route);
+        });
+      }
+      for (const control of document.querySelectorAll("[data-close-mobile-sheets]")) {
+        control.addEventListener("click", () => closeMobileSheet());
+      }
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && mobileOpenRegion) {
+          event.preventDefault();
+          closeMobileSheet();
+          return;
+        }
+        trapMobileSheetFocus(event);
+      });
+      for (const query of [primarySheetQuery, secondarySheetQuery]) {
+        query.addEventListener("change", () => {
+          closeMobileSheet(false);
+          applyPreferences();
+        });
       }
       window.addEventListener("hashchange", () => {
+        closeMobileSheet();
         setRoute(window.location.hash.replace(/^#route-/, ""));
       });
 
@@ -292,6 +466,7 @@ export function renderDashboardClient(): string {
           preferences.chatDefaults.defaultLanding ||
           "overview",
       );
+      savePreferences();
 
       const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
       let dashboardToken = (() => {
@@ -357,6 +532,7 @@ export function renderDashboardClient(): string {
         ocFeedback: document.getElementById("oc-feedback"),
         cfgEditor: document.getElementById("config-editor"),
         cfgFeedback: document.getElementById("config-feedback"),
+        actionStatus: document.getElementById("action-status"),
         usage: document.getElementById("kv-usage"),
         backups: document.getElementById("backups-list"),
         audit: document.getElementById("audit-list"),
@@ -367,15 +543,71 @@ export function renderDashboardClient(): string {
       let logLines = [];
       let lastValidSnapshot = null;
 
-      function renderResponseFailure(target, res, safeMessage) {
+      function safeServerDetail(payload, fallback) {
+        const serverCandidate =
+          payload && typeof payload === "object"
+            ? [payload.error, payload.message, payload.detail].find(
+                (value) => typeof value === "string" && value.trim(),
+              )
+            : null;
+        const candidate = typeof serverCandidate === "string" ? serverCandidate : fallback;
+        if (typeof candidate !== "string") return "";
+        return candidate
+          .replaceAll(/[\\u0000-\\u0008\\u000b\\u000c\\u000e-\\u001f\\u007f]/g, " ")
+          .replaceAll(/(Bearer\\s+)[A-Za-z0-9._~+/-]+/gi, "$1[redacted]")
+          .replaceAll(
+            /\\b([A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|CREDENTIAL)[A-Z0-9_]*)(\\s*[=:]\\s*)[^\\s"',;]+/gi,
+            "$1$2[redacted]",
+          )
+          .replaceAll(/\\b(?:sk-|gh[pousr]_|github_pat_)[A-Za-z0-9_-]{8,}\\b/g, "[redacted]")
+          .slice(0, 280);
+      }
+
+      async function responsePayload(res) {
+        try {
+          return await res.json();
+        } catch {
+          return {};
+        }
+      }
+
+      async function renderMutationResponse(target, action, res) {
+        const payload = await responsePayload(res);
+        if (res.ok) {
+          const detail =
+            payload && typeof payload === "object" && typeof payload.message === "string"
+              ? safeServerDetail(payload, "")
+              : "";
+          renderAsyncState(
+            target,
+            "ready",
+            action + " accepted (HTTP " + res.status + ")." + (detail ? " " + detail : ""),
+          );
+          return;
+        }
+        const detail = safeServerDetail(payload, "The server rejected the request.");
+        renderAsyncState(
+          target,
+          "error",
+          action + " failed (HTTP " + res.status + "): " + detail,
+        );
+      }
+
+      async function renderResponseFailure(target, res, safeMessage) {
         if (res.status === 401) {
           renderAsyncState(target, "unauthorized", "Dashboard authorization required.");
           return;
         }
-        renderAsyncState(target, "error", safeMessage);
+        const payload = await responsePayload(res);
+        const detail = safeServerDetail(payload, safeMessage);
+        renderAsyncState(
+          target,
+          "error",
+          detail === safeMessage ? detail : safeMessage + " " + detail,
+        );
       }
 
-      function renderBootstrapFailure(res) {
+      async function renderBootstrapFailure(res) {
         const targets = [
           [els.sseText, "Unable to load runtime status."],
           [els.usage, "Unable to load token usage."],
@@ -386,7 +618,7 @@ export function renderDashboardClient(): string {
         ];
         for (const [target, message] of targets) {
           if (res) {
-            renderResponseFailure(target, res, message);
+            await renderResponseFailure(target, res, message);
           } else {
             renderAsyncState(target, "error", message);
           }
@@ -498,6 +730,57 @@ export function renderDashboardClient(): string {
         };
       }
 
+      function mergeLogLines(current, incoming) {
+        const existing = current.filter((line) => typeof line === "string");
+        const recent = incoming.filter((line) => typeof line === "string");
+        if (recent.length === 0) return existing.slice(-200);
+        if (existing.length === 0) return recent.slice(-200);
+
+        const containsSequence = (outer, inner) => {
+          if (inner.length > outer.length) return false;
+          for (let start = 0; start <= outer.length - inner.length; start += 1) {
+            if (inner.every((line, index) => outer[start + index] === line)) return true;
+          }
+          return false;
+        };
+        if (containsSequence(existing, recent)) return existing.slice(-200);
+        if (containsSequence(recent, existing)) return recent.slice(-200);
+
+        const overlapLength = (left, right) => {
+          const max = Math.min(left.length, right.length);
+          for (let length = max; length > 0; length -= 1) {
+            const leftTail = left.slice(-length);
+            const rightHead = right.slice(0, length);
+            if (leftTail.every((line, index) => line === rightHead[index])) return length;
+          }
+          return 0;
+        };
+        const appendIncoming = overlapLength(existing, recent);
+        const prependIncoming = overlapLength(recent, existing);
+        let merged;
+        if (appendIncoming >= prependIncoming && appendIncoming > 0) {
+          merged = existing.concat(recent.slice(appendIncoming));
+        } else if (prependIncoming > 0) {
+          merged = recent.concat(existing.slice(prependIncoming));
+        } else {
+          merged = recent.concat(existing);
+        }
+        return merged.slice(-200);
+      }
+
+      function parseLogEvent(data) {
+        try {
+          const payload = JSON.parse(data);
+          return payload &&
+            typeof payload === "object" &&
+            typeof payload.line === "string"
+            ? payload.line
+            : null;
+        } catch {
+          return null;
+        }
+      }
+
       function renderSnapshot(snap) {
         const view = buildSnapshotView(snap);
         els.genPill.textContent = view.generation;
@@ -512,10 +795,8 @@ export function renderDashboardClient(): string {
         setKv(els.kvGreen, view.greenRows);
         setKv(els.kvRuntime, view.runtimeRows);
         els.attentionSummary.textContent = view.attention;
-        if (logLines.length === 0) {
-          logLines = view.recentLogs;
-          renderLogs();
-        }
+        logLines = mergeLogLines(logLines, view.recentLogs);
+        renderLogs();
         if (view.lastCrashLog) {
           els.crashSection.hidden = false;
           els.crashView.textContent = view.lastCrashLog;
@@ -573,11 +854,26 @@ export function renderDashboardClient(): string {
         }
         confirmationRequested = false;
         pendingAction = null;
-        await apiFetch(endpoint, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({}),
-        });
+        const action = endpoint.includes("/swap")
+          ? "Swap"
+          : endpoint.includes("/restart")
+            ? "Restart"
+            : "Rollback";
+        renderAsyncState(els.actionStatus, "loading", action + " in progress...");
+        try {
+          const res = await apiFetch(endpoint, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({}),
+          });
+          await renderMutationResponse(els.actionStatus, action, res);
+        } catch {
+          renderAsyncState(
+            els.actionStatus,
+            "error",
+            action + " failed: unable to reach the watchdog.",
+          );
+        }
       });
 
       document.getElementById("btn-swap").addEventListener("click", () => {
@@ -612,7 +908,7 @@ export function renderDashboardClient(): string {
         try {
           const res = await apiFetch("/api/auth/opencode");
           if (!res.ok) {
-            renderResponseFailure(els.ocStatus, res, "Unable to load OpenCode auth status.");
+            await renderResponseFailure(els.ocStatus, res, "Unable to load OpenCode auth status.");
             return;
           }
           const data = await res.json();
@@ -639,6 +935,7 @@ export function renderDashboardClient(): string {
       document.getElementById("opencode-form").addEventListener("submit", async (e) => {
         e.preventDefault();
         renderAsyncState(els.ocFeedback, "loading", "Saving OpenCode Go config...");
+        renderAsyncState(els.actionStatus, "loading", "Saving OpenCode Go config...");
         try {
           const res = await apiFetch("/api/auth/opencode", {
             method: "POST",
@@ -658,11 +955,18 @@ export function renderDashboardClient(): string {
               "Saved to auth.json & model-config.json. Restarting active slot...",
             );
             await loadOpenCodeAuth();
+            await renderMutationResponse(els.actionStatus, "OpenCode configuration", res.clone());
           } else {
-            renderResponseFailure(els.ocFeedback, res, "Failed to save OpenCode Go settings.");
+            await renderMutationResponse(els.actionStatus, "OpenCode configuration", res.clone());
+            await renderResponseFailure(els.ocFeedback, res, "Failed to save OpenCode Go settings.");
           }
         } catch {
           renderAsyncState(els.ocFeedback, "error", "Failed to save OpenCode Go settings.");
+          renderAsyncState(
+            els.actionStatus,
+            "error",
+            "OpenCode configuration failed: unable to reach the watchdog.",
+          );
         }
       });
 
@@ -676,7 +980,11 @@ export function renderDashboardClient(): string {
           });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) {
-            renderResponseFailure(els.ocFeedback, res, data.error || "Unable to launch opencode CLI.");
+            await renderResponseFailure(
+              els.ocFeedback,
+              res,
+              typeof data.error === "string" ? data.error : "Unable to launch opencode CLI.",
+            );
             return;
           }
           renderAsyncState(
@@ -696,7 +1004,7 @@ export function renderDashboardClient(): string {
         try {
           const res = await apiFetch("/api/config");
           if (!res.ok) {
-            renderResponseFailure(els.cfgFeedback, res, "Unable to load runtime config.");
+            await renderResponseFailure(els.cfgFeedback, res, "Unable to load runtime config.");
             return;
           }
           const data = await res.json();
@@ -733,6 +1041,7 @@ export function renderDashboardClient(): string {
           return;
         }
         renderAsyncState(els.cfgFeedback, "loading", "Saving phoenix.config.json...");
+        renderAsyncState(els.actionStatus, "loading", "Saving runtime config...");
         try {
           const res = await apiFetch("/api/config", {
             method: "PUT",
@@ -740,14 +1049,33 @@ export function renderDashboardClient(): string {
             body: JSON.stringify({ config: parsed }),
           });
           const data = await res.json().catch(() => ({}));
+          const responseForStatus = {
+            ok: res.ok,
+            status: res.status,
+            json: async () => data,
+          };
+          await renderMutationResponse(els.actionStatus, "Config save", responseForStatus);
           if (res.ok) {
             els.cfgEditor.value = JSON.stringify(data.config, null, 2);
             renderAsyncState(els.cfgFeedback, "ready", "Saved! Agent hot-reloads on the next turn.");
           } else {
-            renderResponseFailure(els.cfgFeedback, res, "Failed to save config.");
+            await renderResponseFailure(
+              els.cfgFeedback,
+              {
+                ...res,
+                status: res.status,
+                json: async () => data,
+              },
+              "Failed to save config.",
+            );
           }
         } catch {
           renderAsyncState(els.cfgFeedback, "error", "Failed to save config.");
+          renderAsyncState(
+            els.actionStatus,
+            "error",
+            "Config save failed: unable to reach the watchdog.",
+          );
         }
       });
 
@@ -756,7 +1084,7 @@ export function renderDashboardClient(): string {
         try {
           const res = await apiFetch("/api/usage");
           if (!res.ok) {
-            renderResponseFailure(els.usage, res, "Unable to load token usage.");
+            await renderResponseFailure(els.usage, res, "Unable to load token usage.");
             return;
           }
           const data = await res.json();
@@ -784,7 +1112,7 @@ export function renderDashboardClient(): string {
         try {
           const res = await apiFetch("/api/backups");
           if (!res.ok) {
-            renderResponseFailure(els.backups, res, "Unable to load backups.");
+            await renderResponseFailure(els.backups, res, "Unable to load backups.");
             return;
           }
           const data = await res.json();
@@ -815,7 +1143,7 @@ export function renderDashboardClient(): string {
         try {
           const res = await apiFetch("/api/audit?limit=15");
           if (!res.ok) {
-            renderResponseFailure(els.audit, res, "Unable to load audit history.");
+            await renderResponseFailure(els.audit, res, "Unable to load audit history.");
             return;
           }
           const data = await res.json();
@@ -842,19 +1170,26 @@ export function renderDashboardClient(): string {
       document.getElementById("btn-audit-refresh").addEventListener("click", () => void loadAudit());
       document.getElementById("btn-backup-now").addEventListener("click", async () => {
         renderAsyncState(els.backups, "loading", "Creating online SQLite snapshot...");
+        renderAsyncState(els.actionStatus, "loading", "Creating SQLite backup...");
         try {
           const res = await apiFetch("/api/actions/backup", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({}),
           });
+          await renderMutationResponse(els.actionStatus, "Backup", res.clone());
           if (!res.ok) {
-            renderResponseFailure(els.backups, res, "Backup failed.");
+            await renderResponseFailure(els.backups, res, "Backup failed.");
             return;
           }
           await Promise.all([loadBackups(), loadAudit()]);
         } catch {
           renderAsyncState(els.backups, "error", "Backup failed.");
+          renderAsyncState(
+            els.actionStatus,
+            "error",
+            "Backup failed: unable to reach the watchdog.",
+          );
         }
       });
 
@@ -876,18 +1211,18 @@ export function renderDashboardClient(): string {
         try {
           statusRes = await apiFetch("/api/status");
         } catch {
-          renderBootstrapFailure();
+          await renderBootstrapFailure();
           return;
         }
         if (!statusRes.ok) {
-          renderBootstrapFailure(statusRes);
+          await renderBootstrapFailure(statusRes);
           return;
         }
         if (authBanner) authBanner.hidden = true;
         try {
           renderSnapshot(await statusRes.json());
         } catch {
-          renderBootstrapFailure();
+          await renderBootstrapFailure();
           return;
         }
 
@@ -926,9 +1261,13 @@ export function renderDashboardClient(): string {
           }
         });
         es.addEventListener("log", (e) => {
-          const payload = JSON.parse(e.data);
-          logLines.push(payload.line);
-          if (logLines.length > 200) logLines.shift();
+          const line = parseLogEvent(e.data);
+          if (line === null) {
+            els.sseDot.className = "dot warn";
+            renderAsyncState(els.sseText, "error", "Ignored malformed live log event.");
+            return;
+          }
+          logLines = mergeLogLines(logLines, [line]);
           renderLogs();
         });
       }

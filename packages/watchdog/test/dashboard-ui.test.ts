@@ -128,6 +128,41 @@ function validSnapshot() {
   };
 }
 
+function clientFunctions(startMarker: string, endMarker: string): string {
+  const client = renderDashboardClient();
+  const start = client.indexOf(startMarker);
+  const end = client.indexOf(endMarker, start);
+  assert.notEqual(start, -1, `missing ${startMarker}`);
+  assert.notEqual(end, -1, `missing ${endMarker}`);
+  return client.slice(start, end);
+}
+
+function relativeLuminance(hex: string): number {
+  assert.match(hex, /^#[0-9a-f]{6}$/i);
+  const channels = [1, 3, 5].map((offset) => {
+    const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * channels[0]! + 0.7152 * channels[1]! + 0.0722 * channels[2]!;
+}
+
+function contrastRatio(first: string, second: string): number {
+  const luminance = [relativeLuminance(first), relativeLuminance(second)].toSorted((a, b) => b - a);
+  return (luminance[0]! + 0.05) / (luminance[1]! + 0.05);
+}
+
+function themeToken(styles: string, theme: string, token: string): string {
+  const themeStart = styles.indexOf(`.control-ui-shell[data-theme="${theme}"]`);
+  const nextBlock = styles.indexOf("\n      }", themeStart);
+  assert.notEqual(themeStart, -1, `missing ${theme} theme`);
+  assert.notEqual(nextBlock, -1, `missing ${theme} theme terminator`);
+  const match = new RegExp(`${token}:\\s*(#[0-9a-f]{6})`, "i").exec(
+    styles.slice(themeStart, nextBlock),
+  );
+  assert.ok(match, `missing ${token} for ${theme}`);
+  return match[1]!;
+}
+
 describe("Control UI Shell Contract", () => {
   it("renders hybrid navigation and workspace modes", () => {
     const html = renderDashboardHtml();
@@ -193,6 +228,7 @@ describe("Control UI Shell Contract", () => {
          const WORKSPACE_MODES = ["expanded", "compact", "focus"];
          const THEMES = ["ember", "bone", "graphite"];
          const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+         const COLLAPSIBLE_PANELS = ["blue-slot", "green-slot", "runtime-pulse", "attention", "usage", "backups", "audit"];
          ${functions}
          return loadPreferences();`,
       );
@@ -247,6 +283,20 @@ describe("Control UI Shell Contract", () => {
     assert.match(styles, /prefers-reduced-motion:\s*reduce/);
   });
 
+  it("uses AA-contrast foregrounds for normal-size primary button text", () => {
+    const styles = renderDashboardStyles();
+    assert.match(styles, /button\.primary\s*\{[\s\S]*?color:\s*var\(--accent-ink\)/);
+    assert.match(styles, /button\s*\{[\s\S]*?font-size:\s*0\.88rem/);
+    for (const theme of ["ember", "bone", "graphite"]) {
+      const background = themeToken(styles, theme, "--blue");
+      const foreground = themeToken(styles, theme, "--accent-ink");
+      assert.ok(
+        contrastRatio(background, foreground) >= 4.5,
+        `${theme} primary button contrast is below 4.5:1`,
+      );
+    }
+  });
+
   it("keeps narrow Context and Inspector surfaces available as sheets", () => {
     const styles = renderDashboardStyles();
     const narrow = styles.slice(styles.indexOf("@media (max-width: 1100px)"));
@@ -264,6 +314,22 @@ describe("Control UI Shell Contract", () => {
     }
   });
 
+  it("makes narrow rail sheets modal-like and dismissible", () => {
+    const shell = renderDashboardShell();
+    assert.match(shell, /class="sheet-backdrop"/);
+    assert.match(shell, /data-close-mobile-sheets/);
+
+    const client = renderDashboardClient();
+    assert.match(client, /matchMedia\("\(max-width: 1100px\)"\)/);
+    assert.match(client, /matchMedia\("\(max-width: 760px\)"\)/);
+    assert.match(client, /setAttribute\("role", "dialog"\)/);
+    assert.match(client, /setAttribute\("aria-modal", "true"\)/);
+    assert.match(client, /workspace\.inert = isModalOpen/);
+    assert.match(client, /event\.key === "Escape"/);
+    assert.match(client, /function trapMobileSheetFocus\(/);
+    assert.match(client, /closeMobileSheet\(\);\s*setRoute/);
+  });
+
   it("provides one shared accessible async-state renderer", () => {
     const client = renderDashboardClient();
     assert.match(client, /function renderAsyncState\(target, state, safeMessage\)/);
@@ -271,6 +337,18 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /target\.textContent = safeMessage/);
     assert.match(client, /setAttribute\(\s*"role",\s*state === "error"/);
     assert.match(client, /aria-live/);
+  });
+
+  it("renders connection, authentication, and mutation feedback outside route views", () => {
+    const shell = renderDashboardShell();
+    const routeStart = shell.indexOf('id="route-overview"');
+    assert.notEqual(routeStart, -1);
+    const globalShell = shell.slice(0, routeStart);
+    for (const id of ["sse-text", "action-status", "auth-banner"]) {
+      assert.match(globalShell, new RegExp(`id="${id}"`));
+    }
+    assert.equal((shell.match(/id="sse-text"/g) ?? []).length, 1);
+    assert.equal((shell.match(/id="auth-banner"/g) ?? []).length, 1);
   });
 
   it("renders loading, empty, error, unauthorized, and reconnect states", () => {
@@ -337,6 +415,47 @@ describe("Control UI Shell Contract", () => {
     );
   });
 
+  it("merges reconnect logs without duplicates and keeps the newest 200 lines", () => {
+    const functions = clientFunctions(
+      "      function mergeLogLines(",
+      "      function parseLogEvent(",
+    );
+    const merge = new Function(`${functions}; return mergeLogLines;`)() as (
+      current: string[],
+      incoming: string[],
+    ) => string[];
+
+    assert.deepEqual(merge(["boot", "ready"], ["boot", "ready", "watching"]), [
+      "boot",
+      "ready",
+      "watching",
+    ]);
+    assert.deepEqual(merge(["ready", "live"], ["boot", "ready"]), ["boot", "ready", "live"]);
+    assert.deepEqual(merge(["boot", "ready"], ["boot", "ready"]), ["boot", "ready"]);
+    const bounded = merge(
+      Array.from({ length: 200 }, (_, index) => `old-${index}`),
+      ["old-199", "new"],
+    );
+    assert.equal(bounded.length, 200);
+    assert.equal(bounded[0], "old-1");
+    assert.equal(bounded.at(-1), "new");
+  });
+
+  it("rejects malformed SSE log events without throwing", () => {
+    const functions = clientFunctions(
+      "      function parseLogEvent(",
+      "      function renderSnapshot(",
+    );
+    const parse = new Function(`${functions}; return parseLogEvent;`)() as (
+      data: string,
+    ) => string | null;
+
+    assert.equal(parse('{"line":"ready","ts":123}'), "ready");
+    assert.equal(parse('{"line":42}'), null);
+    assert.equal(parse("{not-json"), null);
+    assert.equal(parse("null"), null);
+  });
+
   it("clears stale SSE warning presentation after a later valid status", () => {
     const client = snapshotRuntimeClient();
     client.els.sseDot.className = "dot warn";
@@ -368,6 +487,48 @@ describe("Control UI Shell Contract", () => {
       client,
       /els\.dialogOk\.addEventListener\("click", \(\) => \{\s+confirmationRequested = true/,
     );
+  });
+
+  it("renders safe mutation outcomes into the global action status", async () => {
+    const functions = clientFunctions(
+      "      function safeServerDetail(",
+      "      async function renderResponseFailure(",
+    );
+    const responseState = new Function(
+      "renderAsyncState",
+      `${functions};
+       return renderMutationResponse;`,
+    )((target: FakeElement, state: string, message: string) => {
+      target.dataset.asyncState = state;
+      target.textContent = message;
+    }) as (
+      target: FakeElement,
+      action: string,
+      response: {
+        ok: boolean;
+        status: number;
+        json(): Promise<unknown>;
+      },
+    ) => Promise<void>;
+    const target = new FakeElement();
+
+    await responseState(target, "Swap", {
+      ok: true,
+      status: 202,
+      json: async () => ({ ok: true }),
+    });
+    assert.equal(target.dataset.asyncState, "ready");
+    assert.match(target.textContent, /Swap accepted/);
+
+    await responseState(target, "Backup", {
+      ok: false,
+      status: 400,
+      json: async () => ({ error: "Cannot back up OPENCODE_API_KEY=supersecretvalue" }),
+    });
+    assert.equal(target.dataset.asyncState, "error");
+    assert.match(target.textContent, /Backup failed/);
+    assert.match(target.textContent, /Cannot back up/);
+    assert.doesNotMatch(target.textContent, /supersecretvalue/);
   });
 
   it("retains every existing dashboard capability", () => {
@@ -452,6 +613,90 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /showToolActivity: true/);
     assert.match(client, /showReasoning: false/);
     assert.match(client, /function applyChatDefaults\(/);
+  });
+
+  it("renders and persists independently collapsible Overview panels", () => {
+    const shell = renderDashboardShell();
+    for (const panel of [
+      "blue-slot",
+      "green-slot",
+      "runtime-pulse",
+      "attention",
+      "usage",
+      "backups",
+      "audit",
+    ]) {
+      assert.match(shell, new RegExp(`data-collapse-panel="${panel}"`));
+      assert.match(shell, new RegExp(`data-panel-content="${panel}"`));
+    }
+
+    const client = renderDashboardClient();
+    assert.match(client, /collapsedPanels: normalizedStrings/);
+    assert.match(client, /function togglePanel\(/);
+    assert.match(client, /control\.setAttribute\(\s*"aria-label"/);
+    assert.match(client, /savePreferences\(\)/);
+  });
+
+  it("normalizes manual region visibility to the nearest workspace mode", () => {
+    const functions = clientFunctions(
+      "      function workspaceModeForRegions(",
+      "      function renderAsyncState(",
+    );
+    const modeFor = new Function(
+      `const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+       ${functions};
+       return workspaceModeForRegions;`,
+    )() as (regions: string[]) => string;
+
+    assert.equal(modeFor([]), "expanded");
+    assert.equal(modeFor(["context-rail", "runtime-inspector"]), "compact");
+    assert.equal(modeFor(["primary-rail", "context-rail", "runtime-inspector"]), "focus");
+    assert.equal(modeFor(["primary-rail"]), "expanded");
+  });
+
+  it("repairs restored preferences with inconsistent modes and region visibility", () => {
+    const client = renderDashboardClient();
+    const start = client.indexOf("function defaultChatDefaults()");
+    const end = client.indexOf("let preferences = loadPreferences();");
+    const functions = client.slice(start, end);
+    const load = (stored: Record<string, unknown>) => {
+      const evaluate = new Function(
+        "localStorage",
+        `const PREFERENCE_STORAGE_KEY = "phoenix_control_ui_preferences_v1";
+         const PREFERENCE_VERSION = 1;
+         const WORKSPACE_MODES = ["expanded", "compact", "focus"];
+         const THEMES = ["ember", "bone", "graphite"];
+         const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+         const COLLAPSIBLE_PANELS = ["blue-slot", "green-slot", "runtime-pulse", "attention", "usage", "backups", "audit"];
+         ${functions}
+         return loadPreferences();`,
+      );
+      return evaluate({ getItem: () => JSON.stringify(stored) });
+    };
+
+    assert.equal(
+      load({
+        version: 1,
+        mode: "expanded",
+        collapsedRegions: ["context-rail", "runtime-inspector"],
+      }).mode,
+      "compact",
+    );
+    assert.equal(
+      load({
+        version: 1,
+        mode: "focus",
+        collapsedRegions: [],
+      }).mode,
+      "expanded",
+    );
+    assert.deepEqual(
+      load({
+        version: 1,
+        collapsedPanels: ["usage", "unknown"],
+      }).collapsedPanels,
+      ["usage"],
+    );
   });
 
   it("composes the split renderer sections into one document", () => {

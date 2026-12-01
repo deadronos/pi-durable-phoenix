@@ -1,6 +1,7 @@
 export function renderDashboardShell(): string {
   return `<div class="control-ui-shell" id="control-ui-shell" data-workspace-mode="expanded" data-theme="ember" data-collapsed-regions="">
-    <aside class="primary-rail" id="primary-rail" aria-label="Primary navigation">
+    <button type="button" class="sheet-backdrop" data-close-mobile-sheets aria-label="Close navigation sheet" hidden></button>
+    <aside class="primary-rail" id="primary-rail" aria-label="Primary navigation" hidden>
       <div class="rail-heading">
         <a class="shell-brand" href="#route-overview" data-route="overview" aria-label="Phoenix overview" aria-current="page">pi-phoenix</a>
         <button type="button" class="rail-close" data-collapse-region="primary-rail" aria-controls="primary-rail" aria-expanded="true">Close</button>
@@ -37,7 +38,25 @@ export function renderDashboardShell(): string {
           <button type="button" data-theme="bone" aria-controls="control-ui-shell" aria-pressed="false">Bone</button>
           <button type="button" data-theme="graphite" aria-controls="control-ui-shell" aria-pressed="false">Graphite</button>
         </div>
+        <div class="global-shell-status" id="global-shell-status" aria-label="Connection and action status">
+          <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text" data-async-state="loading" role="status" aria-live="polite">Connecting to live stream...</span></div>
+          <span class="action-status" id="action-status" data-async-state="empty" role="status" aria-live="polite"></span>
+        </div>
       </div>
+
+      <section class="card log-panel global-auth-banner" id="auth-banner" hidden>
+        <div class="card-header">
+          <h2 class="card-title">Dashboard Authentication Required</h2>
+          <span class="pill">401 Unauthorized</span>
+        </div>
+        <form id="auth-token-form" class="form-row">
+          <div class="field">
+            <label for="dashboard-token-input">Bearer Token (<code>PHOENIX_DASHBOARD_TOKEN</code>)</label>
+            <input id="dashboard-token-input" type="password" autocomplete="off" placeholder="Paste dashboard token..." />
+          </div>
+          <button type="submit" class="primary">Unlock Dashboard</button>
+        </form>
+      </section>
 
       <main class="workspace-main">
         <section class="route-view container" id="route-overview" data-route-view="overview" aria-label="Overview">
@@ -47,46 +66,40 @@ export function renderDashboardShell(): string {
               <span class="pill" id="gen-pill">gen -</span>
               <span class="pill"><span class="dot" id="health-dot"></span><span id="health-text">connecting...</span></span>
             </div>
-            <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text" data-async-state="loading" role="status" aria-live="polite">Connecting to live stream...</span></div>
           </header>
-
-          <section class="card log-panel" id="auth-banner" hidden style="margin-bottom: 1rem">
-            <div class="card-header">
-              <h2 class="card-title">Dashboard Authentication Required</h2>
-              <span class="pill">401 Unauthorized</span>
-            </div>
-            <form id="auth-token-form" class="form-row">
-              <div class="field">
-                <label for="dashboard-token-input">Bearer Token (<code>PHOENIX_DASHBOARD_TOKEN</code>)</label>
-                <input id="dashboard-token-input" type="password" autocomplete="off" placeholder="Paste dashboard token..." />
-              </div>
-              <button type="submit" class="primary">Unlock Dashboard</button>
-            </form>
-          </section>
 
           <section class="grid" aria-label="Status and deployment slots">
             <article class="card" id="card-blue">
               <div class="card-header">
                 <h2 class="card-title">Blue Slot</h2>
-                <span class="pill" id="badge-blue">-</span>
+                <div class="panel-header-controls">
+                  <span class="pill" id="badge-blue">-</span>
+                  <button type="button" class="panel-toggle" data-collapse-panel="blue-slot" aria-controls="kv-blue" aria-expanded="true" aria-label="Collapse Blue Slot">Collapse</button>
+                </div>
               </div>
-              <dl class="kv" id="kv-blue"></dl>
+              <dl class="kv" id="kv-blue" data-panel-content="blue-slot"></dl>
             </article>
 
             <article class="card" id="card-green">
               <div class="card-header">
                 <h2 class="card-title">Green Slot</h2>
-                <span class="pill" id="badge-green">-</span>
+                <div class="panel-header-controls">
+                  <span class="pill" id="badge-green">-</span>
+                  <button type="button" class="panel-toggle" data-collapse-panel="green-slot" aria-controls="kv-green" aria-expanded="true" aria-label="Collapse Green Slot">Collapse</button>
+                </div>
               </div>
-              <dl class="kv" id="kv-green"></dl>
+              <dl class="kv" id="kv-green" data-panel-content="green-slot"></dl>
             </article>
 
             <article class="card">
               <div class="card-header">
                 <h2 class="card-title">Runtime Pulse</h2>
-                <span class="pill" id="badge-lkg">LKG: -</span>
+                <div class="panel-header-controls">
+                  <span class="pill" id="badge-lkg">LKG: -</span>
+                  <button type="button" class="panel-toggle" data-collapse-panel="runtime-pulse" aria-controls="kv-runtime" aria-expanded="true" aria-label="Collapse Runtime Pulse">Collapse</button>
+                </div>
               </div>
-              <dl class="kv" id="kv-runtime"></dl>
+              <dl class="kv" id="kv-runtime" data-panel-content="runtime-pulse"></dl>
             </article>
           </section>
 
@@ -94,32 +107,42 @@ export function renderDashboardShell(): string {
             <article class="card">
               <div class="card-header">
                 <h2 class="card-title">Attention</h2>
+                <button type="button" class="panel-toggle" data-collapse-panel="attention" aria-controls="attention-summary" aria-expanded="true" aria-label="Collapse Attention">Collapse</button>
               </div>
-              <p class="muted" id="attention-summary">Waiting for runtime status...</p>
+              <p class="muted" id="attention-summary" data-panel-content="attention">Waiting for runtime status...</p>
             </article>
 
             <article class="card">
               <div class="card-header">
                 <h2 class="card-title">Token Usage &amp; Cost</h2>
-                <button type="button" id="btn-usage-refresh">Refresh</button>
+                <div class="panel-header-controls">
+                  <button type="button" id="btn-usage-refresh">Refresh</button>
+                  <button type="button" class="panel-toggle" data-collapse-panel="usage" aria-controls="kv-usage" aria-expanded="true" aria-label="Collapse Token Usage and Cost">Collapse</button>
+                </div>
               </div>
-              <dl class="kv" id="kv-usage" data-async-state="loading" role="status" aria-live="polite">Loading usage...</dl>
+              <dl class="kv" id="kv-usage" data-panel-content="usage" data-async-state="loading" role="status" aria-live="polite">Loading usage...</dl>
             </article>
 
             <article class="card">
               <div class="card-header">
                 <h2 class="card-title">SQLite Backups</h2>
-                <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
+                <div class="panel-header-controls">
+                  <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
+                  <button type="button" class="panel-toggle" data-collapse-panel="backups" aria-controls="backups-list" aria-expanded="true" aria-label="Collapse SQLite Backups">Collapse</button>
+                </div>
               </div>
-              <div id="backups-list" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.85rem">Loading backups...</div>
+              <div id="backups-list" data-panel-content="backups" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.85rem">Loading backups...</div>
             </article>
 
             <article class="card">
               <div class="card-header">
                 <h2 class="card-title">Deploy Audit Trail</h2>
-                <button type="button" id="btn-audit-refresh">Refresh</button>
+                <div class="panel-header-controls">
+                  <button type="button" id="btn-audit-refresh">Refresh</button>
+                  <button type="button" class="panel-toggle" data-collapse-panel="audit" aria-controls="audit-list" aria-expanded="true" aria-label="Collapse Deploy Audit Trail">Collapse</button>
+                </div>
               </div>
-              <div id="audit-list" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
+              <div id="audit-list" data-panel-content="audit" class="muted" data-async-state="loading" role="status" aria-live="polite" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
             </article>
           </section>
         </section>
@@ -274,15 +297,15 @@ export function renderDashboardShell(): string {
       </main>
     </div>
 
-    <div class="secondary-rails">
-      <aside id="context-rail" class="context-rail" aria-label="Context">
+    <div class="secondary-rails" hidden>
+      <aside id="context-rail" class="context-rail" aria-label="Context" hidden>
         <div class="rail-heading">
           <h2>Context</h2>
           <button type="button" class="rail-close" data-collapse-region="context-rail" aria-controls="context-rail" aria-expanded="true">Close</button>
         </div>
         <p class="muted">Route details and operator context appear here.</p>
       </aside>
-      <aside id="runtime-inspector" class="runtime-inspector" aria-label="Runtime inspector">
+      <aside id="runtime-inspector" class="runtime-inspector" aria-label="Runtime inspector" hidden>
         <div class="rail-heading">
           <h2>Runtime Inspector</h2>
           <button type="button" class="rail-close" data-collapse-region="runtime-inspector" aria-controls="runtime-inspector" aria-expanded="true">Close</button>
@@ -291,7 +314,7 @@ export function renderDashboardShell(): string {
       </aside>
     </div>
 
-    <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-modal="true">
       <h1 id="confirm-title">Confirm action</h1>
       <p id="confirm-message"></p>
       <form method="dialog" class="dialog-actions">
