@@ -27,7 +27,10 @@ describe("desktop config (#78)", () => {
     assert.equal(config.enabled, true);
     assert.equal(config.geometry, DEFAULT_DESKTOP_CONFIG.geometry);
     assert.equal(config.profileDir, DEFAULT_DESKTOP_CONFIG.profileDir);
-    assert.deepEqual(config.vnc, DEFAULT_DESKTOP_CONFIG.vnc);
+    assert.equal(config.vnc.enabled, true);
+    assert.equal(config.vnc.port, 5900);
+    assert.equal(config.vnc.bind, "0.0.0.0");
+    assert.equal(config.vnc.password, undefined, "unset means generate one and make it readable");
   });
 
   it("falls back on invalid values instead of throwing", () => {

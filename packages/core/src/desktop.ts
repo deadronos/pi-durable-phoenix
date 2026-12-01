@@ -11,6 +11,13 @@ import { sanitizeUntrustedText } from "./untrusted.ts";
 export type DesktopVncConfig = {
   /** Serve the display over VNC. Off means the desktop exists but is only visible via screenshots. */
   enabled: boolean;
+  /**
+   * Password to use. Unset (default) generates a random one and writes it in clear to
+   * `vnc-password.txt` beside the hash file, so it is recoverable — a secret nobody can read is not
+   * a credential, it is a lockout. RFB truncates to 8 characters; longer values are accepted here
+   * and truncated by the protocol, so keep it ≤ 8.
+   */
+  password?: string;
   /** TCP port inside the container; the host publishes it (see docker-compose.yml). */
   port: number;
   /** Address x11vnc binds to *inside* the container. Docker port mapping needs 0.0.0.0. */
@@ -96,6 +103,10 @@ export function resolveDesktopConfig(value?: unknown): DesktopConfig {
     profileDir,
     vnc: {
       enabled: vnc.enabled !== false,
+      password:
+        typeof vnc.password === "string" && vnc.password !== "" && vnc.password.length <= 64
+          ? vnc.password
+          : undefined,
       port: clampInt(vnc.port, 1024, 65_535, DEFAULT_DESKTOP_CONFIG.vnc.port),
       bind:
         typeof vnc.bind === "string" && /^[\d.:a-f]+$/i.test(vnc.bind)

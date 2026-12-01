@@ -31,7 +31,14 @@ export type DesktopStatus = {
   running: boolean;
   display: string;
   geometry: string;
-  vnc: { enabled: boolean; port: number; bind: string; passwordFile: string | null };
+  vnc: {
+    enabled: boolean;
+    port: number;
+    bind: string;
+    passwordFile: string | null;
+    /** Where the clear-text password lives: the config, or the generated `vnc-password.txt`. */
+    passwordSource?: string | null;
+  };
   persist: boolean;
   profileDir: string;
   browserRunning: boolean;
@@ -119,6 +126,8 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   const log = deps.log ?? (() => {});
   const stateDir = join(deps.dataDir, "desktop");
   const passFile = join(stateDir, "vnc.pass");
+  /** Clear-text twin of the hash file, written only when the password was generated. */
+  const plainPasswordFile = join(stateDir, "vnc-password.txt");
   const actionLogPath = join(stateDir, "desktop-actions.jsonl");
   const screenshotPath = join(stateDir, "screen.png");
   let started = false;
@@ -147,14 +156,26 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   async function ensurePasswordFile(config: DesktopConfig): Promise<string | null> {
     if (!config.vnc.enabled) return null;
     mkdirSync(stateDir, { recursive: true });
-    if (!existsSync(passFile)) {
-      // x11vnc needs its own hashed file. Generate it synchronously (awaited) — starting the server
-      // against a not-yet-written file is the classic way to end up with an unauthenticated VNC.
-      const stored = await run("x11vnc", ["-storepasswd", randomPassword(), passFile]);
+    // An explicitly configured password always wins and is re-stored, so changing it in
+    // phoenix.config.json takes effect on the next start rather than never.
+    if (config.vnc.password !== undefined) {
+      const stored = await run("x11vnc", ["-storepasswd", config.vnc.password, passFile]);
+      if (stored.code !== 0 || !existsSync(passFile)) {
+        log(`[desktop] could not store the configured VNC password: ${stored.stderr.trim()}`);
+        return null;
+      }
+    } else if (!existsSync(passFile)) {
+      // x11vnc needs its own hashed file. Generate it (awaited) — starting the server against a
+      // not-yet-written file is the classic way to end up with an unauthenticated VNC. The clear
+      // text goes beside it: `x11vnc -storepasswd` is one-way, and a password nobody can read is a
+      // lockout, not a credential.
+      const password = randomPassword().slice(0, 8);
+      const stored = await run("x11vnc", ["-storepasswd", password, passFile]);
       if (stored.code !== 0 || !existsSync(passFile)) {
         log(`[desktop] could not generate a VNC password file: ${stored.stderr.trim()}`);
         return null;
       }
+      writeFileSync(plainPasswordFile, `${password}\n`, { mode: 0o600 });
     }
     try {
       chmodSync(passFile, 0o600);
@@ -239,6 +260,12 @@ export function createDesktop(deps: DesktopDeps): Desktop {
         port: config.vnc.port,
         bind: config.vnc.bind,
         passwordFile: config.vnc.enabled && existsSync(passFile) ? passFile : null,
+        passwordSource:
+          config.vnc.password !== undefined
+            ? "config"
+            : existsSync(plainPasswordFile)
+              ? plainPasswordFile
+              : null,
       },
       persist: config.persist,
       profileDir: config.profileDir,
