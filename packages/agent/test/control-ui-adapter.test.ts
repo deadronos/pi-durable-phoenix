@@ -327,3 +327,38 @@ it("refuses to take over a live adapter socket", async (t) => {
   await assert.rejects(competing.start(), /already listening/);
   assert.deepEqual(await json(await socketRequest(socketPath, "/v1/capabilities")), f.capabilities);
 });
+
+it("rejects a content-length that is not a non-negative integer", async () => {
+  // Node's HTTP parser refuses such a header on the wire, so the guard is proven on the decision
+  // the adapter makes: `NaN` must never read as "no body" (#112).
+  const { declaredContentLength } = await import("../src/control-ui-adapter.ts");
+  // The bug this guards against: `Number("abc")` is NaN, and `NaN > 0` is false, so a malformed
+  // header read as "no body".
+  assert.equal(Number("abc") > 0, false);
+  assert.equal(declaredContentLength(undefined), 0);
+  assert.equal(declaredContentLength("0"), 0);
+  assert.equal(declaredContentLength("12"), 12);
+  for (const header of ["abc", "1.5", "-1", "+5", "0x10", "", " 5", "1e3", "١٢"]) {
+    assert.equal(declaredContentLength(header), undefined, header);
+  }
+});
+
+it("logs a failed dispatch with redaction and answers 503", async (t) => {
+  const f = await fixture(t);
+  const secret = "Bearer sample-private-credential-1234";
+  f.runtime.controlUiSnapshot = async () => {
+    throw new Error(`snapshot failed: ${secret}`);
+  };
+  const adapter = f.createControlUiAdapter(f.runtime);
+  const { socketPath } = await adapter.start();
+  t.after(() => adapter.stop());
+  const logged = t.mock.method(console, "error", () => undefined);
+
+  const response = await socketRequest(socketPath, "/v1/sessions");
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(await json(response), { error: "Session state unavailable" });
+  const line = logged.mock.calls.map((call) => call.arguments.join(" ")).join("\n");
+  assert.match(line, /Control UI request failed/);
+  assert.match(line, /\[redacted/);
+  assert.doesNotMatch(line, /sample-private-credential-1234/);
+});
