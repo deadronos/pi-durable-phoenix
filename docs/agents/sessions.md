@@ -71,8 +71,9 @@ recognizable secret or is unsafe to route. Unknown keys and missing conversation
 The view shows turn accounting for workers and tasks.
 
 The dashboard reads the primary owner conversation and shared delegation records. Separate Telegram
-user conversations stay outside that registry. Agent tools that access shared sessions are reserved
-for the primary owner and its workers. Telegram operators with the owner role can still use
+user conversations stay outside that registry. Agent tools that access shared sessions require the
+owner role and reject calls from separate Telegram conversations. Telegram operators with the owner
+role can still use
 `/agents` and `/agent`. A message explicitly steered through `/agent` becomes part of that worker's
 shared transcript. Older delegation rows can also predate the model-tool restriction.
 
