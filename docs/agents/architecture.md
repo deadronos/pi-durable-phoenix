@@ -303,8 +303,11 @@ the symlink pointed elsewhere.
 
 The enabling fix lives in config loading, not here: `mergeSectionDefaults()` gives every `opt(...)`
 section its documented default, and `PhoenixConfigStore.get()` returns `ResolvedPhoenixConfig` with
-those sections non-optional. Only sections with a _documented_ default are merged — `sessions` is
-excluded on purpose, since injecting a retention policy would prune data nobody asked to prune.
+those sections non-optional. Only keys with a _documented_ default are merged, recursively — nested
+objects at any depth, including inside required sections (`harness.compaction.maxContextTokens` shipped
+inert until this became recursive, #104). Absent required sections are left absent so validation still
+fails on a broken file, and `sessions` is excluded on purpose, since injecting a retention policy would
+prune data nobody asked to prune.
 
 ## Shared headless desktop (#78)
 

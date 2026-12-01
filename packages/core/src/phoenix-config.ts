@@ -323,15 +323,15 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): ResolvedPh
 }
 
 /**
- * Sections the schema declares as `opt(...)`: absent in the file means "unset", not "disabled".
+ * Sections that may be absent entirely in the file: for these, "absent" means "use the defaults".
  *
  * Consumers used to restate their own defaults, and the ones that gated on the section existing
  * (`backups.enabled`) silently degraded to off — scheduled backups never ran for months (#57).
- * Merging the documented defaults here fixes that whole class at one place. Nested objects merge one
- * level deeper (`tools.untrusted`, `desktop.vnc`, `sessions.retention`); arrays and scalars in the
- * file win outright.
+ *
+ * Required sections are deliberately **not** in this list: a missing `model` or `harness` block is a
+ * broken config and should fail validation, not be silently resurrected from defaults.
  */
-const MERGED_SECTIONS = [
+const OPTIONAL_SECTIONS = [
   "tools",
   "heartbeat",
   "plugins",
@@ -342,9 +342,15 @@ const MERGED_SECTIONS = [
   "backups",
   "telegram",
 ] as const;
-// `sessions` is deliberately absent: `createDefaultPhoenixConfig()` documents no retention default,
-// and its consumer already falls back to DEFAULT_SESSION_RETENTION explicitly. Injecting one here
-// would start pruning sessions for configs that never asked for it — a behaviour change, not a fix.
+
+/**
+ * Sections whose absent keys must stay absent.
+ *
+ * `sessions` has no documented retention default, and its consumer already falls back to
+ * DEFAULT_SESSION_RETENTION explicitly. Injecting one here would start pruning sessions for configs
+ * that never asked for it — a behaviour change, not a fix.
+ */
+const EXCLUDED_SECTIONS = new Set<string>(["sessions"]);
 
 /**
  * What `PhoenixConfigStore` actually hands out: every `opt(...)` section is present because
@@ -352,13 +358,39 @@ const MERGED_SECTIONS = [
  * `?? default` that silently drifts from the documented default.
  */
 export type ResolvedPhoenixConfig = PhoenixBehaviorConfig & {
-  [K in (typeof MERGED_SECTIONS)[number]]: NonNullable<PhoenixBehaviorConfig[K]>;
+  [K in (typeof OPTIONAL_SECTIONS)[number]]: NonNullable<PhoenixBehaviorConfig[K]>;
 };
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function mergeDefaults(fileValue: unknown, defaultValue: unknown): unknown {
+  // No documented default: the file's value (or its absence) stands.
+  if (defaultValue === undefined) return fileValue;
+  if (fileValue === undefined) return defaultValue;
+  // Arrays and scalars in the file win outright — only object shape is filled in.
+  if (!isPlainObject(defaultValue) || !isPlainObject(fileValue)) return fileValue;
+  const merged: Record<string, unknown> = { ...fileValue };
+  for (const [key, child] of Object.entries(defaultValue)) {
+    merged[key] = mergeDefaults(fileValue[key], child);
+  }
+  return merged;
+}
+
+/**
+ * Fill every documented default into the config as loaded.
+ *
+ * Before this, merging was limited to a hand-maintained list of top-level sections and one level of
+ * nesting. That meant a **new optional key inside a required section** never reached an existing
+ * `phoenix.config.json` at all: `harness.compaction.maxContextTokens` (#104) shipped, deployed, and
+ * did nothing, because the live file simply had no such key and nothing filled it in. No error, no
+ * warning — the default evaporated.
+ *
+ * So: nested objects are now merged recursively, into every present section. Absent *optional*
+ * sections still come from the defaults wholesale; absent *required* sections stay absent so that
+ * validation keeps failing on a genuinely broken file.
+ */
 export function mergeSectionDefaults(
   value: PhoenixBehaviorConfig,
   defaults: PhoenixBehaviorConfig,
@@ -366,22 +398,15 @@ export function mergeSectionDefaults(
   const merged: Record<string, unknown> = { ...value };
   const source = value as unknown as Record<string, unknown>;
   const base = defaults as unknown as Record<string, unknown>;
-  for (const section of MERGED_SECTIONS) {
+  const optional = new Set<string>(OPTIONAL_SECTIONS);
+  for (const [section, defaultValue] of Object.entries(base)) {
+    if (EXCLUDED_SECTIONS.has(section)) continue;
     const fromFile = source[section];
-    const fromDefaults = base[section];
-    if (!isPlainObject(fromDefaults)) continue;
-    if (!isPlainObject(fromFile)) {
-      merged[section] = fromDefaults;
+    if (fromFile === undefined) {
+      if (optional.has(section) && isPlainObject(defaultValue)) merged[section] = defaultValue;
       continue;
     }
-    const sectionMerged: Record<string, unknown> = { ...fromDefaults, ...fromFile };
-    for (const [key, defaultValue] of Object.entries(fromDefaults)) {
-      const fileValue = fromFile[key];
-      if (isPlainObject(defaultValue) && isPlainObject(fileValue)) {
-        sectionMerged[key] = { ...defaultValue, ...fileValue };
-      }
-    }
-    merged[section] = sectionMerged;
+    merged[section] = mergeDefaults(fromFile, defaultValue);
   }
   return merged as unknown as ResolvedPhoenixConfig;
 }

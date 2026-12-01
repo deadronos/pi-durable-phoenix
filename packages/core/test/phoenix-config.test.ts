@@ -3,6 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+function buildDefaults(): PhoenixBehaviorConfig {
+  return createDefaultPhoenixConfig({
+    dataDir: "/tmp/x/data",
+    workspaceDir: "/tmp/x/workspace",
+    allowedTelegramUserId: 0,
+    provider: "test",
+    modelId: "test-model",
+  } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+}
+
 import {
   createDefaultPhoenixConfig,
   mergeSectionDefaults,
@@ -176,5 +186,69 @@ describe("section defaults at load (#57)", () => {
     } as Parameters<typeof createDefaultPhoenixConfig>[0]);
     const merged = mergeSectionDefaults(defaults, defaults);
     assert.equal(merged.sessions, undefined);
+  });
+});
+
+describe("nested defaults inside required sections (#104)", () => {
+  it("fills a new optional key inside `harness` — the cap that silently did nothing", () => {
+    // Shipped, deployed, and inert: the live file had the four old compaction keys and no
+    // `maxContextTokens`, and `harness` is required, so nothing filled the gap.
+    const base = buildDefaults();
+    const partial = {
+      ...base,
+      harness: {
+        ...base.harness,
+        compaction: {
+          enabled: true,
+          reserveTokens: 16_384,
+          keepRecentTokens: 20_000,
+          backgroundTokens: 32_768,
+        },
+      },
+    } as PhoenixBehaviorConfig;
+
+    const merged = mergeSectionDefaults(partial, base);
+    assert.equal(merged.harness.compaction.maxContextTokens, 400_000);
+    assert.equal(merged.harness.compaction.reserveTokens, 16_384, "the file's value is untouched");
+  });
+
+  it("merges three levels deep but keeps arrays and scalars from the file", () => {
+    const base = buildDefaults();
+    const partial = {
+      ...base,
+      desktop: { enabled: true, vnc: { port: 5901 } },
+      tools: { ...base.tools, loopGuard: { softAfter: 9, ignore: ["x"] } },
+    } as unknown as PhoenixBehaviorConfig;
+
+    const merged = mergeSectionDefaults(partial, base);
+    assert.equal(merged.desktop.vnc?.port, 5901, "explicit value wins");
+    assert.equal(merged.desktop.vnc?.bind, "0.0.0.0", "sibling default is filled in");
+    assert.deepEqual(merged.tools.loopGuard?.ignore, ["x"], "arrays are replaced, not merged");
+    assert.equal(merged.tools.loopGuard?.softAfter, 9, "explicit value wins");
+    assert.equal(merged.tools.loopGuard?.hardAfter, 6, "sibling default is filled in");
+  });
+
+  it("leaves `sessions` alone even though a default could be invented", () => {
+    const base = buildDefaults();
+    const partial = { ...base } as PhoenixBehaviorConfig;
+    delete (partial as unknown as Record<string, unknown>).sessions;
+    const merged = mergeSectionDefaults(partial, base);
+    assert.equal(
+      (merged as unknown as Record<string, unknown>).sessions,
+      undefined,
+      "injecting retention would start deleting sessions nobody asked to delete",
+    );
+  });
+
+  it("does not resurrect a missing required section", () => {
+    const base = buildDefaults();
+    const partial = { ...base } as PhoenixBehaviorConfig;
+    delete (partial as unknown as Record<string, unknown>).harness;
+    const merged = mergeSectionDefaults(partial, base);
+    assert.equal(
+      (merged as unknown as Record<string, unknown>).harness,
+      undefined,
+      "a broken config must still fail validation, not be patched over",
+    );
   });
 });
