@@ -1,4 +1,4 @@
-# `pi-phoenix`
+# `pi-durable-phoenix`
 
 A self-modifying, crash-resilient personal AI agent built on **`@earendil-works/pi-durable`**, **Telegram (`grammy`)**, and an isolated **Blue/Green Watchdog supervisor**.
 
