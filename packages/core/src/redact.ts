@@ -72,6 +72,13 @@ const PATTERNS: readonly SecretPattern[] = [
     regex:
       /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:(?!-----BEGIN )[\s\S]){0,100000}?-----END [A-Z ]{0,40}PRIVATE KEY-----/g,
   },
+  // The bound above means a *larger* body would not match at all, leaving the key readable. This
+  // fallback masks everything from an unmatched header to the end of the text: uncontrolled
+  // exposure is the one outcome a redactor must not have.
+  {
+    label: "private-key-unterminated",
+    regex: /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----[\s\S]*/g,
+  },
   // Assignment-shaped secrets: KEY=value / "TOKEN": "value"
   {
     label: "assignment",
@@ -141,17 +148,48 @@ export function redactAndClamp(input: string, maxChars: number): string {
 }
 
 /**
- * Config keys whose *values* are secrets regardless of length or shape. `desktop.vnc.password` is
- * ≤8 characters by design (RFB truncates) and MCP `env` maps hold API keys, so pattern-based
- * redaction alone cannot be trusted for a full config dump.
+ * Words that name a credential. Compared against whole name segments, never as a substring:
+ * `harness.compaction.reserveTokens` is a number, not a secret, and hiding it makes `/config`
+ * useless for the tuning knobs it exists to show.
  */
-const SENSITIVE_CONFIG_KEY =
-  /password|passwd|passphrase|secret|token|api[_-]?key|private[_-]?key|credential/i;
+const CREDENTIAL_WORDS = new Set([
+  "password",
+  "passwd",
+  "passphrase",
+  "secret",
+  "token",
+  "apikey",
+  "privatekey",
+  "credential",
+  "credentials",
+]);
 
 const CONFIG_SECRET_PLACEHOLDER = "[redacted]";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `vncPassword` → [vnc, password]; `NOTION_TOKEN` → [notion, token]. */
+function keySegments(key: string): string[] {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[^A-Za-z0-9]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.toLowerCase());
+}
+
+/**
+ * A key names a credential when the *whole* name is one (`apiKey`, `private_key`) or when its last
+ * segment is (`vncPassword`, `client_secret`, `NOTION_TOKEN`). A trailing `tokens`/`Tokens` is a
+ * count (`reserveTokens`, `maxContextTokens`), not a credential.
+ */
+export function isCredentialKeyName(key: string): boolean {
+  const parts = keySegments(key);
+  const last = parts.at(-1);
+  if (last === undefined) return false;
+  if (CREDENTIAL_WORDS.has(parts.join(""))) return true;
+  return last !== "tokens" && CREDENTIAL_WORDS.has(last);
 }
 
 function scrubConfigValue(value: unknown): unknown {
@@ -160,13 +198,19 @@ function scrubConfigValue(value: unknown): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value)) {
     if (key === "env" && isPlainObject(child)) {
-      // MCP server env maps: every value is a credential by definition.
+      // MCP server env maps: every string value is a credential by definition; numbers and
+      // booleans (a port, a debug flag) stay readable.
       out[key] = Object.fromEntries(
-        Object.keys(child).map((name) => [name, CONFIG_SECRET_PLACEHOLDER]),
+        Object.entries(child).map(([name, entry]) => [
+          name,
+          typeof entry === "string" ? CONFIG_SECRET_PLACEHOLDER : entry,
+        ]),
       );
       continue;
     }
-    if (SENSITIVE_CONFIG_KEY.test(key)) {
+    // Credentials are strings. A number or boolean under a credential-sounding name is a knob
+    // (`maxTokens: 4096`), so scrubbing by key alone would hide real configuration.
+    if (typeof child === "string" && isCredentialKeyName(key)) {
       out[key] = CONFIG_SECRET_PLACEHOLDER;
       continue;
     }

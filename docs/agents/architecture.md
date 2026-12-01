@@ -161,17 +161,24 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 - Reasoning is **not** displayed: `LiveState.generation.message` carries `thinking` parts, but showing them is opt-in work (issue #23) because reasoning routinely contains secrets.
 - **Patterns are the fallback, not the control** (#109). `/config` dumps the whole file, and a
   `desktop.vnc.password` is ≤8 characters by design (RFB truncates) — below every pattern's length
-  floor. `redactConfigSnapshot()` therefore walks the config tree first and replaces
-  credential-named values (`password|passwd|passphrase|secret|token|api_key|private_key|credential`)
-  and every MCP server `env` value with `[redacted]`, then `formatConfigSnapshot()` runs the text
-  patterns over the JSON. `mask()` keeps no head/tail hint below 16 characters, because a 4+4 hint on
-  a 9–12 character secret is most of the secret.
+  floor. `redactConfigSnapshot()` therefore walks the config tree first and replaces credential
+  values with `[redacted]`, then `formatConfigSnapshot()` runs the text patterns over the JSON.
+  `mask()` keeps no head/tail hint below 16 characters, because a 4+4 hint on a 9–12 character
+  secret is most of the secret.
+- **Scrubbing is key _and_ structure.** A key names a credential when the whole name is one
+  (`apiKey`, `private_key`) or when its last segment is (`vncPassword`, `client_secret`,
+  `NOTION_TOKEN`) — never as a substring, and never when the value is not a string. Matching
+  `/token/i` against key names hid `reserveTokens`, `keepRecentTokens`, `maxContextTokens` and every
+  other tuning knob; a redactor that blanks the config it exists to display gets turned off.
+  Non-string MCP `env` entries (a port, a debug flag) stay readable.
 - Replacement is offset-based (`matchAll` with the `d` flag), not `whole.replace(target, …)`: the
   latter masked the _first_ occurrence of the matched text, so `https://secret123:secret123@host`
   redacted the username and left the password in place. `anthropic` runs before `openai` (and
   `openai` excludes `sk-ant-`) because `sk-ant-…` also matches the openai shape; the PEM body may not
   contain another `-----BEGIN` header and is length bounded, so unclosed headers cannot backtrack
-  quadratically. GrammY handler errors and Control UI `{ error }` bodies pass through `redactText()`.
+  quadratically; a body _over_ that bound falls through to a second pattern that masks from the
+  header to the end of the text — an oversized key must not be the one that stays readable. GrammY
+  handler errors and Control UI `{ error }` and result bodies pass through `redactText()`.
 
 ## Telegram Delivery
 
@@ -264,18 +271,54 @@ desktop that only Screen Sharing could reach before.
 - **`stop()` closes the tunnels.** `server.close()` does not track upgraded sockets, so without
   `desktopProxy.close()` the close callback never fires and a restart hangs.
 
+## Deploy lock (#110)
+
+`acquireDeployLock()` in `deploy/host-deploy-broker.ts` admits one deploy at a time. `mkdir` is the
+atomic primitive, but a directory cannot tell a crashed deploy from a running one, so the owner PID
+is written inside it and a lock whose owner is gone is recovered.
+
+The first version of that recovery had a race and it was not subtle: two brokers that both read the
+same dead PID both removed the lock, and the second removal deleted the _first_ broker's fresh lock —
+two owners, both rebuilding. So the rules are:
+
+- **Steal and claim are one critical section** (`<lockPath>.recovery`, itself a `mkdir` mutex): the
+  re-read, the removal, the `mkdir` and the owner write all happen while holding it. A contender that
+  arrives in the window sees the mutex and _retries_; it never removes a lock it has not re-read
+  under the mutex.
+- **The steal is a `rename` into quarantine, not an in-place `rmSync`.** A `claim()` on the fast path
+  can create the lock in the microseconds between the stealer's re-read and its mutation; deleting in
+  place would remove a _live_ lock. The rename carries whatever is really there into
+  `<lockPath>.stolen-<uuid>`, the stealer inspects that owner and puts a live one back.
+- **Ownership is verified by reading `owner.json` back** after claiming, and a mismatch retries
+  within the budget (`retryBudgetMs`, 2 s) instead of proceeding. A lock that already names our own
+  PID is taken back rather than denied.
+- **`release()` only removes a lock that still names its own PID** — an unconditional `rmSync` can
+  delete a lock that was recovered from a broker that is merely slow.
+- The mutex itself is recoverable (dead holder, or no owner file past the grace window), so a crash
+  inside the critical section cannot block deploys forever.
+
+`packages/watchdog/test/deploy-lock-race.test.ts` is the regression test: two real processes, 40
+rounds, each starting from a lock left by a dead PID, both rendezvousing at the stale decision
+through the `onDetectStale` test seam. The assertion is mutual exclusion — `acquire`/`release` must
+alternate. Before the fix it reported **99 double-holds in 200 rounds** (14/40 at the default
+count); after it, 0 (3 × 200 rounds during the review fix).
+
 ## Dashboard HTTP hardening (#107)
 
 - Every request goes through one `handleRequest()` with a `.catch`: an unhandled rejection is fatal
   in Node, so one malformed percent-encoding (`/api/backups/%E0%A4%A`) or oversized body used to take
   the supervisor down with the agent it was watching. Failures map to `400` (bad URL/`URIError`),
-  `413` (body > 64 KiB) and `500` (anything else), answered as JSON.
+  `413` (body > 64 KiB) and `500` (anything else), answered as JSON. A `500` says only
+  `Internal server error` and logs the detail: the dashboard has no auth by default, so the caller
+  may be anyone on the tailnet.
 - Baseline headers on every response: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, and a CSP that keeps `connect-src 'self' ws: wss:` (SSE and the
   desktop tunnel) with `frame-ancestors 'none'`.
 - The `application/json` content-type guard runs **before** the control proxy, so
   `POST /api/control/v1/*` mutations cannot slip a non-JSON body past it. `PUT` keeps its 405 from
-  the proxy and is guarded where the only PUT route (`/api/config`) lives.
+  the proxy and is guarded where the only PUT route (`/api/config`) lives. `DELETE` (`/api/auth/opencode`)
+  is guarded like `POST`: it used to be the one mutation method with no content-type check, so
+  scripted callers now send `content-type: application/json` even with no body.
 - Backup downloads use `stream.pipeline`; a bare `createReadStream().pipe()` has no error handler,
   and an unhandled stream error kills the process. The UI fetches with `Authorization: Bearer` and
   saves a Blob, so the token never lands in a URL, history or `Referer`.
@@ -381,7 +424,9 @@ Two invariants worth keeping:
   through `script -qec` (a pty, no extra package) instead of `argv`; without `script` it falls back to
   `argv` and logs that the secret is briefly visible in `/proc`. The injected `run` has a 30 s
   timeout and a 1 MiB output cap, and `mkdirSync(stateDir)` happens before the first daemon spawn —
-  `daemons.log` in a missing directory made a clean boot fail silently.
+  `daemons.log` in a missing directory made a clean boot fail silently. **The 30 s timeout is also a
+  typing bound:** `xdotool type --delay 12` spends ~12 ms per character, so a single `type` action
+  tops out around 2 400 characters — paste longer text in chunks.
 - **Daemons are addressed by process name, never by command line.** `stop()` uses `pkill -x`:
   `pkill -f x11vnc` also matches any shell whose command line merely mentions it — including the
   agent's own `bash` call, which is how you kill your own turn. Start also clears fluxbox's

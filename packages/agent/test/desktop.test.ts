@@ -533,7 +533,7 @@ describe("desktop hardening (#108)", () => {
     }
   });
 
-  it("rejects keysym values that are not keysyms", async () => {
+  it("accepts keysyms and chords, and rejects flag-shaped values", async () => {
     const h = harness();
     try {
       await h.desktop.input({ action: "start" });

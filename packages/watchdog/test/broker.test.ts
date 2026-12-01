@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -262,7 +271,7 @@ describe("Host Deploy Broker deploy lock (#110)", () => {
       const lockPath = join(dir, "deploy-active");
       mkdirSync(lockPath);
       assert.throws(
-        () => acquireDeployLock(lockPath, { graceMs: 10_000 }),
+        () => acquireDeployLock(lockPath, { graceMs: 10_000, retryBudgetMs: 50, retryDelayMs: 5 }),
         /owner file is not written yet/,
       );
       // Past the grace window the missing owner file is treated as a crash between mkdir and write.
@@ -272,6 +281,115 @@ describe("Host Deploy Broker deploy lock (#110)", () => {
       });
       assert.equal(recovered.recoveredStaleOwner, null);
       recovered.release();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never removes a lock that was recovered from this process", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-steal-"));
+    try {
+      const lockPath = join(dir, "deploy-active");
+      const lock = acquireDeployLock(lockPath, { pid: 4_242, isAlive: () => true });
+      // Another process recovered the lock from us (we were presumed dead).
+      writeFileSync(join(lockPath, "owner.json"), `${JSON.stringify({ pid: 5_555 })}\n`);
+      lock.release();
+      assert.ok(existsSync(lockPath), "release() must not delete someone else's lock");
+      assert.match(readFileSync(join(lockPath, "owner.json"), "utf8"), /5555/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retries instead of stealing while another process is recovering the lock", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-mutex-"));
+    try {
+      const lockPath = join(dir, "deploy-active");
+      // Stale lock plus a *live* recovery mutex: the contender must wait, not remove anything.
+      mkdirSync(lockPath);
+      writeFileSync(join(lockPath, "owner.json"), `${JSON.stringify({ pid: 9_999 })}\n`);
+      mkdirSync(`${lockPath}.recovery`);
+      writeFileSync(
+        join(`${lockPath}.recovery`, "owner.json"),
+        `${JSON.stringify({ pid: 5_555 })}\n`,
+      );
+      assert.throws(
+        () =>
+          acquireDeployLock(lockPath, {
+            isAlive: (pid) => pid === 5_555,
+            retryBudgetMs: 60,
+            retryDelayMs: 5,
+          }),
+        /another deploy is recovering it/,
+      );
+      assert.ok(existsSync(lockPath), "the stale lock must be left alone");
+      assert.match(readFileSync(join(lockPath, "owner.json"), "utf8"), /9999/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("puts back a live lock it quarantined, instead of deleting it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-restore-"));
+    try {
+      const lockPath = join(dir, "deploy-active");
+      mkdirSync(lockPath);
+      writeFileSync(join(lockPath, "owner.json"), `${JSON.stringify({ pid: 5_555 })}\n`);
+      // Stale on the first two probes, alive on the third: the first decision says "steal", the
+      // post-rename inspection says "that was a live lock after all".
+      let probes = 0;
+      const isAlive = () => {
+        probes += 1;
+        return probes >= 3;
+      };
+      assert.throws(
+        () =>
+          acquireDeployLock(lockPath, { pid: 4_242, isAlive, retryBudgetMs: 60, retryDelayMs: 5 }),
+        /Another deploy \(pid 5555/,
+      );
+      assert.ok(existsSync(lockPath), "the displaced live lock must be restored");
+      assert.match(readFileSync(join(lockPath, "owner.json"), "utf8"), /5555/);
+      assert.deepEqual(
+        readdirSync(dir).filter((name) => name.includes(".stolen-")),
+        [],
+        "quarantine directories must not be left behind",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("takes its own lock back instead of denying itself", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-own-"));
+    try {
+      const lockPath = join(dir, "deploy-active");
+      mkdirSync(lockPath);
+      writeFileSync(join(lockPath, "owner.json"), `${JSON.stringify({ pid: 4_242 })}\n`);
+      const lock = acquireDeployLock(lockPath, { pid: 4_242, isAlive: () => true });
+      assert.equal(lock.recoveredStaleOwner, null);
+      lock.release();
+      assert.equal(existsSync(lockPath), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers a recovery mutex left behind by a dead process", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-deadmutex-"));
+    try {
+      const lockPath = join(dir, "deploy-active");
+      mkdirSync(lockPath);
+      writeFileSync(join(lockPath, "owner.json"), `${JSON.stringify({ pid: 4_194_304 })}\n`);
+      mkdirSync(`${lockPath}.recovery`);
+      writeFileSync(
+        join(`${lockPath}.recovery`, "owner.json"),
+        `${JSON.stringify({ pid: 4_194_304 })}\n`,
+      );
+      const lock = acquireDeployLock(lockPath, { pid: 777 });
+      assert.equal(lock.recoveredStaleOwner?.pid, 4_194_304);
+      assert.equal(existsSync(`${lockPath}.recovery`), false);
+      lock.release();
+      assert.equal(existsSync(lockPath), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

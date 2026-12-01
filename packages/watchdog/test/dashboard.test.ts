@@ -167,7 +167,10 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         assert.equal(saved.status.modelConfig.provider, "opencode-go");
         assert.equal(saved.status.modelConfig.modelId, "deepseek-v4.1-flash");
 
-        const clearRes = await fetch(`${baseUrl}/api/auth/opencode`, { method: "DELETE" });
+        const clearRes = await fetch(`${baseUrl}/api/auth/opencode`, {
+          method: "DELETE",
+          headers: { "content-type": "application/json" },
+        });
         assert.equal(clearRes.status, 200);
         const cleared = (await clearRes.json()) as { status: { configured: boolean } };
         assert.equal(cleared.status.configured, false);
@@ -642,6 +645,22 @@ describe("Watchdog dashboard hardening (#107)", () => {
       });
       assert.equal(res.status, 415);
       await res.text();
+
+      // DELETE is a body-carrying mutation route too (/api/auth/opencode), so it gets the same
+      // guard instead of being the one method that slipped past it.
+      const del = await fetch(`http://${host}:${port}/api/auth/opencode`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer ct-token" },
+      });
+      assert.equal(del.status, 415);
+      await del.text();
+
+      const delJson = await fetch(`http://${host}:${port}/api/auth/opencode`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer ct-token", "content-type": "application/json" },
+      });
+      assert.equal(delJson.status, 200);
+      await delJson.text();
     } finally {
       await dashboard.stop();
       await supervisor.stop();
@@ -699,9 +718,25 @@ describe("Watchdog dashboard request errors (#107)", () => {
     const dashboard = createDashboardServer(fake, { host: "127.0.0.1", port: 0 });
     try {
       const { host, port } = await dashboard.start();
-      const res = await fetch(`http://${host}:${port}/api/status`);
+      const logged: string[] = [];
+      const originalError = console.error;
+      console.error = (...args: unknown[]) => {
+        logged.push(args.map(String).join(" "));
+      };
+      let res: Response;
+      try {
+        res = await fetch(`http://${host}:${port}/api/status`);
+      } finally {
+        console.error = originalError;
+      }
       assert.equal(res.status, 500);
-      assert.match(((await res.json()) as { error: string }).error, /snapshot exploded/);
+      const body = (await res.json()) as { error: string };
+      assert.equal(body.error, "Internal server error", "internals must not reach the client");
+      assert.doesNotMatch(body.error, /snapshot exploded/);
+      assert.ok(
+        logged.some((line) => line.includes("snapshot exploded")),
+        "the detail must still be logged",
+      );
       // Still serving afterwards: the rejection was handled, not fatal.
       assert.ok([200, 503].includes((await fetch(`http://${host}:${port}/healthz`)).status));
     } finally {

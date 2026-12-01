@@ -281,7 +281,8 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
           action.reason,
         );
         if (!result.ok) {
-          json(res, 409, { error: result.summary ?? "Approval could not be resolved" });
+          // Result bodies are part of #109's scope too, not just thrown errors.
+          json(res, 409, { error: redactText(result.summary ?? "Approval could not be resolved") });
           return;
         }
         json(res, 200, result);

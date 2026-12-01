@@ -179,7 +179,15 @@ function failRequest(res: ServerResponse, error: unknown): void {
     res.destroy();
     return;
   }
-  sendJson(res, status, { error: status === 500 ? `Internal error: ${message}` : message });
+  if (status === 500) {
+    // The dashboard has no auth by default, so an unauthenticated caller must not get a stack-ish
+    // message back; the detail is worth keeping in the log (#107 review).
+    console.error("[watchdog] dashboard request failed:", message);
+    sendJson(res, 500, { error: "Internal server error" });
+    return;
+  }
+  // 400/413 messages are our own constants, never user input.
+  sendJson(res, status, { error: message });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -325,15 +333,18 @@ export function createDashboardServer(
       return;
     }
 
-    // A POST that is not declared as JSON is refused before anything reads its body, including the
-    // control proxy: it used to run first, so `/api/control/v1/*` mutations skipped this check
-    // (#107). `PUT` keeps its 405 from the proxy (it never forwards one) and is guarded below,
-    // where the only PUT route lives.
+    // Any body-carrying mutation must be declared as JSON before anything reads it, including the
+    // control proxy: it used to run first, so `/api/control/v1/*` mutations skipped this check, and
+    // `DELETE /api/auth/opencode` skipped it entirely (#107). `PUT` keeps its 405 from the proxy
+    // (it never forwards one) and is guarded below, where the only PUT route lives.
     const isJsonRequest = (): boolean =>
       (req.headers["content-type"] ?? "").toLowerCase().includes("application/json");
-
-    if (method === "POST" && !isJsonRequest()) {
+    const rejectNonJson = (): void => {
       sendJson(res, 415, { error: "Content-Type must be application/json" });
+    };
+
+    if ((method === "POST" || method === "DELETE") && !isJsonRequest()) {
+      rejectNonJson();
       return;
     }
 
@@ -342,7 +353,7 @@ export function createDashboardServer(
     if (controlProxy.handle(req, res, url)) return;
 
     if (method === "PUT" && !isJsonRequest()) {
-      sendJson(res, 415, { error: "Content-Type must be application/json" });
+      rejectNonJson();
       return;
     }
 

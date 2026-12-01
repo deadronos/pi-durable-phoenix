@@ -160,3 +160,75 @@ describe("redactConfigSnapshot", () => {
     assert.equal(config.desktop.vnc.password, "vnc1234", "input must not be mutated");
   });
 });
+
+describe("config scrubbing is precise (#109 review)", () => {
+  it("keeps numeric tuning knobs that merely look credential-ish", () => {
+    const config = {
+      harness: {
+        compaction: {
+          reserveTokens: 600_000,
+          keepRecentTokens: 20_000,
+          backgroundTokens: 32_768,
+          maxContextTokens: 400_000,
+        },
+        maxTurns: 40,
+      },
+      desktop: { screenshotMaxBytes: 8_388_608, inputSettleMs: 150, vnc: { port: 5900 } },
+      tools: { bashTimeoutMs: 120_000 },
+      telegram: { liveProgress: true, progressThrottleMs: 2_000 },
+    };
+    const text = JSON.stringify(redactConfigSnapshot(config));
+    for (const expected of [
+      '"reserveTokens":600000',
+      '"keepRecentTokens":20000',
+      '"backgroundTokens":32768',
+      '"maxContextTokens":400000',
+      '"screenshotMaxBytes":8388608',
+      '"bashTimeoutMs":120000',
+      '"liveProgress":true',
+    ]) {
+      assert.ok(text.includes(expected), `${expected} must survive: ${text}`);
+    }
+    assert.ok(!text.includes("[redacted]"));
+  });
+
+  it("still scrubs string credentials under camelCase, snake and upper-case names", () => {
+    const config = {
+      desktop: { vnc: { password: "abc1234" } },
+      mcp: {
+        servers: {
+          notion: { env: { NOTION_TOKEN: "ntn_x", DEBUG: true, TIMEOUT: 30 } },
+        },
+      },
+      providers: {
+        opencode: { apiKey: "sk-live-abcdefghijklmnop", client_secret: "s", refreshToken: "r" },
+      },
+    };
+    const snapshot = redactConfigSnapshot(config) as typeof config;
+    assert.equal(snapshot.desktop.vnc.password, "[redacted]");
+    assert.equal(snapshot.mcp.servers.notion.env.NOTION_TOKEN, "[redacted]");
+    assert.equal(snapshot.providers.opencode.apiKey, "[redacted]");
+    assert.equal(snapshot.providers.opencode.client_secret, "[redacted]");
+    assert.equal(snapshot.providers.opencode.refreshToken, "[redacted]");
+    // Non-string env entries are configuration, not credentials.
+    assert.deepEqual(snapshot.mcp.servers.notion.env.DEBUG, true);
+    assert.deepEqual(snapshot.mcp.servers.notion.env.TIMEOUT, 30);
+  });
+});
+
+describe("PEM bodies over the length bound (#109 review)", () => {
+  it("masks an oversized block instead of leaving the key in the clear", () => {
+    const body = "A".repeat(120_000);
+    const key = fixture(
+      "-----BEGIN RSA PRIVATE KEY-----",
+      "\n",
+      body,
+      "\n",
+      "-----END RSA PRIVATE KEY-----",
+    );
+    const { text, hits } = redactSecrets(`before ${key} after`);
+    assert.ok(hits >= 1, "an oversized PEM body must not fall through unredacted");
+    assert.ok(!text.includes(body.slice(0, 200)), "key material survived");
+    assert.ok(text.startsWith("before "), "the prefix must survive");
+  });
+});
