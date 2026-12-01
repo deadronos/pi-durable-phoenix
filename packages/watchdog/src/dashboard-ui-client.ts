@@ -1481,7 +1481,7 @@ export function renderDashboardClient(): string {
             if (Number.isFinite(entry.timestamp)) information.push(dateFormat.format(entry.timestamp));
             row.append(element("div", information.join(" · "), "muted"));
             if (entry.role === "tool" && !chatDefaults().expandToolOutput) {
-              row.append(element("details", ""), element("p", entry.text.split("\n")[0].slice(0, 160), "session-output"));
+              row.append(element("details", ""), element("p", entry.text.split("\\n")[0].slice(0, 160), "session-output"));
             } else {
               row.append(element("p", entry.text, "session-output"));
             }
