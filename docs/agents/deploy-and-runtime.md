@@ -296,7 +296,14 @@ TCP connection to `127.0.0.1:5900` and pipes both directions, which is all webso
 (`x11vnc -rfbauth`) remains the gate — noVNC prompts for it. What the proxy changes is reachability:
 anything that can reach `:3030` can now reach the VNC port, which is one more reason `:3030` stays
 loopback/tailnet-only. Static serving is limited to `text/html`, `js`, `css`, `svg`, `png`, fonts;
-`..` segments are rejected after decoding, and any other upgrade path is destroyed.
+`..` segments are rejected after decoding, containment is verified on `realpathSync()` (a symlink
+inside `/usr/share/novnc` can point anywhere), and any other upgrade path is destroyed.
+
+Since #107 the WebSocket upgrade is guarded like every HTTP route: allowed `Host`, dashboard token
+(`?token=` in the WebSocket URL — browsers cannot set an `Authorization` header on a WebSocket) and
+a same-origin `Origin`. With `PHOENIX_DASHBOARD_TOKEN` set, open noVNC as
+`/desktop/vnc.html` from the page that already holds the token, or append the token to the tunnel
+URL via noVNC's `path` parameter; unset (the default) needs nothing.
 
 The Tailscale overlay publishes no ports at all; use `tailscale serve --tcp` there.
 
@@ -309,8 +316,23 @@ the second suppresses the "unsupported command-line flag" infobar that would oth
 every screenshot.
 
 Every synthetic input action appends one JSONL line to
-`/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, text, and the
-frontmost window title), so "what did it click last night" has an answer.
+`/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, and the frontmost
+window title), so "what did it click last night" has an answer. A `type` action records `textChars`,
+**never the text** (#108): whatever gets typed into a browser form — including a password — must not
+be replayable from a log file.
+
+Input is passed with `--` after the xdotool verb (`xdotool type --delay 12 -- <text>`,
+`xdotool key -- <chord>`), so a value starting with `-` is typed instead of parsed as a flag. `key`
+is additionally validated against a keysym/chord allowlist (`Return`, `ctrl+l`, `alt+Tab`, `F5`;
+four parts maximum) — a rejected value never reaches `xdotool`. Every `run` has a 30 s timeout
+(`RUN_TIMEOUT_MS`, exit code 124 with a "timed out" message) and a 1 MiB output cap, so a hung
+`xdotool`/`scrot` cannot wedge a tool call.
+
+**The VNC password is not passed in argv.** `x11vnc -storepasswd <pass> <file>` is readable from
+`/proc/<pid>/cmdline`, so the agent runs `x11vnc -storepasswd <file>` under `script -qec` — the pty
+it insists on — and writes the password (plus verification and the `[y]` confirmation) to stdin. If
+`script` is unavailable it falls back to argv and logs that the secret is briefly visible; the
+prompt path needs no extra package (`script` comes from `bsdutils` in the base image).
 
 ### Changing the image or the port: how that request actually travels
 

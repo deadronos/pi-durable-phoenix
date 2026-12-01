@@ -79,7 +79,7 @@ export function createDesktopExtension(options: DesktopExtensionOptions): Extens
   const inputTool = defineTool({
     name: "desktop_input",
     description:
-      "Drive the shared desktop with synthetic input. Actions: start, move, click, type, key, scroll, launch_browser, stop. Drag-and-drop is NOT reliable (use xdotool windowmove via bash); every action is appended to runtime/data/desktop/desktop-actions.jsonl.",
+      "Drive the shared desktop with synthetic input. Actions: start, move, click, type, key, scroll, launch_browser, stop. Drag-and-drop is NOT reliable (use xdotool windowmove via bash); every action is appended to runtime/data/desktop/desktop-actions.jsonl, but typed text is recorded only as a character count. key takes one keysym or chord (Return, ctrl+l, alt+Tab).",
     parameters: obj({
       action: oneOf(["start", "move", "click", "type", "key", "scroll", "launch_browser", "stop"]),
       x: opt(int({ minimum: 0, maximum: 8192 })),

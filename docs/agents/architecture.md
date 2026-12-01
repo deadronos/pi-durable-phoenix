@@ -374,6 +374,14 @@ Two invariants worth keeping:
 - **Owner-only.** `roles.ts` gates `desktop_*`: a guest who can screenshot a persisted browser
   session can read the owner's mail. The browser profile lives under the persisted home volume, which
   is what makes "log in once, reuse the session" work — and what makes the gate non-negotiable.
+- **Input cannot become a flag or a log entry (#108).** `xdotool type`/`key` get `--` after the
+  verb (`--help` is typed, not parsed); `key` is validated against a keysym/chord allowlist; a `type`
+  action logs `textChars`, never the text, because a password typed into a browser form must not be
+  replayable from `desktop-actions.jsonl`. The VNC password reaches `x11vnc -storepasswd` over stdin
+  through `script -qec` (a pty, no extra package) instead of `argv`; without `script` it falls back to
+  `argv` and logs that the secret is briefly visible in `/proc`. The injected `run` has a 30 s
+  timeout and a 1 MiB output cap, and `mkdirSync(stateDir)` happens before the first daemon spawn —
+  `daemons.log` in a missing directory made a clean boot fail silently.
 - **Daemons are addressed by process name, never by command line.** `stop()` uses `pkill -x`:
   `pkill -f x11vnc` also matches any shell whose command line merely mentions it — including the
   agent's own `bash` call, which is how you kill your own turn. Start also clears fluxbox's

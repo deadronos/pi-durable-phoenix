@@ -191,7 +191,13 @@ export type DesktopAction = {
   y?: number;
   button?: number;
   key?: string;
+  /**
+   * Typed text. The agent never writes it (#108): a password typed into a browser form would be
+   * replayed from the log. Only `textChars` is recorded; the field stays for older log readers.
+   */
   text?: string;
+  /** Character count of a `type` action — the log keeps the shape, not the secret. */
+  textChars?: number;
   direction?: "up" | "down";
   amount?: number;
   url?: string;
