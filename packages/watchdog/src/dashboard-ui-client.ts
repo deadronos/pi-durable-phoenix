@@ -6,6 +6,21 @@ export function renderDashboardClient(): string {
       const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
       const ROUTES = ["overview", "chat", "sessions", "automations", "runtime", "settings"];
 
+      function defaultChatDefaults() {
+        return {
+          streamReplies: true,
+          showToolActivity: true,
+          expandToolOutput: false,
+          preserveDrafts: true,
+          enterSends: true,
+          showReasoning: false,
+          defaultLanding: "overview",
+          defaultChatScope: "shared-main",
+          autoExpandInspectorOnFailure: true,
+          autoTitleSessions: true,
+        };
+      }
+
       function defaultPreferences() {
         return {
           version: PREFERENCE_VERSION,
@@ -13,6 +28,7 @@ export function renderDashboardClient(): string {
           mode: "expanded",
           collapsedRegions: [],
           collapsedPanels: [],
+          chatDefaults: defaultChatDefaults(),
         };
       }
 
@@ -30,6 +46,54 @@ export function renderDashboardClient(): string {
           if (!parsed || typeof parsed !== "object" || parsed.version !== PREFERENCE_VERSION) {
             return defaults;
           }
+          const storedChat =
+            parsed.chatDefaults && typeof parsed.chatDefaults === "object"
+              ? parsed.chatDefaults
+              : {};
+          const chatDefaults = {
+            streamReplies:
+              typeof storedChat.streamReplies === "boolean"
+                ? storedChat.streamReplies
+                : defaults.chatDefaults.streamReplies,
+            showToolActivity:
+              typeof storedChat.showToolActivity === "boolean"
+                ? storedChat.showToolActivity
+                : defaults.chatDefaults.showToolActivity,
+            expandToolOutput:
+              typeof storedChat.expandToolOutput === "boolean"
+                ? storedChat.expandToolOutput
+                : defaults.chatDefaults.expandToolOutput,
+            preserveDrafts:
+              typeof storedChat.preserveDrafts === "boolean"
+                ? storedChat.preserveDrafts
+                : defaults.chatDefaults.preserveDrafts,
+            enterSends:
+              typeof storedChat.enterSends === "boolean"
+                ? storedChat.enterSends
+                : defaults.chatDefaults.enterSends,
+            showReasoning:
+              typeof storedChat.showReasoning === "boolean"
+                ? storedChat.showReasoning
+                : defaults.chatDefaults.showReasoning,
+            defaultLanding: ["overview", "chat", "sessions", "runtime"].includes(
+              storedChat.defaultLanding,
+            )
+              ? storedChat.defaultLanding
+              : defaults.chatDefaults.defaultLanding,
+            defaultChatScope: ["shared-main", "independent"].includes(
+              storedChat.defaultChatScope,
+            )
+              ? storedChat.defaultChatScope
+              : defaults.chatDefaults.defaultChatScope,
+            autoExpandInspectorOnFailure:
+              typeof storedChat.autoExpandInspectorOnFailure === "boolean"
+                ? storedChat.autoExpandInspectorOnFailure
+                : defaults.chatDefaults.autoExpandInspectorOnFailure,
+            autoTitleSessions:
+              typeof storedChat.autoTitleSessions === "boolean"
+                ? storedChat.autoTitleSessions
+                : defaults.chatDefaults.autoTitleSessions,
+          };
           return {
             version: PREFERENCE_VERSION,
             theme: THEMES.includes(parsed.theme) ? parsed.theme : defaults.theme,
@@ -38,6 +102,7 @@ export function renderDashboardClient(): string {
               COLLAPSIBLE_REGIONS.includes(region),
             ),
             collapsedPanels: normalizedStrings(parsed.collapsedPanels),
+            chatDefaults,
           };
         } catch {
           return defaults;
@@ -63,13 +128,13 @@ export function renderDashboardClient(): string {
         shell.dataset.collapsedRegions = preferences.collapsedRegions.join(" ");
 
         for (const mode of WORKSPACE_MODES) {
-          for (const control of document.querySelectorAll('#workspace-mode-controls [data-workspace-mode="' + mode + '"]')) {
+          for (const control of document.querySelectorAll('button[data-workspace-mode="' + mode + '"]')) {
             control.setAttribute("aria-pressed", String(preferences.mode === mode));
           }
         }
 
         for (const theme of THEMES) {
-          for (const control of document.querySelectorAll('#theme-controls [data-theme="' + theme + '"]')) {
+          for (const control of document.querySelectorAll('button[data-theme="' + theme + '"]')) {
             control.setAttribute("aria-pressed", String(preferences.theme === theme));
           }
         }
@@ -93,6 +158,29 @@ export function renderDashboardClient(): string {
             preferences.collapsedRegions.includes("context-rail") &&
             preferences.collapsedRegions.includes("runtime-inspector");
         }
+
+        applyChatDefaults();
+      }
+
+      function applyChatDefaults() {
+        for (const control of document.querySelectorAll("[data-chat-default]")) {
+          const key = control.dataset.chatDefault;
+          if (!(key in preferences.chatDefaults)) continue;
+          const value = preferences.chatDefaults[key];
+          if (control.type === "checkbox") {
+            control.checked = Boolean(value);
+          } else {
+            control.value = String(value);
+          }
+        }
+      }
+
+      function setChatDefault(control) {
+        const key = control.dataset.chatDefault;
+        if (!key || !(key in preferences.chatDefaults)) return;
+        preferences.chatDefaults[key] =
+          control.type === "checkbox" ? control.checked : control.value;
+        savePreferences();
       }
 
       function setWorkspaceMode(mode) {
@@ -149,11 +237,14 @@ export function renderDashboardClient(): string {
       for (const control of document.querySelectorAll("[data-restore-region]")) {
         control.addEventListener("click", () => toggleRegion(control.dataset.restoreRegion));
       }
-      for (const control of document.querySelectorAll("#workspace-mode-controls [data-workspace-mode]")) {
+      for (const control of document.querySelectorAll("button[data-workspace-mode]")) {
         control.addEventListener("click", () => setWorkspaceMode(control.dataset.workspaceMode));
       }
-      for (const control of document.querySelectorAll("#theme-controls [data-theme]")) {
+      for (const control of document.querySelectorAll("button[data-theme]")) {
         control.addEventListener("click", () => setTheme(control.dataset.theme));
+      }
+      for (const control of document.querySelectorAll("[data-chat-default]")) {
+        control.addEventListener("change", () => setChatDefault(control));
       }
       for (const link of document.querySelectorAll("[data-route]")) {
         link.addEventListener("click", () => setRoute(link.dataset.route));
@@ -163,7 +254,11 @@ export function renderDashboardClient(): string {
       });
 
       applyPreferences();
-      setRoute(window.location.hash.replace(/^#route-/, "") || "overview");
+      setRoute(
+        window.location.hash.replace(/^#route-/, "") ||
+          preferences.chatDefaults.defaultLanding ||
+          "overview",
+      );
 
       const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
       let dashboardToken = (() => {
@@ -214,6 +309,7 @@ export function renderDashboardClient(): string {
         kvBlue: document.getElementById("kv-blue"),
         kvGreen: document.getElementById("kv-green"),
         kvRuntime: document.getElementById("kv-runtime"),
+        attentionSummary: document.getElementById("attention-summary"),
         logsView: document.getElementById("logs-view"),
         autoscroll: document.getElementById("autoscroll"),
         crashSection: document.getElementById("crash-section"),
@@ -291,6 +387,25 @@ export function renderDashboardClient(): string {
           ["Crashes", proc.consecutiveCrashes],
           ["Last swap", deployState.lastSwapReason ?? "-"],
         ]);
+
+        const attention = [];
+        if (!proc.healthy) {
+          attention.push(proc.pid === null ? "Runtime is restarting" : "Runtime is still booting");
+        }
+        if (proc.consecutiveCrashes > 0) {
+          attention.push(proc.consecutiveCrashes + " consecutive crash(es)");
+        }
+        if (!heartbeat) {
+          attention.push("No heartbeat received");
+        }
+        if (!slots[deployState.lastKnownGoodSlot].exists) {
+          attention.push("Last-known-good slot is not ready");
+        }
+        if (lastCrashLog) {
+          attention.push("A crash log is available on Runtime");
+        }
+        els.attentionSummary.textContent =
+          attention.length > 0 ? attention.join(". ") + "." : "No operator attention required.";
 
         if (Array.isArray(recentLogs) && logLines.length === 0) {
           logLines = recentLogs.slice(-200);

@@ -5,6 +5,14 @@ import { renderDashboardShell } from "../src/dashboard-ui-shell.ts";
 import { renderDashboardStyles } from "../src/dashboard-ui-styles.ts";
 import { renderDashboardHtml } from "../src/dashboard-ui.ts";
 
+function routeHtml(html: string, route: string): string {
+  const start = html.indexOf(`id="route-${route}"`);
+  assert.notEqual(start, -1, `missing ${route} route`);
+  const next = html.indexOf('<section class="route-view container" id="route-', start);
+  const end = next === -1 ? html.length : next;
+  return html.slice(start, end);
+}
+
 describe("Control UI Shell Contract", () => {
   it("renders hybrid navigation and workspace modes", () => {
     const html = renderDashboardHtml();
@@ -59,7 +67,7 @@ describe("Control UI Shell Contract", () => {
 
   it("normalizes malformed and incomplete preferences to presentation defaults", () => {
     const client = renderDashboardClient();
-    const start = client.indexOf("function defaultPreferences()");
+    const start = client.indexOf("function defaultChatDefaults()");
     const end = client.indexOf("let preferences = loadPreferences();");
     const functions = client.slice(start, end);
     const load = (stored: string | null) => {
@@ -81,6 +89,18 @@ describe("Control UI Shell Contract", () => {
       mode: "expanded",
       collapsedRegions: [],
       collapsedPanels: [],
+      chatDefaults: {
+        streamReplies: true,
+        showToolActivity: true,
+        expandToolOutput: false,
+        preserveDrafts: true,
+        enterSends: true,
+        showReasoning: false,
+        defaultLanding: "overview",
+        defaultChatScope: "shared-main",
+        autoExpandInspectorOnFailure: true,
+        autoTitleSessions: true,
+      },
     };
 
     assert.deepEqual(load("{not json"), defaults);
@@ -89,6 +109,18 @@ describe("Control UI Shell Contract", () => {
       ...defaults,
       theme: "bone",
     });
+    assert.deepEqual(
+      load(
+        JSON.stringify({
+          version: 1,
+          chatDefaults: { showReasoning: true, defaultChatScope: "invalid" },
+        }),
+      ),
+      {
+        ...defaults,
+        chatDefaults: { ...defaults.chatDefaults, showReasoning: true },
+      },
+    );
   });
 
   it("defines theme, focus, and reduced-motion styles", () => {
@@ -114,6 +146,74 @@ describe("Control UI Shell Contract", () => {
     ]) {
       assert.match(html, new RegExp(`id="${id}"`));
     }
+  });
+
+  it("maps operational capabilities into Overview and Runtime", () => {
+    const html = renderDashboardHtml();
+    const overview = routeHtml(html, "overview");
+    for (const id of [
+      "health-text",
+      "card-blue",
+      "card-green",
+      "kv-runtime",
+      "kv-usage",
+      "attention-summary",
+      "audit-list",
+      "backups-list",
+    ]) {
+      assert.match(overview, new RegExp(`id="${id}"`));
+    }
+
+    const runtime = routeHtml(html, "runtime");
+    for (const id of [
+      "btn-swap",
+      "btn-restart",
+      "btn-rollback",
+      "opencode-form",
+      "config-editor",
+      "logs-view",
+      "crash-view",
+    ]) {
+      assert.match(runtime, new RegExp(`id="${id}"`));
+    }
+  });
+
+  it("provides appearance, workspace, and chat defaults in Settings", () => {
+    const settings = routeHtml(renderDashboardHtml(), "settings");
+    assert.match(settings, /data-theme="ember"/);
+    assert.match(settings, /data-theme="bone"/);
+    assert.match(settings, /data-theme="graphite"/);
+    assert.match(settings, /data-workspace-mode="expanded"/);
+    assert.match(settings, /data-workspace-mode="compact"/);
+    assert.match(settings, /data-workspace-mode="focus"/);
+    for (const name of [
+      "streamReplies",
+      "showToolActivity",
+      "expandToolOutput",
+      "preserveDrafts",
+      "enterSends",
+      "showReasoning",
+    ]) {
+      assert.match(settings, new RegExp(`data-chat-default="${name}"`));
+    }
+  });
+
+  it("marks agent-backed routes as unavailable instead of simulating data", () => {
+    const html = renderDashboardHtml();
+    for (const route of ["chat", "sessions", "automations"]) {
+      const view = routeHtml(html, route);
+      assert.match(view, /disabled/);
+      assert.match(view, /agent control adapter unavailable/);
+    }
+  });
+
+  it("persists normalized chat presentation defaults", () => {
+    const client = renderDashboardClient();
+    assert.match(client, /chatDefaults/);
+    assert.match(client, /streamReplies: true/);
+    assert.match(client, /showToolActivity: true/);
+    assert.match(client, /showReasoning: false/);
+    assert.match(client, /function applyChatDefaults\(/);
   });
 
   it("composes the split renderer sections into one document", () => {

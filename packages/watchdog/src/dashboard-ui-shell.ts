@@ -37,178 +37,236 @@ export function renderDashboardShell(): string {
       </div>
 
       <main class="workspace-main">
-      <section class="route-view container" id="route-overview" data-route-view="overview" aria-label="Overview">
-      <header>
-        <div class="brand">
-          <h1>pi-phoenix</h1>
-          <span class="pill" id="gen-pill">gen -</span>
-          <span class="pill"><span class="dot" id="health-dot"></span><span id="health-text">connecting...</span></span>
-        </div>
-        <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text">SSE connecting</span></div>
-      </header>
+        <section class="route-view container" id="route-overview" data-route-view="overview" aria-label="Overview">
+          <header>
+            <div class="brand">
+              <h1>Overview</h1>
+              <span class="pill" id="gen-pill">gen -</span>
+              <span class="pill"><span class="dot" id="health-dot"></span><span id="health-text">connecting...</span></span>
+            </div>
+            <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text">SSE connecting</span></div>
+          </header>
 
-      <section class="card log-panel" id="auth-banner" hidden style="margin-bottom: 1rem">
-        <div class="card-header">
-          <h2 class="card-title">Dashboard Authentication Required</h2>
-          <span class="pill">401 Unauthorized</span>
-        </div>
-        <form id="auth-token-form" class="form-row">
-          <div class="field">
-            <label for="dashboard-token-input">Bearer Token (<code>PHOENIX_DASHBOARD_TOKEN</code>)</label>
-            <input id="dashboard-token-input" type="password" autocomplete="off" placeholder="Paste dashboard token..." />
-          </div>
-          <button type="submit" class="primary">Unlock Dashboard</button>
-        </form>
-      </section>
+          <section class="card log-panel" id="auth-banner" hidden style="margin-bottom: 1rem">
+            <div class="card-header">
+              <h2 class="card-title">Dashboard Authentication Required</h2>
+              <span class="pill">401 Unauthorized</span>
+            </div>
+            <form id="auth-token-form" class="form-row">
+              <div class="field">
+                <label for="dashboard-token-input">Bearer Token (<code>PHOENIX_DASHBOARD_TOKEN</code>)</label>
+                <input id="dashboard-token-input" type="password" autocomplete="off" placeholder="Paste dashboard token..." />
+              </div>
+              <button type="submit" class="primary">Unlock Dashboard</button>
+            </form>
+          </section>
 
-      <section class="actions" aria-label="Operator controls">
-        <button type="button" class="primary" id="btn-swap">Swap Blue / Green Slot</button>
-        <button type="button" id="btn-restart">Restart Active Slot</button>
-        <button type="button" class="danger" id="btn-rollback">Rollback to Last Known Good</button>
-      </section>
+          <section class="grid" aria-label="Status and deployment slots">
+            <article class="card" id="card-blue">
+              <div class="card-header">
+                <h2 class="card-title">Blue Slot</h2>
+                <span class="pill" id="badge-blue">-</span>
+              </div>
+              <dl class="kv" id="kv-blue"></dl>
+            </article>
 
-      <section class="grid" aria-label="Deployment slots">
-        <article class="card" id="card-blue">
-          <div class="card-header">
-            <h2 class="card-title">Blue Slot</h2>
-            <span class="pill" id="badge-blue">-</span>
-          </div>
-          <dl class="kv" id="kv-blue"></dl>
-        </article>
+            <article class="card" id="card-green">
+              <div class="card-header">
+                <h2 class="card-title">Green Slot</h2>
+                <span class="pill" id="badge-green">-</span>
+              </div>
+              <dl class="kv" id="kv-green"></dl>
+            </article>
 
-        <article class="card" id="card-green">
-          <div class="card-header">
-            <h2 class="card-title">Green Slot</h2>
-            <span class="pill" id="badge-green">-</span>
-          </div>
-          <dl class="kv" id="kv-green"></dl>
-        </article>
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Runtime Pulse</h2>
+                <span class="pill" id="badge-lkg">LKG: -</span>
+              </div>
+              <dl class="kv" id="kv-runtime"></dl>
+            </article>
+          </section>
 
-        <article class="card">
-          <div class="card-header">
-            <h2 class="card-title">Runtime & Heartbeat</h2>
-            <span class="pill" id="badge-lkg">LKG: -</span>
-          </div>
-          <dl class="kv" id="kv-runtime"></dl>
-        </article>
-      </section>
+          <section class="grid" aria-label="Usage attention audit and backups">
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Attention</h2>
+              </div>
+              <p class="muted" id="attention-summary">Waiting for runtime status...</p>
+            </article>
 
-      <section class="grid" aria-label="Observability and backups">
-        <article class="card">
-          <div class="card-header">
-            <h2 class="card-title">Token Usage &amp; Cost</h2>
-            <button type="button" id="btn-usage-refresh">Refresh</button>
-          </div>
-          <dl class="kv" id="kv-usage"></dl>
-        </article>
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Token Usage &amp; Cost</h2>
+                <button type="button" id="btn-usage-refresh">Refresh</button>
+              </div>
+              <dl class="kv" id="kv-usage"></dl>
+            </article>
 
-        <article class="card">
-          <div class="card-header">
-            <h2 class="card-title">SQLite Backups</h2>
-            <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
-          </div>
-          <div id="backups-list" class="muted" style="font-size: 0.85rem">Loading backups...</div>
-        </article>
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">SQLite Backups</h2>
+                <button type="button" class="primary" id="btn-backup-now">Create Snapshot</button>
+              </div>
+              <div id="backups-list" class="muted" style="font-size: 0.85rem">Loading backups...</div>
+            </article>
 
-        <article class="card">
-          <div class="card-header">
-            <h2 class="card-title">Deploy Audit Trail</h2>
-            <button type="button" id="btn-audit-refresh">Refresh</button>
-          </div>
-          <div id="audit-list" class="muted" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
-        </article>
-      </section>
-
-      <section class="card log-panel" id="opencode-section">
-        <div class="card-header">
-          <h2 class="card-title">OpenCode Go &amp; Model Config</h2>
-          <span class="pill" id="opencode-status">checking...</span>
-        </div>
-        <p class="muted" style="margin: 0">
-          Connect <a href="https://opencode.ai" target="_blank" rel="noreferrer">OpenCode Go</a> (saves to
-          <code>~/.local/share/opencode/auth.json</code>) to use DeepSeek, GLM, MiniMax, Qwen, Kimi, or Claude/GPT models.
-        </p>
-        <form id="opencode-form" class="form-row">
-          <div class="field">
-            <label for="oc-model">OpenCode Go Model</label>
-            <select id="oc-model">
-              <option value="deepseek-v4.1-flash">deepseek-v4.1-flash (cheap)</option>
-              <option value="deepseek-v4-pro">deepseek-v4-pro</option>
-              <option value="glm-5.3-flash">glm-5.3-flash (cheap)</option>
-              <option value="minimax-m3.1-flash">minimax-m3.1-flash (cheap)</option>
-              <option value="qwen3.8-flash">qwen3.8-flash (cheap)</option>
-              <option value="kimi-k3.1-pro">kimi-k3.1-pro</option>
-              <option value="claude-haiku-5-5">claude-haiku-5-5</option>
-              <option value="gpt-6-luna">gpt-6-luna</option>
-              <option value="gemini-4-argon">gemini-4-argon</option>
-              <option value="beam-free">beam-free (free)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="oc-key">OpenCode API Key (optional if already saved)</label>
-            <input id="oc-key" type="password" autocomplete="off" placeholder="sk-..." />
-          </div>
-          <button type="submit" class="primary">Save &amp; Restart Agent</button>
-          <button type="button" id="btn-oc-cli">Run <code>opencode auth login</code></button>
-        </form>
-        <p class="muted" id="oc-feedback" style="margin: 0.6rem 0 0"></p>
-      </section>
-
-      <section class="card log-panel" id="config-section">
-        <div class="card-header">
-          <h2 class="card-title">Runtime Config (<code>phoenix.config.json</code>)</h2>
-          <div style="display: flex; gap: 0.5rem">
-            <button type="button" id="btn-config-reload">Reload</button>
-            <button type="button" class="primary" id="btn-config-save">Save Config (Hot-Reload)</button>
-          </div>
-        </div>
-        <p class="muted" style="margin: 0">
-          Edit model, compaction, retry, tool toggles, user roles (<code>owner</code>/<code>trusted</code>/<code>guest</code>), and default persona without restarting.
-        </p>
-        <textarea id="config-editor" class="config-editor" spellcheck="false" aria-label="phoenix.config.json editor"></textarea>
-        <p class="muted" id="config-feedback" style="margin: 0.5rem 0 0"></p>
-      </section>
-
-      <section class="card log-panel">
-        <div class="card-header">
-          <h2 class="card-title">Live Watchdog & Agent Logs</h2>
-          <label class="muted"><input type="checkbox" id="autoscroll" checked /> Auto-scroll</label>
-        </div>
-        <pre class="logs" id="logs-view">Waiting for logs...</pre>
-      </section>
-
-      <section class="card log-panel" id="crash-section" hidden>
-        <div class="card-header">
-          <h2 class="card-title">Last Crash Log</h2>
-          <span class="muted">runtime/data/last-crash.log</span>
-        </div>
-        <pre class="logs crash" id="crash-view"></pre>
-      </section>
-      </section>
+            <article class="card">
+              <div class="card-header">
+                <h2 class="card-title">Deploy Audit Trail</h2>
+                <button type="button" id="btn-audit-refresh">Refresh</button>
+              </div>
+              <div id="audit-list" class="muted" style="font-size: 0.82rem; max-height: 180px; overflow-y: auto">Loading audit history...</div>
+            </article>
+          </section>
+        </section>
 
       <section class="route-view container" id="route-chat" data-route-view="chat" aria-label="Chat" hidden>
         <header><div class="brand"><h1>Chat</h1></div></header>
-        <section class="card"><p class="muted">Chat is available when the agent adapter is connected.</p></section>
+        <section class="card">
+          <p class="muted">agent control adapter unavailable</p>
+          <button type="button" disabled>Chat unavailable</button>
+        </section>
       </section>
 
       <section class="route-view container" id="route-sessions" data-route-view="sessions" aria-label="Sessions" hidden>
         <header><div class="brand"><h1>Sessions</h1></div></header>
-        <section class="card"><p class="muted">Session management is available from this workspace.</p></section>
+        <section class="card">
+          <p class="muted">agent control adapter unavailable</p>
+          <button type="button" disabled>Sessions unavailable</button>
+        </section>
       </section>
 
       <section class="route-view container" id="route-automations" data-route-view="automations" aria-label="Automations" hidden>
         <header><div class="brand"><h1>Automations</h1></div></header>
-        <section class="card"><p class="muted">Automation details are available from this workspace.</p></section>
+        <section class="card">
+          <p class="muted">agent control adapter unavailable</p>
+          <button type="button" disabled>Automations unavailable</button>
+        </section>
       </section>
 
       <section class="route-view container" id="route-runtime" data-route-view="runtime" aria-label="Runtime" hidden>
         <header><div class="brand"><h1>Runtime</h1></div></header>
-        <section class="card"><p class="muted">Runtime controls are available on the Overview workspace.</p></section>
+
+        <section class="actions" aria-label="Operator controls">
+          <button type="button" class="primary" id="btn-swap">Swap Blue / Green Slot</button>
+          <button type="button" id="btn-restart">Restart Active Slot</button>
+          <button type="button" class="danger" id="btn-rollback">Rollback to Last Known Good</button>
+        </section>
+
+        <section class="card log-panel" id="opencode-section">
+          <div class="card-header">
+            <h2 class="card-title">OpenCode Go &amp; Model Config</h2>
+            <span class="pill" id="opencode-status">checking...</span>
+          </div>
+          <p class="muted" style="margin: 0">
+            Connect <a href="https://opencode.ai" target="_blank" rel="noreferrer">OpenCode Go</a> (saves to
+            <code>~/.local/share/opencode/auth.json</code>) to use DeepSeek, GLM, MiniMax, Qwen, Kimi, or Claude/GPT models.
+          </p>
+          <form id="opencode-form" class="form-row">
+            <div class="field">
+              <label for="oc-model">OpenCode Go Model</label>
+              <select id="oc-model">
+                <option value="deepseek-v4.1-flash">deepseek-v4.1-flash (cheap)</option>
+                <option value="deepseek-v4-pro">deepseek-v4-pro</option>
+                <option value="glm-5.3-flash">glm-5.3-flash (cheap)</option>
+                <option value="minimax-m3.1-flash">minimax-m3.1-flash (cheap)</option>
+                <option value="qwen3.8-flash">qwen3.8-flash (cheap)</option>
+                <option value="kimi-k3.1-pro">kimi-k3.1-pro</option>
+                <option value="claude-haiku-5-5">claude-haiku-5-5</option>
+                <option value="gpt-6-luna">gpt-6-luna</option>
+                <option value="gemini-4-argon">gemini-4-argon</option>
+                <option value="beam-free">beam-free (free)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="oc-key">OpenCode API Key (optional if already saved)</label>
+              <input id="oc-key" type="password" autocomplete="off" placeholder="sk-..." />
+            </div>
+            <button type="submit" class="primary">Save &amp; Restart Agent</button>
+            <button type="button" id="btn-oc-cli">Run <code>opencode auth login</code></button>
+          </form>
+          <p class="muted" id="oc-feedback" style="margin: 0.6rem 0 0"></p>
+        </section>
+
+        <section class="card log-panel" id="config-section">
+          <div class="card-header">
+            <h2 class="card-title">Runtime Config (<code>phoenix.config.json</code>)</h2>
+            <div style="display: flex; gap: 0.5rem">
+              <button type="button" id="btn-config-reload">Reload</button>
+              <button type="button" class="primary" id="btn-config-save">Save Config (Hot-Reload)</button>
+            </div>
+          </div>
+          <p class="muted" style="margin: 0">
+            Edit model, compaction, retry, tool toggles, user roles (<code>owner</code>/<code>trusted</code>/<code>guest</code>), and default persona without restarting.
+          </p>
+          <textarea id="config-editor" class="config-editor" spellcheck="false" aria-label="phoenix.config.json editor"></textarea>
+          <p class="muted" id="config-feedback" style="margin: 0.5rem 0 0"></p>
+        </section>
+
+        <section class="card log-panel">
+          <div class="card-header">
+            <h2 class="card-title">Live Watchdog & Agent Logs</h2>
+            <label class="muted"><input type="checkbox" id="autoscroll" checked /> Auto-scroll</label>
+          </div>
+          <pre class="logs" id="logs-view">Waiting for logs...</pre>
+        </section>
+
+        <section class="card log-panel" id="crash-section" hidden>
+          <div class="card-header">
+            <h2 class="card-title">Last Crash Log</h2>
+            <span class="muted">runtime/data/last-crash.log</span>
+          </div>
+          <pre class="logs crash" id="crash-view"></pre>
+        </section>
       </section>
 
       <section class="route-view container" id="route-settings" data-route-view="settings" aria-label="Settings" hidden>
         <header><div class="brand"><h1>Settings</h1></div></header>
-        <section class="card"><p class="muted">Choose a workspace mode and color theme from the toolbar.</p></section>
+        <section class="card log-panel">
+          <div class="card-header"><h2 class="card-title">Appearance</h2></div>
+          <div class="control-group" aria-label="Settings theme">
+            <button type="button" data-theme="ember" aria-pressed="true">Ember</button>
+            <button type="button" data-theme="bone" aria-pressed="false">Bone</button>
+            <button type="button" data-theme="graphite" aria-pressed="false">Graphite</button>
+          </div>
+        </section>
+
+        <section class="card log-panel">
+          <div class="card-header"><h2 class="card-title">Workspace</h2></div>
+          <div class="control-group" aria-label="Settings workspace mode">
+            <button type="button" data-workspace-mode="expanded" aria-pressed="true">Expanded</button>
+            <button type="button" data-workspace-mode="compact" aria-pressed="false">Compact</button>
+            <button type="button" data-workspace-mode="focus" aria-pressed="false">Focus</button>
+          </div>
+        </section>
+
+        <section class="card log-panel">
+          <div class="card-header"><h2 class="card-title">Chat Defaults</h2></div>
+          <p class="muted">These presentation preferences are stored only in this browser.</p>
+          <div class="field">
+            <label><input type="checkbox" data-chat-default="streamReplies" checked /> Stream replies</label>
+            <label><input type="checkbox" data-chat-default="showToolActivity" checked /> Show compact tool activity</label>
+            <label><input type="checkbox" data-chat-default="expandToolOutput" /> Expand tool output</label>
+            <label><input type="checkbox" data-chat-default="preserveDrafts" checked /> Preserve unsent drafts</label>
+            <label><input type="checkbox" data-chat-default="enterSends" checked /> Enter sends; Shift+Enter inserts a newline</label>
+            <label><input type="checkbox" data-chat-default="showReasoning" /> Show reasoning</label>
+            <label><input type="checkbox" data-chat-default="autoExpandInspectorOnFailure" checked /> Auto-expand inspector on failures</label>
+            <label><input type="checkbox" data-chat-default="autoTitleSessions" checked /> Create descriptive session titles</label>
+            <label for="chat-default-landing">Default landing surface</label>
+            <select id="chat-default-landing" data-chat-default="defaultLanding">
+              <option value="overview">Overview</option>
+              <option value="chat">Chat</option>
+              <option value="sessions">Sessions</option>
+              <option value="runtime">Runtime</option>
+            </select>
+            <label for="chat-default-scope">Default chat scope</label>
+            <select id="chat-default-scope" data-chat-default="defaultChatScope">
+              <option value="shared-main">Shared Main</option>
+              <option value="independent">Independent session</option>
+            </select>
+          </div>
+        </section>
       </section>
       </main>
     </div>
