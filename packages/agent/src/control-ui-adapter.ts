@@ -9,6 +9,7 @@ import {
   normalizeControlUiPromptRequest,
   normalizeControlUiSessionCreateRequest,
   normalizeControlUiTranscriptRequest,
+  redactText,
 } from "@pi-phoenix/core";
 import type { ControlUiEventSink } from "./control-ui-projection.ts";
 import type { PhoenixRuntime } from "./runtime.ts";
@@ -280,7 +281,8 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
           action.reason,
         );
         if (!result.ok) {
-          json(res, 409, { error: result.summary ?? "Approval could not be resolved" });
+          // Result bodies are part of #109's scope too, not just thrown errors.
+          json(res, 409, { error: redactText(result.summary ?? "Approval could not be resolved") });
           return;
         }
         json(res, 200, result);
@@ -288,7 +290,10 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
       }
       missing(res);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Prompt could not be admitted";
+      // Error messages travel to the Control UI unchanged: redact before they leave the process.
+      const message = redactText(
+        error instanceof Error ? error.message : "Prompt could not be admitted",
+      );
       json(res, message === "Unknown session" ? 404 : 409, { error: message });
     }
   }

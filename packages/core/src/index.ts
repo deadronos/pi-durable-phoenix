@@ -135,7 +135,13 @@ export {
   UserRuleSchema,
   validatePhoenixConfig,
 } from "./phoenix-config.ts";
-export { redactAndClamp, redactSecrets, redactText, type RedactionResult } from "./redact.ts";
+export {
+  redactAndClamp,
+  redactConfigSnapshot,
+  redactSecrets,
+  redactText,
+  type RedactionResult,
+} from "./redact.ts";
 export {
   formatSessionKey,
   isSessionSlug,

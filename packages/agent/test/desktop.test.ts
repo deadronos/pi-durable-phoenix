@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  closeSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -7,23 +16,50 @@ import { resolveDesktopConfig } from "@pi-phoenix/core";
 import {
   buildPanelSeedCommands,
   createDesktop,
+  createDesktopRunner,
   type DesktopRunner,
+  isValidKeysym,
   resolveDockItems,
 } from "../src/desktop.ts";
 
-type Call = { command: string; args: string[]; env?: NodeJS.ProcessEnv };
+type Call = { command: string; args: string[]; env?: NodeJS.ProcessEnv; stdin?: string };
 
-function harness(options: { screenshot?: Buffer; window?: string; panelAlreadyUp?: boolean } = {}) {
+/** The trailing single-quoted argument of a `script -c` shell command (the password file path). */
+function quotedTarget(commandLine: string | undefined): string | undefined {
+  return /'([^']+)'\s*$/.exec(commandLine ?? "")?.[1];
+}
+
+function harness(
+  options: {
+    screenshot?: Buffer;
+    window?: string;
+    panelAlreadyUp?: boolean;
+    /** Simulate an image without `script`, so the argv fallback is exercised. */
+    promptedStorepasswd?: boolean;
+    vncPassword?: string;
+  } = {},
+) {
   const dataDir = mkdtempSync(join(tmpdir(), "phoenix-desktop-"));
   const calls: Call[] = [];
   const daemons: Call[] = [];
   let displayUp = false;
 
-  const run: DesktopRunner = async (command, args, env) => {
-    calls.push({ command, args, env });
+  const spawnFailures: string[] = [];
+
+  const run: DesktopRunner = async (command, args, env, stdin) => {
+    calls.push({ command, args, env, stdin });
     if (command === "xdpyinfo") return { code: displayUp ? 0 : 1, stdout: "", stderr: "" };
     if (command === "dbus-daemon") {
       return { code: 0, stdout: "unix:path=/tmp/dbus-test,guid=abc\n4242\n", stderr: "" };
+    }
+    if (command === "script") {
+      if (options.promptedStorepasswd === false) {
+        return { code: 127, stdout: "", stderr: "script: not found" };
+      }
+      // `script -c` runs through a shell, so the password file is the trailing quoted argument.
+      const target = quotedTarget(args[1]);
+      if (target !== undefined) writeFileSync(target, "hashed\n");
+      return { code: 0, stdout: "", stderr: "" };
     }
     if (command === "x11vnc" && args[0] === "-storepasswd") {
       // x11vnc writes the hashed password file itself.
@@ -47,7 +83,22 @@ function harness(options: { screenshot?: Buffer; window?: string; panelAlreadyUp
     return { code: 0, stdout: "", stderr: "" };
   };
 
-  const spawnDaemon = (command: string, args: string[], env: NodeJS.ProcessEnv) => {
+  const spawnDaemon = (
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    logFile?: string,
+  ) => {
+    // Emulate the real `spawnDetached`: it opens the log file, which fails when the state dir
+    // does not exist yet — the clean-boot bug from #108.
+    if (logFile !== undefined) {
+      try {
+        closeSync(openSync(logFile, "a"));
+      } catch {
+        spawnFailures.push(command);
+        return false;
+      }
+    }
     daemons.push({ command, args, env });
     if (command === "Xvfb") displayUp = true;
     return true;
@@ -56,7 +107,14 @@ function harness(options: { screenshot?: Buffer; window?: string; panelAlreadyUp
   const desktop = createDesktop({
     // Never the real /home/phoenix path: CI must not need write access to it.
     config: () =>
-      resolveDesktopConfig({ enabled: true, persist: true, profileDir: join(dataDir, "chromium") }),
+      resolveDesktopConfig({
+        enabled: true,
+        persist: true,
+        profileDir: join(dataDir, "chromium"),
+        ...(options.vncPassword === undefined
+          ? {}
+          : { vnc: { enabled: true, password: options.vncPassword } }),
+      }),
     dataDir,
     run,
     spawnDaemon,
@@ -68,6 +126,7 @@ function harness(options: { screenshot?: Buffer; window?: string; panelAlreadyUp
     dataDir,
     calls,
     daemons,
+    spawnFailures,
     cleanup: () => rmSync(dataDir, { recursive: true, force: true }),
   };
 }
@@ -137,9 +196,10 @@ describe("desktop lifecycle (#78)", () => {
       const plain = readFileSync(join(h.dataDir, "desktop", "vnc-password.txt"), "utf8").trim();
       assert.ok(plain.length > 0);
       assert.ok(plain.length <= 8, "RFB truncates to 8 characters");
-      const storeCall = h.calls.find((c) => c.command === "x11vnc" && c.args[0] === "-storepasswd");
-      assert.equal(storeCall?.args[1], plain, "the stored hash matches the readable password");
-      assert.equal(storeCall?.args[2], join(h.dataDir, "desktop", "vnc.pass"));
+      // #108: the password reaches x11vnc over stdin, never through argv.
+      const prompted = h.calls.find((c) => c.command === "script");
+      assert.match(prompted?.stdin ?? "", new RegExp(`^${plain}\\n${plain}\\ny\\n$`));
+      assert.ok(existsSync(join(h.dataDir, "desktop", "vnc.pass")));
     } finally {
       h.cleanup();
     }
@@ -157,11 +217,15 @@ describe("desktop lifecycle (#78)", () => {
           vnc: { password: "hunter2" },
         }),
       dataDir,
-      run: async (command, args, env) => {
-        calls.push({ command, args, env });
+      run: async (command, args, env, stdin) => {
+        calls.push({ command, args, env, stdin });
         if (command === "xdpyinfo") return { code: displayUp ? 0 : 1, stdout: "", stderr: "" };
         if (command === "dbus-daemon") {
           return { code: 0, stdout: "unix:path=/tmp/dbus-test,guid=abc\n4242\n", stderr: "" };
+        }
+        if (command === "script") {
+          const target = quotedTarget(args[1]);
+          if (target !== undefined) writeFileSync(target, "hashed\n");
         }
         if (command === "x11vnc" && args[0] === "-storepasswd") {
           writeFileSync(args[2] ?? "", "hashed\n");
@@ -181,8 +245,13 @@ describe("desktop lifecycle (#78)", () => {
     try {
       await desktop.ensureStarted();
       await desktop.ensureStarted();
-      const stores = calls.filter((c) => c.command === "x11vnc" && c.args[0] === "-storepasswd");
-      assert.equal(stores[0]?.args[1], "hunter2");
+      const stores = calls.filter((c) => c.command === "script");
+      assert.match(stores[0]?.stdin ?? "", /^hunter2\nhunter2\ny\n$/);
+      assert.equal(
+        calls.filter((c) => c.command === "x11vnc").length,
+        0,
+        "the password must not be passed in argv",
+      );
       assert.equal(stores.length, 1, "the second start sees a live display and does not re-store");
       assert.equal(
         existsSync(join(dataDir, "desktop", "vnc-password.txt")),
@@ -247,7 +316,9 @@ describe("desktop lifecycle (#78)", () => {
       assert.equal(lines[1]?.x, 300);
       assert.equal(lines[1]?.button, 1);
       assert.equal(lines[1]?.window, "Login — Chromium");
-      assert.equal(lines[2]?.text, "hunter2");
+      // #108: the log keeps the shape of the action, never what was typed.
+      assert.equal(lines[2]?.text, undefined, "typed text must not be logged");
+      assert.equal(lines[2]?.textChars, 7);
       assert.equal(lines[3]?.key, "Return");
     } finally {
       h.cleanup();
@@ -419,6 +490,137 @@ describe("desktop lifecycle (#78)", () => {
           `stop must kill ${name}; got ${JSON.stringify(pkills)}`,
         );
       }
+    } finally {
+      h.cleanup();
+    }
+  });
+});
+
+describe("desktop hardening (#108)", () => {
+  it("creates the state directory before spawning daemons on a clean boot", async () => {
+    const h = harness();
+    try {
+      // A fresh data dir has no `desktop/` yet: `daemons.log` used to be opened first, so the
+      // window manager and panel spawn failed silently.
+      assert.equal(existsSync(join(h.dataDir, "desktop")), false);
+      const started = await h.desktop.input({ action: "start" });
+      assert.equal(started.ok, true, started.message);
+      assert.deepEqual(h.spawnFailures, []);
+      assert.ok(h.daemons.some((d) => d.command === "xfwm4"));
+      assert.ok(h.daemons.some((d) => d.command === "xfce4-panel"));
+      assert.ok(existsSync(join(h.dataDir, "desktop", "daemons.log")));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("passes `--` so a leading dash is typed instead of parsed as a flag", async () => {
+    const h = harness();
+    try {
+      await h.desktop.input({ action: "start" });
+      const typed = await h.desktop.input({ action: "type", text: "--help" });
+      assert.equal(typed.ok, true);
+      const call = h.calls.find((c) => c.command === "xdotool" && c.args[0] === "type");
+      assert.ok(call !== undefined);
+      assert.deepEqual(call.args, ["type", "--delay", "12", "--", "--help"]);
+
+      const key = await h.desktop.input({ action: "key", key: "ctrl+l" });
+      assert.equal(key.ok, true);
+      const keyCall = h.calls.find((c) => c.command === "xdotool" && c.args[0] === "key");
+      assert.deepEqual(keyCall?.args, ["key", "--", "ctrl+l"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("accepts keysyms and chords, and rejects flag-shaped values", async () => {
+    const h = harness();
+    try {
+      await h.desktop.input({ action: "start" });
+      for (const key of [
+        "--window",
+        "-a",
+        "keysym; rm -rf /",
+        "",
+        "ctrl+alt+shift+super+x+Return",
+      ]) {
+        const result = await h.desktop.input({ action: "key", key });
+        assert.equal(result.ok, false, `"${key}" must be rejected`);
+      }
+      assert.equal(
+        h.calls.some((c) => c.command === "xdotool" && c.args[0] === "key"),
+        false,
+        "a rejected keysym must not reach xdotool",
+      );
+      for (const key of ["Return", "ctrl+l", "alt+Tab", "F5", "super+space"]) {
+        assert.equal(isValidKeysym(key), true, `${key} is a valid chord`);
+      }
+      // Digits are keysyms: `ctrl+1` is how a browser switches to the first tab (#108 review).
+      for (const key of ["1", "0", "ctrl+1", "alt+2", "0x41"]) {
+        assert.equal(isValidKeysym(key), true, `${key} is a valid keysym or chord`);
+      }
+      // The delimiter is what stops flag injection, so a leading dash stays rejected either way.
+      for (const key of ["-1", "--1", "ctrl+-"]) {
+        assert.equal(isValidKeysym(key), false, `${key} must stay rejected`);
+      }
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("stores the VNC password over stdin, not in argv", async () => {
+    const h = harness({ vncPassword: "s3cret12" });
+    try {
+      await h.desktop.ensureStarted();
+      assert.equal(
+        h.calls.some((c) => c.args.some((arg) => arg.includes("s3cret12"))),
+        false,
+        "the password must never appear in argv",
+      );
+      const prompted = h.calls.find((c) => c.command === "script");
+      assert.ok(prompted !== undefined, "expected the pty-prompt path");
+      assert.match(prompted.stdin ?? "", /^s3cret12\ns3cret12\ny\n$/);
+      assert.ok(existsSync(join(h.dataDir, "desktop", "vnc.pass")));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("falls back to argv and says so when `script` is missing", async () => {
+    const h = harness({ promptedStorepasswd: false });
+    try {
+      await h.desktop.input({ action: "start" });
+      const fallback = h.calls.find((c) => c.command === "x11vnc" && c.args[0] === "-storepasswd");
+      assert.ok(fallback !== undefined, "the fallback must still store a password");
+      assert.ok(existsSync(join(h.dataDir, "desktop", "vnc.pass")));
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("kills a hung command instead of wedging the tool call", async () => {
+    const runner = createDesktopRunner({ timeoutMs: 150 });
+    const started = Date.now();
+    const result = await runner("sleep", ["10"]);
+    assert.equal(result.code, 124);
+    assert.match(result.stderr, /timed out after 150ms/);
+    assert.ok(Date.now() - started < 5_000, "the timeout must fire, not the sleep");
+  });
+
+  it("caps collected output", async () => {
+    const runner = createDesktopRunner({ maxOutputBytes: 1_024 });
+    const result = await runner("sh", ["-c", "printf 'x%.0s' $(seq 1 20000)"]);
+    assert.equal(result.stdout.length, 1_024);
+  });
+
+  it("describes accurately what a stop signals", async () => {
+    const h = harness();
+    try {
+      await h.desktop.input({ action: "start" });
+      const stopped = await h.desktop.input({ action: "stop" });
+      assert.equal(stopped.ok, true);
+      assert.match(stopped.message, /Xvfb, x11vnc, xfwm4, xfce4-panel/);
+      assert.doesNotMatch(stopped.message, /^\(processes keep their own lifetime\)/);
     } finally {
       h.cleanup();
     }

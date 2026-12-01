@@ -3,6 +3,7 @@ import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { pipeline } from "node:stream";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
 import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
@@ -123,6 +124,40 @@ function isSameOrigin(req: IncomingMessage): boolean {
   }
 }
 
+/**
+ * Baseline response headers (#107). The dashboard has no auth by default, so it must not be
+ * framable, must not leak its URL through `Referer`, and must not let a browser re-sniff a
+ * `text/plain` response as script.
+ */
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  // The shell and the noVNC client ship inline styles/scripts; there is no build step to hash them.
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' ws: wss:",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+
+function applySecurityHeaders(res: ServerResponse): void {
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  res.setHeader("referrer-policy", "no-referrer");
+  res.setHeader("content-security-policy", CONTENT_SECURITY_POLICY);
+}
+
+/** `new URL(req.url, base)` throws on garbage; a bad request line is a 400, not a crash. */
+function requestUrl(req: IncomingMessage): URL | undefined {
+  try {
+    return new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  } catch {
+    return undefined;
+  }
+}
+
 function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(statusCode, {
@@ -130,6 +165,29 @@ function sendJson(res: ServerResponse, statusCode: number, body: unknown): void 
     "cache-control": "no-store",
   });
   res.end(payload);
+}
+
+/**
+ * Map a rejected request promise onto a status code. A malformed percent-encoding in the path is a
+ * `URIError` (400), an oversized body is 413, and everything else is a genuine 500 — all of them
+ * answered instead of crashing the supervisor.
+ */
+function failRequest(res: ServerResponse, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  const status = error instanceof URIError ? 400 : message === "Request body too large" ? 413 : 500;
+  if (res.headersSent || res.writableEnded) {
+    res.destroy();
+    return;
+  }
+  if (status === 500) {
+    // The dashboard has no auth by default, so an unauthenticated caller must not get a stack-ish
+    // message back; the detail is worth keeping in the log (#107 review).
+    console.error("[watchdog] dashboard request failed:", message);
+    sendJson(res, 500, { error: "Internal server error" });
+    return;
+  }
+  // 400/413 messages are our own constants, never user input.
+  sendJson(res, status, { error: message });
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -204,21 +262,50 @@ export function createDashboardServer(
   const desktopProxy = createDesktopSocketProxy({ dataDir: supervisor.paths.dataDir });
 
   const server = createServer((req, res) => {
-    void handleRequest(req, res);
+    // A rejected promise here used to take the whole Watchdog down (Node treats an unhandled
+    // rejection as fatal), so every request path is funnelled through one handler (#107).
+    void handleRequest(req, res).catch((error: unknown) => {
+      failRequest(res, error);
+    });
   });
   server.on("upgrade", (req, socket, head) => {
+    // Cross-Site WebSocket Hijacking: `Origin` is not checked by the browser, so a hostile page
+    // could otherwise open a desktop tunnel to this host. The upgrade path gets the same three
+    // guards as the HTTP routes.
+    const rejectUpgrade = (status: string) => {
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+      socket.destroy();
+    };
+    const url = requestUrl(req);
+    if (!isAllowedHost(req.headers.host, allowedHosts) || url === undefined) {
+      rejectUpgrade("403 Forbidden");
+      return;
+    }
+    if (!isAuthorized(req, url, authToken)) {
+      rejectUpgrade("401 Unauthorized");
+      return;
+    }
+    if (!isSameOrigin(req)) {
+      rejectUpgrade("403 Forbidden");
+      return;
+    }
     if (desktopProxy.handleUpgrade(req, socket, head)) return;
     // Unknown upgrade path: close it rather than leaving the socket dangling.
     socket.destroy();
   });
 
   async function handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    applySecurityHeaders(res);
     if (!isAllowedHost(req.headers.host, allowedHosts)) {
       sendJson(res, 403, { error: "Forbidden host" });
       return;
     }
 
-    const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+    const url = requestUrl(req);
+    if (url === undefined) {
+      sendJson(res, 400, { error: "Invalid request URL" });
+      return;
+    }
     const method = req.method ?? "GET";
 
     if (method === "GET" && url.pathname === "/healthz") {
@@ -246,16 +333,28 @@ export function createDashboardServer(
       return;
     }
 
+    // Any body-carrying mutation must be declared as JSON before anything reads it, including the
+    // control proxy: it used to run first, so `/api/control/v1/*` mutations skipped this check, and
+    // `DELETE /api/auth/opencode` skipped it entirely (#107). `PUT` keeps its 405 from the proxy
+    // (it never forwards one) and is guarded below, where the only PUT route lives.
+    const isJsonRequest = (): boolean =>
+      (req.headers["content-type"] ?? "").toLowerCase().includes("application/json");
+    const rejectNonJson = (): void => {
+      sendJson(res, 415, { error: "Content-Type must be application/json" });
+    };
+
+    if ((method === "POST" || method === "DELETE") && !isJsonRequest()) {
+      rejectNonJson();
+      return;
+    }
+
     if (handleDesktopStatic(req, res, url, sendJson)) return;
 
     if (controlProxy.handle(req, res, url)) return;
 
-    if (method === "POST" || method === "PUT") {
-      const contentType = req.headers["content-type"] ?? "";
-      if (!contentType.toLowerCase().includes("application/json")) {
-        sendJson(res, 415, { error: "Content-Type must be application/json" });
-        return;
-      }
+    if (method === "PUT" && !isJsonRequest()) {
+      rejectNonJson();
+      return;
     }
 
     if (method === "GET" && url.pathname === "/api/status") {
@@ -472,20 +571,37 @@ export function createDashboardServer(
     }
 
     if (method === "GET" && url.pathname.startsWith("/api/backups/")) {
-      const requested = decodeURIComponent(url.pathname.slice("/api/backups/".length));
+      let requested: string;
+      try {
+        requested = decodeURIComponent(url.pathname.slice("/api/backups/".length));
+      } catch {
+        // Malformed percent-encoding in the name: a bad request, never a crash (#107).
+        sendJson(res, 400, { error: "Invalid backup name" });
+        return;
+      }
       const filePath = resolveBackupDownloadPath(supervisor.paths.runtimeDir, requested);
       if (!filePath) {
         sendJson(res, 404, { error: "Backup not found" });
         return;
       }
-      const stat = statSync(filePath);
+      let size: number;
+      try {
+        size = statSync(filePath).size;
+      } catch {
+        sendJson(res, 404, { error: "Backup not found" });
+        return;
+      }
       res.writeHead(200, {
         "content-type": "application/octet-stream",
-        "content-length": String(stat.size),
+        "content-length": String(size),
         "content-disposition": `attachment; filename="${requested}"`,
         "cache-control": "no-store",
       });
-      createReadStream(filePath).pipe(res);
+      // `pipeline` tears the response down if the read stream errors mid-transfer; a bare
+      // `.pipe()` leaves an unhandled 'error' event, which kills the process.
+      pipeline(createReadStream(filePath), res, () => {
+        if (!res.writableEnded) res.destroy();
+      });
       return;
     }
 
@@ -509,6 +625,9 @@ export function createDashboardServer(
 
     async stop() {
       controlProxy.stop();
+      // `server.close()` only waits for HTTP connections: an upgraded desktop tunnel is no longer
+      // tracked by the server, so without this the close callback never fires (#107).
+      desktopProxy.close();
       for (const client of sseClients) {
         client.end();
       }

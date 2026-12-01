@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { sendChunked, splitTelegramMessage } from "../src/telegram.ts";
+import { formatConfigSnapshot, sendChunked, splitTelegramMessage } from "../src/telegram.ts";
 
 describe("Telegram output redaction choke point", () => {
   it("redacts secrets before they reach the chat", async () => {
@@ -32,5 +32,21 @@ describe("Telegram output redaction choke point", () => {
       );
     }
     assert.ok(splitTelegramMessage(text).length >= 2);
+  });
+});
+
+describe("formatConfigSnapshot (#109)", () => {
+  it("scrubs a 7-character VNC password that the text patterns cannot see", async () => {
+    const text = formatConfigSnapshot({
+      version: 1,
+      desktop: { enabled: true, vnc: { enabled: true, port: 5901, password: "abc1234" } },
+      mcp: {
+        servers: { notion: { enabled: true, command: "npx", env: { NOTION_TOKEN: "ntn_x" } } },
+      },
+    });
+    assert.ok(!text.includes("abc1234"), text);
+    assert.ok(!text.includes("ntn_x"), text);
+    assert.ok(text.includes('"password": "[redacted]"'), text);
+    assert.ok(text.includes('"port": 5901'), text);
   });
 });

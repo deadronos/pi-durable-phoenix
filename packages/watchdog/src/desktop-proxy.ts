@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
@@ -108,9 +108,24 @@ export function handleDesktopStatic(
     return true;
   }
 
+  // Lexical containment is not containment: a symlink inside the noVNC root can point anywhere.
+  // Compare real paths, and only serve regular files (#107).
+  let real: string | undefined;
+  let outsideRoot = false;
+  try {
+    real = realpathSync(candidate);
+    const realRoot = realpathSync(root);
+    outsideRoot = real !== realRoot && !real.startsWith(`${realRoot}/`);
+  } catch {
+    real = undefined;
+  }
+  if (outsideRoot) {
+    sendJson(res, 403, { error: "Forbidden path" });
+    return true;
+  }
   let isFile = false;
   try {
-    isFile = statSync(candidate).isFile();
+    isFile = real !== undefined && statSync(real).isFile();
   } catch {
     isFile = false;
   }
@@ -118,8 +133,9 @@ export function handleDesktopStatic(
     sendJson(res, 404, { error: "Not found" });
     return true;
   }
+  const resolvedFile = real as string;
 
-  const contentType = CONTENT_TYPES[extname(candidate).toLowerCase()];
+  const contentType = CONTENT_TYPES[extname(resolvedFile).toLowerCase()];
   if (contentType === undefined) {
     sendJson(res, 415, { error: "Unsupported file type" });
     return true;
@@ -130,7 +146,7 @@ export function handleDesktopStatic(
     res.end();
     return true;
   }
-  res.end(readFileSync(candidate));
+  res.end(readFileSync(resolvedFile));
   return true;
 }
 
@@ -171,6 +187,10 @@ export function createDesktopSocketProxy(options: {
         reject(socket, "503 Service Unavailable");
         return true;
       }
+      // Reserve the slot before dialling out: adding it inside `connect` let concurrent upgrades
+      // all pass the check above and blow past MAX_DESKTOP_SOCKETS (#107).
+      sockets.add(socket);
+      let upgraded = false;
 
       const port = resolveVncPort(options.dataDir);
       const upstream = connect(port, "127.0.0.1");
@@ -178,6 +198,7 @@ export function createDesktopSocketProxy(options: {
       socket.setNoDelay?.(true);
 
       upstream.on("connect", () => {
+        upgraded = true;
         const accept = createHash("sha1").update(`${key}${WS_GUID}`).digest("base64");
         socket.write(
           [
@@ -190,12 +211,26 @@ export function createDesktopSocketProxy(options: {
         );
         // A WebSocket is framed, not a byte pipe: the client masks every frame, so the payload must
         // be unwrapped before it reaches the VNC server and re-framed on the way back.
+        // Backpressure (#107): a full socket buffer pauses the other side instead of growing
+        // unbounded in memory — a 1080p screenshot is easily tens of megabytes.
         const writeToClient = (payload: Buffer) => {
-          if (!socket.destroyed) socket.write(encodeFrame(OPCODE_BINARY, payload));
+          if (socket.destroyed) return;
+          if (!socket.write(encodeFrame(OPCODE_BINARY, payload))) {
+            upstream.pause();
+            socket.once("drain", () => {
+              if (!upstream.destroyed) upstream.resume();
+            });
+          }
         };
         const parser = createFrameParser({
           onData: (payload) => {
-            if (!upstream.destroyed) upstream.write(payload);
+            if (upstream.destroyed) return;
+            if (!upstream.write(payload)) {
+              socket.pause();
+              upstream.once("drain", () => {
+                if (!socket.destroyed) socket.resume();
+              });
+            }
           },
           onClose: () => {
             if (!socket.destroyed) socket.write(encodeFrame(OPCODE_CLOSE, Buffer.alloc(0)));
@@ -214,7 +249,6 @@ export function createDesktopSocketProxy(options: {
           closeBoth("protocol error in handshake tail");
           return;
         }
-        sockets.add(socket);
         log(`[desktop] websocket tunnel open to 127.0.0.1:${String(port)}`);
       });
 
@@ -225,6 +259,12 @@ export function createDesktopSocketProxy(options: {
       };
       upstream.on("error", (err) => {
         log(`[desktop] upstream error: ${String(err)}`);
+        // After `101 Switching Protocols` the connection is a WebSocket: writing an HTTP status
+        // line now would be garbage the client cannot parse. Tear the tunnel down instead (#107).
+        if (upgraded) {
+          closeBoth("upstream error");
+          return;
+        }
         if (!socket.destroyed) reject(socket, "502 Bad Gateway");
         sockets.delete(socket);
       });

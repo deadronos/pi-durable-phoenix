@@ -28,8 +28,11 @@ Check the reported slot and generation against the activation output. Watchdog c
   node deploy/host-deploy-broker.ts --approve <id> <digest>
   ```
 
-- The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in the host Git metadata directory. A commit SHA must be reachable from `origin/main` and match the actual checkout after the fast-forward. Restart any existing host broker watcher when upgrading so it uses the host approval workflow.
-- Host approvals run one deploy at a time. If the broker was forcibly terminated, inspect the current container and slot before removing the empty `phoenix-broker/deploy-active` directory under the host Git directory.
+- The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in `hostStateDir` (the host Git metadata directory, `phoenix-broker/`) and is never written to the bind-mounted queue, so nothing inside the container can rewrite it.
+- **Compose overlays are preserved.** Every `docker compose` call gets the files from `COMPOSE_FILE` as `-f` (or `composeFiles` when called as a library), in the order compose parses them. Recreating `phoenix` with only the base file would drop the Tailscale sidecar and publish host ports again (#110). Set the same `COMPOSE_FILE` for the broker process as you use manually.
+- **Requests are bounded at 64 KiB** (`MAX_REQUEST_BYTES`): an oversized `rebuild-request.json` is recorded as `rejected` and left in place instead of being parsed.
+- Host approvals run one deploy at a time via `phoenix-broker/deploy-active`. The lock records its owner PID; a lock whose PID is gone (host crash, `SIGKILL`) is recovered automatically on the next `--approve`, and an in-progress deploy is still refused. Only a lock directory with no owner file and a fresh mtime is treated as held.
+- **Recovery is one critical section** (`deploy-active.recovery`), because two brokers recovering the same dead lock used to delete each other's fresh lock — two deploys at once. A contender that arrives mid-recovery retries instead of stealing; the stale lock is moved aside with `rename` and inspected (`deploy-active.stolen-<uuid>`, removed immediately unless it turns out to be live, in which case it is put back); ownership is verified by reading `owner.json` back; `release()` only removes a lock that still names its own PID. See `docs/agents/architecture.md` and `packages/watchdog/test/deploy-lock-race.test.ts`. If recovery ever looks wedged, `deploy-active.recovery` is safe to inspect; a lock whose recorded PID is dead is reclaimed on the next `--approve`.
 - With slot updates enabled, the broker preserves the previous slot, stages the new agent while the service is stopped, and checks readiness for the activated slot and generation. On failure it restores the prior slot and image, then waits for the restored worker before reporting a rollback.
 - Readiness requires a fresh heartbeat from the live worker in the expected slot and generation.
   An unreadable heartbeat fails readiness immediately. The watchdog gives an established worker
@@ -258,8 +261,15 @@ not as a sandbox.
 `docker-compose.yml` publishes `127.0.0.1:5901` (host) → container `5900`. From the host:
 
 ```bash
-ssh -L 5901:127.0.0.1:5901 <host>          # or: tailscale serve --tcp 5900 tcp://127.0.0.1:5901
+ssh -L 5901:127.0.0.1:5901 <host>
 vncviewer 127.0.0.1:5901                   # password: /app/runtime/data/desktop/vnc.pass
+```
+
+With the Tailscale overlay the `ports:` publish is reset to empty, so that host port does not exist.
+`phoenix` shares the sidecar's network namespace, so serve the loopback listener from the sidecar:
+
+```bash
+docker exec -it pi-phoenix-tailscale tailscale serve --tcp 5900 tcp://127.0.0.1:5900
 ```
 
 The host side is deliberately not 5900: macOS ships Screen Sharing on 5900, so publishing it fails
@@ -287,7 +297,14 @@ TCP connection to `127.0.0.1:5900` and pipes both directions, which is all webso
 (`x11vnc -rfbauth`) remains the gate — noVNC prompts for it. What the proxy changes is reachability:
 anything that can reach `:3030` can now reach the VNC port, which is one more reason `:3030` stays
 loopback/tailnet-only. Static serving is limited to `text/html`, `js`, `css`, `svg`, `png`, fonts;
-`..` segments are rejected after decoding, and any other upgrade path is destroyed.
+`..` segments are rejected after decoding, containment is verified on `realpathSync()` (a symlink
+inside `/usr/share/novnc` can point anywhere), and any other upgrade path is destroyed.
+
+Since #107 the WebSocket upgrade is guarded like every HTTP route: allowed `Host`, dashboard token
+(`?token=` in the WebSocket URL — browsers cannot set an `Authorization` header on a WebSocket) and
+a same-origin `Origin`. With `PHOENIX_DASHBOARD_TOKEN` set, open noVNC as
+`/desktop/vnc.html` from the page that already holds the token, or append the token to the tunnel
+URL via noVNC's `path` parameter; unset (the default) needs nothing.
 
 The Tailscale overlay publishes no ports at all; use `tailscale serve --tcp` there.
 
@@ -300,8 +317,23 @@ the second suppresses the "unsupported command-line flag" infobar that would oth
 every screenshot.
 
 Every synthetic input action appends one JSONL line to
-`/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, text, and the
-frontmost window title), so "what did it click last night" has an answer.
+`/app/runtime/data/desktop/desktop-actions.jsonl` (timestamp, action, coordinates, and the frontmost
+window title), so "what did it click last night" has an answer. A `type` action records `textChars`,
+**never the text** (#108): whatever gets typed into a browser form — including a password — must not
+be replayable from a log file.
+
+Input is passed with `--` after the xdotool verb (`xdotool type --delay 12 -- <text>`,
+`xdotool key -- <chord>`), so a value starting with `-` is typed instead of parsed as a flag. `key`
+is additionally validated against a keysym/chord allowlist (`Return`, `ctrl+l`, `alt+Tab`, `F5`;
+four parts maximum) — a rejected value never reaches `xdotool`. Every `run` has a 30 s timeout
+(`RUN_TIMEOUT_MS`, exit code 124 with a "timed out" message) and a 1 MiB output cap, so a hung
+`xdotool`/`scrot` cannot wedge a tool call.
+
+**The VNC password is not passed in argv.** `x11vnc -storepasswd <pass> <file>` is readable from
+`/proc/<pid>/cmdline`, so the agent runs `x11vnc -storepasswd <file>` under `script -qec` — the pty
+it insists on — and writes the password (plus verification and the `[y]` confirmation) to stdin. If
+`script` is unavailable it falls back to argv and logs that the secret is briefly visible; the
+prompt path needs no extra package (`script` comes from `bsdutils` in the base image).
 
 ### Changing the image or the port: how that request actually travels
 

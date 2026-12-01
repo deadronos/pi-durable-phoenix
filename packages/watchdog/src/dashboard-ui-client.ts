@@ -1197,6 +1197,29 @@ export function renderDashboardClient(): string {
         }
       }
 
+      // A download must not carry the dashboard token in the URL (#107): it would end up in
+      // history, logs and the Referer header. Fetch with the bearer header the API already uses,
+      // then hand the browser an object URL.
+      async function downloadBackup(name) {
+        try {
+          const res = await apiFetch("/api/backups/" + encodeURIComponent(name));
+          if (!res.ok) {
+            await renderResponseFailure(els.backups, res, "Unable to download " + name + ".");
+            return;
+          }
+          const href = URL.createObjectURL(await res.blob());
+          const link = document.createElement("a");
+          link.href = href;
+          link.download = name;
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(href), 10000);
+        } catch {
+          renderAsyncState(els.backups, "error", "Unable to download " + name + ".");
+        }
+      }
+
       async function loadBackups() {
         renderAsyncState(els.backups, "loading", "Loading backups...");
         try {
@@ -1215,9 +1238,14 @@ export function renderDashboardClient(): string {
           for (const backup of items.slice(0, 6)) {
             const row = document.createElement("div");
             row.style.cssText = "display:flex;justify-content:space-between;gap:0.5rem;padding:0.2rem 0";
-            const link = document.createElement("a");
-            link.href = withTokenQuery("/api/backups/" + encodeURIComponent(backup.name));
+            const link = document.createElement("button");
+            link.type = "button";
+            link.style.cssText =
+              "background:none;border:0;padding:0;font:inherit;color:inherit;text-decoration:underline;cursor:pointer";
             link.textContent = backup.name;
+            link.addEventListener("click", () => {
+              void downloadBackup(backup.name);
+            });
             const size = document.createElement("span");
             size.textContent = Math.round((backup.sizeBytes || 0) / 1024) + " KiB";
             row.append(link, size);

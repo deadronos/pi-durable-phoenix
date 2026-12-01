@@ -10,11 +10,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
-  rmdirSync,
+  rmSync,
+  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -54,8 +57,19 @@ export interface BrokerCommandRunner {
 
 export interface BrokerOptions {
   repoRoot: string;
+  /** Bind-mounted request/result queue. Writable from inside the container. */
   brokerDir: string;
-  hostStateDir?: string;
+  /**
+   * Host-only state (cooldown history, deploy lock). Required on purpose: falling back to
+   * `brokerDir` would let anything with container write access rewrite the cooldown history.
+   */
+  hostStateDir: string;
+  /**
+   * Compose files to pass as `-f` in order, mirroring how an overlay deployment was started
+   * (`docker compose -f docker-compose.yml -f docker-compose.tailscale.yml …`). Defaults to
+   * `COMPOSE_FILE` from the environment, then to "no -f", which makes compose read its defaults.
+   */
+  composeFiles?: string[];
   containerName?: string;
   approval?: HostApproval;
   allowedRefs?: string[];
@@ -139,13 +153,289 @@ function defaultRunner(): BrokerCommandRunner {
   };
 }
 
+/** A rebuild request is a small JSON object; anything bigger is not one. */
+export const MAX_REQUEST_BYTES = 64 * 1024;
+
+/**
+ * Read the request with a hard byte cap. The bound is enforced twice — on `fstat` size and on the
+ * bytes actually read — because the file can grow between the two (it is written by another process).
+ */
 function readRequest(path: string): string {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error("Deploy request must be a regular file.");
-    return readFileSync(fd, "utf8");
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) throw new Error("Deploy request must be a regular file.");
+    if (stat.size > MAX_REQUEST_BYTES) {
+      throw new Error(`Deploy request is larger than ${String(MAX_REQUEST_BYTES)} bytes.`);
+    }
+    const buffer = Buffer.allocUnsafe(Math.min(stat.size, MAX_REQUEST_BYTES) + 1);
+    let filled = 0;
+    while (filled < buffer.length) {
+      const chunk = readSync(fd, buffer, filled, buffer.length - filled, filled);
+      if (chunk === 0) break;
+      filled += chunk;
+    }
+    if (filled > MAX_REQUEST_BYTES) {
+      throw new Error(`Deploy request is larger than ${String(MAX_REQUEST_BYTES)} bytes.`);
+    }
+    return buffer.subarray(0, filled).toString("utf8");
   } finally {
     closeSync(fd);
+  }
+}
+
+/**
+ * Compose files to reproduce the operator's own invocation. `COMPOSE_FILE` is how an overlay
+ * deployment (e.g. `docker-compose.tailscale.yml`) tells every `docker compose` call to include it;
+ * ignoring it here would recreate `phoenix` without the Tailscale sidecar and publish host ports.
+ */
+export function composeFilesFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  const raw = env.COMPOSE_FILE?.trim();
+  if (!raw) return [];
+  const separator =
+    env.COMPOSE_PATH_SEPARATOR?.trim() || (process.platform === "win32" ? ";" : ":");
+  return raw
+    .split(separator)
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+export interface DeployLockOwner {
+  pid: number;
+  host?: string;
+  startedAt?: number;
+}
+
+export interface DeployLockOptions {
+  pid?: number;
+  /** Liveness probe for a recorded owner PID. Defaults to `process.kill(pid, 0)`. */
+  isAlive?: (pid: number) => boolean;
+  now?: () => number;
+  /** A lock directory with no owner file younger than this is treated as held, not stale. */
+  graceMs?: number;
+  host?: string;
+  /** How long to keep retrying while another process is recovering or claiming the lock. */
+  retryBudgetMs?: number;
+  /** Delay between those retries (the API is synchronous, so this is a blocking sleep). */
+  retryDelayMs?: number;
+  /**
+   * Test seam, called once per attempt *after* the current owner was judged stale and before the
+   * lock path is mutated. Two real processes rendezvous here in
+   * `packages/watchdog/test/deploy-lock-race.test.ts` to prove that steal-and-claim is one
+   * critical section.
+   */
+  onDetectStale?: (attempt: number) => void;
+}
+
+export interface DeployLock {
+  path: string;
+  /** Set when a lock left behind by a dead process had to be removed. */
+  recoveredStaleOwner: DeployLockOwner | null;
+  release(): void;
+}
+
+const LOCK_OWNER_FILE = "owner.json";
+/** Sibling of the lock directory: removing a stale lock must not remove the mutex guarding it. */
+const RECOVERY_SUFFIX = ".recovery";
+
+function defaultIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM means the process exists but belongs to someone else.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readLockOwner(dir: string): DeployLockOwner | null {
+  try {
+    const parsed = JSON.parse(readFileSync(join(dir, LOCK_OWNER_FILE), "utf8")) as DeployLockOwner;
+    if (typeof parsed?.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeLockOwner(dir: string, owner: DeployLockOwner): void {
+  writeJsonAtomic(join(dir, LOCK_OWNER_FILE), owner);
+}
+
+/** Age of a lock directory; infinite when it does not exist (i.e. it is not stale, it is gone). */
+function lockAgeMs(dir: string, now: () => number): number {
+  try {
+    return now() - statSync(dir).mtimeMs;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+/**
+ * Blocking sleep: `acquireDeployLock` is synchronous (the broker calls it from a top-level
+ * `--approve` run), so backoff cannot be a promise. `Atomics.wait` on a throwaway buffer is the
+ * one portable way to sleep without spinning the CPU.
+ */
+function sleepSync(ms: number): void {
+  if (ms <= 0) return;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/**
+ * Take the single-deploy lock (#110).
+ *
+ * `mkdir` is the atomic primitive — it fails with EEXIST for everyone but one caller — but a
+ * directory alone cannot tell a crashed deploy from a running one, so the owner PID is written
+ * inside it and a lock whose owner is gone is recovered.
+ *
+ * The recovery is the dangerous part, and the first version got it wrong: two processes that both
+ * read the same dead PID both removed the lock, and the second removal deleted the *first*
+ * process's fresh lock, leaving two owners. So:
+ *
+ * 1. **Steal and claim are one critical section** (`<lockPath>.recovery`, itself a `mkdir` mutex).
+ *    The stale read, the removal, the `mkdir` and the owner write all happen while holding it.
+ *    A contender that arrives in the window sees the mutex and *retries* — it never steals.
+ * 2. **Ownership is verified by reading `owner.json` back** after claiming; a mismatch retries
+ *    within the budget instead of proceeding.
+ * 3. **`release()` only removes a lock it still owns** — an unconditional `rmSync` could delete a
+ *    lock that was recovered from us.
+ */
+export function acquireDeployLock(lockPath: string, options: DeployLockOptions = {}): DeployLock {
+  const pid = options.pid ?? process.pid;
+  const isAlive = options.isAlive ?? defaultIsAlive;
+  const now = options.now ?? Date.now;
+  const graceMs = options.graceMs ?? 10_000;
+  const retryBudgetMs = options.retryBudgetMs ?? 2_000;
+  const retryDelayMs = options.retryDelayMs ?? 2;
+  const host = options.host ?? hostname();
+  const recoveryPath = `${lockPath}${RECOVERY_SUFFIX}`;
+  const deadline = now() + retryBudgetMs;
+  let recoveredStaleOwner: DeployLockOwner | null = null;
+
+  const owned = (): boolean => readLockOwner(lockPath)?.pid === pid;
+
+  const makeLock = (): DeployLock => ({
+    path: lockPath,
+    recoveredStaleOwner,
+    release() {
+      // Never delete a lock this process no longer owns: it may have been recovered from us.
+      if (!owned()) return;
+      rmSync(lockPath, { recursive: true, force: true });
+    },
+  });
+
+  /** Create the lock and confirm the owner file actually says so. Null = someone else won. */
+  const claim = (): DeployLock | null => {
+    try {
+      mkdirSync(lockPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return null;
+      throw error;
+    }
+    writeLockOwner(lockPath, { pid, host, startedAt: now() });
+    return owned() ? makeLock() : null;
+  };
+
+  /**
+   * Move the stale lock aside and claim the path — the caller must hold the recovery mutex.
+   *
+   * `rename` instead of `rmSync` on purpose: a `claim()` running on the fast path (no mutex) can
+   * create the lock between our re-read and our mutation, and deleting it in place would let both
+   * processes hold. A rename carries whatever is actually there into quarantine, where we can read
+   * its owner and put a live one back.
+   */
+  const stealLock = (): DeployLock | null => {
+    // Re-read inside the critical section: the owner may have changed while we queued for it.
+    const owner = readLockOwner(lockPath);
+    if (owner !== null && isAlive(owner.pid)) return null;
+    if (owner === null && lockAgeMs(lockPath, now) < graceMs) return null;
+
+    const quarantine = `${lockPath}.stolen-${randomUUID()}`;
+    try {
+      renameSync(lockPath, quarantine);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      // Released (or already recovered) between the read and the rename: just take it.
+      return claim();
+    }
+    try {
+      const moved = readLockOwner(quarantine);
+      if (moved !== null && moved.pid !== pid && isAlive(moved.pid)) {
+        // We grabbed a *live* lock. Put it back if the path is still free and back off.
+        try {
+          renameSync(quarantine, lockPath);
+        } catch {
+          // Somebody claimed the path in the meantime; never clobber the new owner.
+        }
+        return null;
+      }
+      recoveredStaleOwner = moved;
+      return claim();
+    } finally {
+      rmSync(quarantine, { recursive: true, force: true });
+    }
+  };
+
+  const enterRecovery = (): boolean => {
+    try {
+      mkdirSync(recoveryPath);
+      writeLockOwner(recoveryPath, { pid, host, startedAt: now() });
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    const holder = readLockOwner(recoveryPath);
+    if (holder !== null && isAlive(holder.pid)) return false;
+    // A recovery mutex left behind by a dead process must not block deploys forever.
+    if (holder === null && lockAgeMs(recoveryPath, now) < graceMs) return false;
+    rmSync(recoveryPath, { recursive: true, force: true });
+    return false;
+  };
+
+  const leaveRecovery = (): void => {
+    if (readLockOwner(recoveryPath)?.pid === pid) {
+      rmSync(recoveryPath, { recursive: true, force: true });
+    }
+  };
+
+  for (let attempt = 0; ; attempt += 1) {
+    const direct = claim();
+    if (direct !== null) return direct;
+
+    const owner = readLockOwner(lockPath);
+    if (owner !== null && owner.pid === pid) {
+      // Our own lock, seen again after a transient read-back failure or a displaced-and-restored
+      // lock: re-verify and continue rather than denying ourselves.
+      return makeLock();
+    }
+    if (owner !== null && isAlive(owner.pid)) {
+      throw new Error(
+        `Another deploy (pid ${String(owner.pid)} on ${owner.host ?? "this host"}) holds ${lockPath}.`,
+      );
+    }
+    const stale = owner !== null || lockAgeMs(lockPath, now) >= graceMs;
+    if (stale) {
+      options.onDetectStale?.(attempt);
+      if (enterRecovery()) {
+        try {
+          const stolen = stealLock();
+          if (stolen !== null) return stolen;
+        } finally {
+          leaveRecovery();
+        }
+      }
+    }
+
+    if (now() >= deadline) {
+      throw new Error(
+        owner === null
+          ? `${lockPath} is held but its owner file is not written yet.`
+          : `Could not acquire ${lockPath}; another deploy is recovering it.`,
+      );
+    }
+    sleepSync(retryDelayMs);
   }
 }
 
@@ -165,7 +455,7 @@ function isSlot(value: unknown): value is SlotName {
 }
 
 function recordResult(options: BrokerOptions, result: BrokerRebuildResult): void {
-  const historyDir = options.hostStateDir ?? options.brokerDir;
+  const historyDir = options.hostStateDir;
   mkdirSync(historyDir, { recursive: true });
   appendFileSync(join(historyDir, "broker-history.jsonl"), `${JSON.stringify(result)}\n`, "utf8");
   writeJsonAtomic(join(options.brokerDir, "rebuild-result.json"), result);
@@ -203,6 +493,12 @@ export async function processPendingRebuild(
     return null;
   }
 
+  if (typeof options.hostStateDir !== "string" || options.hostStateDir.trim() === "") {
+    throw new Error(
+      "hostStateDir is required: cooldown history must not fall back to the container-writable broker queue.",
+    );
+  }
+
   const now = options.now ?? Date.now;
   const runner = options.runner ?? defaultRunner();
   const containerName = options.containerName ?? "pi-phoenix";
@@ -211,7 +507,22 @@ export async function processPendingRebuild(
   const cooldownMs = options.cooldownMs ?? 60_000;
   const healthTimeoutMs = options.healthTimeoutMs ?? 45_000;
 
-  const requested = readRequest(requestPath);
+  let requested: string;
+  try {
+    requested = readRequest(requestPath);
+  } catch (error) {
+    // An oversized or unreadable request is refused, not processed, and the file is left alone
+    // so the owner can inspect it.
+    const res: BrokerRebuildResult = {
+      id: `rejected-${String(now())}`,
+      status: "rejected",
+      ref: "",
+      summary: `Request rejected: ${error instanceof Error ? error.message : String(error)}`,
+      completedAt: now(),
+    };
+    recordResult(options, res);
+    return res;
+  }
   if (requestDigest(requested) !== options.approval.digest) return null;
   let req: BrokerRebuildRequest;
   try {
@@ -269,7 +580,7 @@ export async function processPendingRebuild(
     return reject("Request rejected: stale request exceeded maxAgeMs.");
   }
 
-  const lastBuildAt = readLastSuccessTimestamp(options.hostStateDir ?? options.brokerDir);
+  const lastBuildAt = readLastSuccessTimestamp(options.hostStateDir);
   if (lastBuildAt > 0 && now() - lastBuildAt < cooldownMs) {
     return reject(`Request rejected: rebuild cooldown (${Math.round(cooldownMs / 1000)}s) active.`);
   }
@@ -330,8 +641,13 @@ export async function processPendingRebuild(
     );
   }
 
+  const composeFiles = options.composeFiles ?? composeFilesFromEnv();
   const compose = (...args: string[]) =>
-    runner.exec("docker", ["compose", ...args], options.repoRoot);
+    runner.exec(
+      "docker",
+      ["compose", ...composeFiles.flatMap((file) => ["-f", file]), ...args],
+      options.repoRoot,
+    );
   const bootstrap = (...args: string[]) =>
     readSlotResult(
       compose(
@@ -463,12 +779,12 @@ if (isMain) {
       }).trim();
       const hostStateDir = join(gitDir, "phoenix-broker");
       mkdirSync(hostStateDir, { recursive: true });
-      const lock = join(hostStateDir, "deploy-active");
-      try {
-        mkdirSync(lock);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        throw new Error(`Another deploy holds ${lock}.`, { cause: error });
+      const lock = acquireDeployLock(join(hostStateDir, "deploy-active"));
+      if (lock.recoveredStaleOwner !== null) {
+        const owner = lock.recoveredStaleOwner;
+        console.error(
+          `[deploy-broker] Recovered a stale deploy lock left by pid ${String(owner.pid)}.`,
+        );
       }
       let result: BrokerRebuildResult | null;
       try {
@@ -478,9 +794,10 @@ if (isMain) {
           hostStateDir,
           allowedRefs,
           approval,
+          composeFiles: composeFilesFromEnv(),
         });
       } finally {
-        rmdirSync(lock);
+        lock.release();
       }
       if (!result) {
         console.error("[deploy-broker] No pending request matches the approved ID and digest.");

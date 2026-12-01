@@ -34,7 +34,14 @@ export type DesktopRunner = (
   command: string,
   args: string[],
   env?: NodeJS.ProcessEnv,
+  /** Written to the child's stdin, which lets a secret stay out of `argv` (#108). */
+  stdin?: string,
 ) => Promise<DesktopRunResult>;
+
+/** A hung `xdotool`/`scrot` used to wedge the whole tool call; 30 s is generous for a keystroke. */
+export const RUN_TIMEOUT_MS = 30_000;
+/** Output beyond this is dropped: a runaway `--repeat` must not fill memory. */
+export const RUN_MAX_OUTPUT_BYTES = 1_048_576;
 
 export type DesktopStatus = {
   enabled: boolean;
@@ -73,8 +80,16 @@ export interface DesktopDeps {
   /** Runtime data dir — holds the action log and the generated VNC password file. */
   dataDir: string;
   run?: DesktopRunner;
-  /** Daemon launcher (Xvfb/fluxbox/x11vnc/browser). Injected in tests; real `spawn` otherwise. */
-  spawnDaemon?: (command: string, args: string[], env: NodeJS.ProcessEnv) => boolean;
+  /**
+   * Daemon launcher (Xvfb/xfwm4/xfce4-panel/x11vnc/browser). Injected in tests; real `spawn`
+   * otherwise. `logFile` receives the daemon's stderr — the directory must already exist (#108).
+   */
+  spawnDaemon?: (
+    command: string,
+    args: string[],
+    env: NodeJS.ProcessEnv,
+    logFile?: string,
+  ) => boolean;
   now?: () => Date;
   log?: (line: string) => void;
 }
@@ -113,23 +128,64 @@ const DOCK_ITEMS: ReadonlyArray<readonly string[]> = [
 const PANEL_CHANNEL = "xfce4-panel";
 const POLL_MS = 150;
 
-function defaultRunner(): DesktopRunner {
-  return (command, args, env) =>
+/** Keep at most `maxBytes` of collected output; the rest is dropped, not buffered. */
+function appendCapped(current: string, chunk: Buffer, maxBytes: number): string {
+  const remaining = maxBytes - current.length;
+  if (remaining <= 0) return current;
+  return current + chunk.subarray(0, remaining).toString("utf8");
+}
+
+/**
+ * `spawn`-based runner. The limits are parameters so a test can prove them without waiting 30 s.
+ */
+export function createDesktopRunner(
+  limits: { timeoutMs?: number; maxOutputBytes?: number } = {},
+): DesktopRunner {
+  const timeoutMs = limits.timeoutMs ?? RUN_TIMEOUT_MS;
+  const maxOutputBytes = limits.maxOutputBytes ?? RUN_MAX_OUTPUT_BYTES;
+  return (command, args, env, stdin) =>
     new Promise((resolve) => {
       const child = spawn(command, args, {
         env: { ...process.env, ...env },
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       });
       let stdout = "";
       let stderr = "";
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+      timer.unref();
       child.stdout?.on("data", (chunk: Buffer) => {
-        stdout += chunk.toString("utf8");
+        stdout = appendCapped(stdout, chunk, maxOutputBytes);
       });
       child.stderr?.on("data", (chunk: Buffer) => {
-        stderr += chunk.toString("utf8");
+        stderr = appendCapped(stderr, chunk, maxOutputBytes);
       });
-      child.on("error", (err) => resolve({ code: 127, stdout, stderr: `${stderr}${String(err)}` }));
-      child.on("close", (code) => resolve({ code: code ?? 0, stdout, stderr }));
+      if (stdin !== undefined) {
+        child.stdin?.on("error", () => {
+          // The child may exit before reading stdin; the exit code tells the story.
+        });
+        child.stdin?.end(stdin);
+      }
+      const finish = (result: DesktopRunResult) => {
+        clearTimeout(timer);
+        resolve(result);
+      };
+      child.on("error", (err) => finish({ code: 127, stdout, stderr: `${stderr}${String(err)}` }));
+      child.on("close", (code) =>
+        finish(
+          timedOut
+            ? {
+                code: 124,
+                stdout,
+                stderr:
+                  `${stderr}${command} timed out after ${String(timeoutMs)}ms and was killed`.trim(),
+              }
+            : { code: code ?? 0, stdout, stderr },
+        ),
+      );
     });
 }
 
@@ -165,6 +221,27 @@ function spawnDetached(
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * `xdotool key` arguments are keysym names and chords (`Return`, `ctrl+l`, `alt+Tab`). Anything
+ * else is not a keystroke, and a value starting with `-` would be parsed as an xdotool flag (#108).
+ *
+ * Digits are keysyms in their own right: `xdotool key 1` and `ctrl+1` are how a browser switches
+ * tabs, so a letters-only rule silently broke tab switching (review finding on #108).
+ */
+const KEYSYM_PART = /^(?:[A-Za-z][A-Za-z0-9_]{0,31}|[0-9]|0x[0-9a-fA-F]{1,4})$/;
+
+export function isValidKeysym(key: string): boolean {
+  if (key.length === 0 || key.length > 64) return false;
+  const parts = key.split("+");
+  if (parts.length > 4) return false;
+  return parts.every((part) => KEYSYM_PART.test(part));
+}
+
+/** Single-quote a value for `sh -c` (used only for the `script` wrapper, never for user input). */
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
 
 /** Where `.desktop` files live, most specific first (`~/.local/share` overrides the system list). */
 export function desktopApplicationDirs(home: string): string[] {
@@ -265,7 +342,7 @@ export function buildPanelSeedCommands(input: {
 }
 
 export function createDesktop(deps: DesktopDeps): Desktop {
-  const run = deps.run ?? defaultRunner();
+  const run = deps.run ?? createDesktopRunner();
   const spawnDaemon = deps.spawnDaemon ?? spawnDetached;
   const now = deps.now ?? (() => new Date());
   const log = deps.log ?? (() => {});
@@ -408,13 +485,38 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     return { ...env, DBUS_SESSION_BUS_ADDRESS: address };
   }
 
+  /**
+   * Write `x11vnc`'s password file without putting the password in `argv` (#108): `x11vnc
+   * -storepasswd pass file` is visible to every process that can read `/proc/<pid>/cmdline`.
+   * `-storepasswd <file>` prompts instead, and `script` gives it the pty it insists on, so the
+   * password arrives on stdin. If `script` is unavailable it falls back to `argv` and says so.
+   */
+  async function storeVncPassword(
+    password: string,
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ code: number; stderr: string }> {
+    const prompted = await run(
+      "script",
+      ["-qec", `x11vnc -storepasswd ${shellQuote(passFile)}`, "/dev/null"],
+      env,
+      // Password, verification, and the "Write password to …? [y]/n" confirmation.
+      `${password}\n${password}\ny\n`,
+    );
+    if (prompted.code === 0 && existsSync(passFile)) return prompted;
+    log(
+      `[desktop] prompting x11vnc for the password did not work (${prompted.stderr.trim() || `exit ${String(prompted.code)}`}); storing it from argv instead — it is briefly visible in /proc`,
+    );
+    return run("x11vnc", ["-storepasswd", password, passFile], env);
+  }
+
   async function ensurePasswordFile(config: DesktopConfig): Promise<string | null> {
     if (!config.vnc.enabled) return null;
     mkdirSync(stateDir, { recursive: true });
+    const env = { DISPLAY: desktopDisplay(config) };
     // An explicitly configured password always wins and is re-stored, so changing it in
     // phoenix.config.json takes effect on the next start rather than never.
     if (config.vnc.password !== undefined) {
-      const stored = await run("x11vnc", ["-storepasswd", config.vnc.password, passFile]);
+      const stored = await storeVncPassword(config.vnc.password, env);
       if (stored.code !== 0 || !existsSync(passFile)) {
         log(`[desktop] could not store the configured VNC password: ${stored.stderr.trim()}`);
         return null;
@@ -425,7 +527,7 @@ export function createDesktop(deps: DesktopDeps): Desktop {
       // text goes beside it: `x11vnc -storepasswd` is one-way, and a password nobody can read is a
       // lockout, not a credential.
       const password = randomPassword().slice(0, 8);
-      const stored = await run("x11vnc", ["-storepasswd", password, passFile]);
+      const stored = await storeVncPassword(password, env);
       if (stored.code !== 0 || !existsSync(passFile)) {
         log(`[desktop] could not generate a VNC password file: ${stored.stderr.trim()}`);
         return null;
@@ -451,6 +553,16 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     }
 
     const env = { DISPLAY: desktopDisplay(config) };
+    // `spawnDaemon(…, logFile)` opens `desktop/daemons.log` before any action is recorded, so a
+    // clean boot used to throw ENOENT here and the spawn failed silently (#108).
+    try {
+      mkdirSync(stateDir, { recursive: true });
+    } catch (err) {
+      return {
+        ...base,
+        reason: `desktop state directory ${stateDir} is not writable: ${String(err)}`,
+      };
+    }
     try {
       if (!config.persist) {
         // Disposable mode: no cookies, no logins, nothing to leak between tasks.
@@ -586,7 +698,11 @@ export function createDesktop(deps: DesktopDeps): Desktop {
     if (action.action === "stop") {
       await stop();
       record({ ts: now().toISOString(), action: "stop" });
-      return { ok: true, message: "desktop stopped (processes keep their own lifetime)" };
+      return {
+        ok: true,
+        message:
+          "desktop stopped: Xvfb, x11vnc, xfwm4, xfce4-panel and the session bus were signalled to exit; processes started by other means keep their own lifetime",
+      };
     }
     const current = await ensureStarted();
     if (!current.running) return { ok: false, message: current.reason ?? "desktop is not running" };
@@ -624,8 +740,11 @@ export function createDesktop(deps: DesktopDeps): Desktop {
       }
       case "type": {
         if (action.text === undefined) return { ok: false, message: "type needs text" };
-        const result = await run("xdotool", ["type", "--delay", "12", action.text], env);
-        record({ ts: stamp, action: "type", text: action.text, window });
+        // `--` ends xdotool's option parsing: text starting with `-` is typed, not read as a flag.
+        const result = await run("xdotool", ["type", "--delay", "12", "--", action.text], env);
+        // The action log says how much was typed, never what (#108): a password typed into a
+        // browser form must not be replayed from a JSONL file.
+        record({ ts: stamp, action: "type", textChars: action.text.length, window });
         await settle();
         return {
           ok: result.code === 0,
@@ -635,7 +754,13 @@ export function createDesktop(deps: DesktopDeps): Desktop {
       case "key": {
         if (action.key === undefined)
           return { ok: false, message: "key needs a keysym, e.g. Return or ctrl+l" };
-        const result = await run("xdotool", ["key", action.key], env);
+        if (!isValidKeysym(action.key)) {
+          return {
+            ok: false,
+            message: `key must be keysym names or chords (e.g. Return, ctrl+l), got ${JSON.stringify(action.key.slice(0, 40))}`,
+          };
+        }
+        const result = await run("xdotool", ["key", "--", action.key], env);
         record({ ts: stamp, action: "key", key: action.key, window });
         await settle();
         return { ok: result.code === 0, message: result.stderr.trim() || `pressed ${action.key}` };
