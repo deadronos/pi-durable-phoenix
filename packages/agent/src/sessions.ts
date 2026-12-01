@@ -41,6 +41,8 @@ import {
   WORKER_SESSION_KEY,
 } from "@pi-phoenix/core";
 
+import { controlUiInputEntry } from "./control-ui-provenance.ts";
+
 /** Tools a subagent must never hold: only `main` may deploy or restart the container. */
 export const SUBAGENT_FORBIDDEN_TOOLS = [
   "phoenix_request_swap",
@@ -104,7 +106,7 @@ export interface SubagentTaskDeps {
 
 type SubagentCheckpoint = { phase: "run" } | { phase: "afterRun"; key: string };
 
-function usageTotals(
+export function usageTotals(
   usage:
     | {
         models?: Record<string, { totalTokens?: number; cost?: { total?: number } }>;
@@ -145,6 +147,7 @@ function reportSubmission(report: SubagentReport): SubmissionDraft {
     type: "input",
     content: `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`,
     requestId: `report:${report.id}`,
+    entry: controlUiInputEntry("subagent"),
     whenBusy: "followUp",
   };
 }
@@ -253,6 +256,7 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             type: "input",
             content: record.task,
             requestId: `subagent:${record.key}:${taskId}:${String(record.turns)}`,
+            entry: controlUiInputEntry("subagent"),
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key: runKey },
           });

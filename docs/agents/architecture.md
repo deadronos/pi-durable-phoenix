@@ -7,7 +7,7 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
 - `packages/core` (`@pi-phoenix/core`) — shared message-content readers (`content.ts`: `textOf`/`thinkingOf`, one place for the `thinking`/`redacted` shape), shared config (`phoenix.config.json`), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers, SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
 - `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter, commands (`/status`, `/deploy`, `/persona`, `/cron`, `/heartbeat`, `/memory`, `/plugins`, `/mcp`, `/config`, `/roles`, `/allow`, `/revoke`, `/steer`, `/abort`, `/compact`, `/reset`), inline approval buttons, a `Hot zone: N module(s)` line in `/status`, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
 - `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
-- `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with the API surface unchanged. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
+- `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
 
 ## Blue/Green Slot Layout
 
@@ -21,7 +21,7 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 - Self-edits target the **inactive staging slot**; `phoenix_preflight` runs `pnpm -r typecheck`, `pnpm exec oxlint packages`, and `pnpm exec oxfmt --check packages` before `phoenix_request_swap`.
 - A candidate that fails before its first healthy heartbeat rolls back to `lastKnownGoodSlot` and writes `rollback-notice.json`. A stale heartbeat from an established slot triggers a restart. Readiness requires a fresh heartbeat from the live child in the current slot and generation.
 
-## Control UI Shell (Phase A: Operational Dashboard)
+## Control UI
 
 The watchdog dashboard evolved from a single HTML render into a split, dependency-free control shell. The design ([docs/superpowers/specs/2026-11-30-control-ui-design.md](../superpowers/specs/2026-11-30-control-ui-design.md)) preserves all existing features and adds persistent navigation, collapse controls, and browser-only preferences without a frontend build step.
 
@@ -32,6 +32,7 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 - **`dashboard-ui-shell.ts`** — Navigation HTML, persistent layout regions (primary rail, context rail, main workspace, runtime inspector), collapse controls, and restore entry points. The shell renders only once per page load.
 - **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, modal narrow-view drawers/sheets), theme tokens (Ember warm/neutral default, Bone light, Graphite low-chroma dark, AA-contrast accent ink), semantic status colors, motion and reduced-motion support.
 - **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state.
+- **`dashboard-ui-sessions.ts`** — Sessions search, details, transcript pagination, and reconnect state.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
 
 The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
@@ -56,24 +57,35 @@ Runtime and session state **never** live in browser storage. All durable state r
 - **Runtime:** Blue/Green management via swap/restart/rollback actions (require explicit confirm), OpenCode auth and model selection, runtime config editor (`phoenix.config.json` with hot-reload), live watchdog and agent logs, and last crash log (if present).
 - **Settings:** Appearance (theme and reduced-motion preference), workspace mode, and chat behavior defaults (browser preferences only).
 
-**Phase B routes** (not yet implemented):
+**Phase B live route**
 
-- **Chat:** Requires a loopback-only agent adapter to expose session transcript and live state through new `/api/chat/*` endpoints. Browser input would be a Pi Durable task, not an HTTP promise. Shared Main maps to the existing `agent:main:main` conversation.
-- **Sessions:** Requires the phase-b adapter to project searchable Pi Durable `SessionsDoc` entries with parent/worker relationships, usage, and read-only state.
+- **Sessions** shows searchable Phoenix sessions with parent and worker relationships, lifecycle state,
+  model, usage and budgets, and a paged transcript. The selected session streams read-only updates.
+  Chat and its browser-originated actions remain part of Phase C.
 
-**Phase C routes** (not yet implemented):
+### Session Read API
 
-- **Automations:** Durable cron, heartbeat, wake-ups, boot notices. Requires phase-c mutations through the loopback adapter.
-- **Durable actions:** Steer, cancel, compact, approval resolution. All sent through the agent adapter and admitted as Pi Durable tasks with stable IDs.
+The agent starts a Unix HTTP listener at `<dataDir>/phoenix-control.sock` with mode `0600`.
+Watchdog and the agent share an OS user in the deployment. The watchdog uses the existing dashboard
+host allowlist and authentication for all four routes, including SSE. It forwards only the request
+fields shown here and does not forward the dashboard token or upstream response headers.
 
-### Unavailable in Phase A
+| Dashboard GET                                     | Agent GET                             | Accepted query fields |
+| ------------------------------------------------- | ------------------------------------- | --------------------- |
+| `/api/control/v1/capabilities`                    | `/v1/capabilities`                    | —                     |
+| `/api/control/v1/sessions`                        | `/v1/sessions`                        | —                     |
+| `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before`     |
+| `/api/control/v1/events`                          | `/v1/events`                          | `session`             |
 
-- **Transcript and session history:** No loopback agent adapter yet. Chat and Sessions show "unavailable" and explain the missing capability; the UI does not simulate a conversation.
-- **Browser-originated prompts:** Phase C will add this as a durable Pi Durable task with request ID and SSE invalidation.
-- **Model reasoning in browser:** Reasoning display is opt-in future work (issue #23). Reasoning text is available in `LiveState.generation.message` but is redacted at delivery so the browser does not receive it even to hide it in CSS.
-- **Pi Durable session adapter:** Phase B; blocked on loopback endpoint design and integration testing.
-- **Dashboard-side output redaction:** Watchdog responses (recentLogs, lastCrashLog, config, audit) are delivered directly without redaction. Redaction is a Telegram concern (channel-telegram layer).
-- **Resizable regions:** Not implemented. Layout and Overview panel collapse is implemented; drag resizing remains deferred.
+The proxy's shared protocol helpers use no package dependencies at runtime. Only the agent reads
+Pi Durable. It resolves public keys against `SessionsDoc` before reading a conversation and applies
+secret redaction before serialization. See [sessions.md](sessions.md) for the read model.
+
+The SSE stream emits `snapshot`, `session`, and `transcript` events and sends heartbeat comments every
+15 seconds. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When
+an agent stops, the proxy closes the stale stream and the Sessions view keeps the last valid
+projection in memory while it reconnects. A missing socket returns HTTP 503. Existing dashboard
+endpoints, including the independent operational SSE stream, continue to serve.
 
 ### Runtime Behavior During Watchdog Operations
 

@@ -82,6 +82,8 @@ import {
 import { createBootNoticeTask, importBootNotice, type BootNotice } from "./boot-notices.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { createExecutionEnvironments } from "./execution-env.ts";
+import { createControlUiProjection } from "./control-ui-projection.ts";
+import { controlUiPromptEntry } from "./control-ui-provenance.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
@@ -139,7 +141,7 @@ export interface PromptOptions {
   onProgress?: (statusText: string) => void;
 }
 
-export interface PhoenixRuntime {
+export interface PhoenixRuntime extends ReturnType<typeof createControlUiProjection> {
   readonly harness: Harness;
   readonly root: Conversation;
   readonly config: AgentConfig;
@@ -861,6 +863,7 @@ export async function createPhoenixRuntime(
           type: "input",
           content,
           requestId: promptOptions?.requestId,
+          entry: controlUiPromptEntry(promptOptions?.requestId),
           whenBusy: promptOptions?.whenBusy ?? "followUp",
         },
         BACKGROUND_CONTEXT,
@@ -908,6 +911,7 @@ export async function createPhoenixRuntime(
   };
 
   return {
+    ...createControlUiProjection(harness, sessionManager),
     harness,
     root,
     config,

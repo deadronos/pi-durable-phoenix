@@ -7,6 +7,7 @@ import {
   TelegramDeliveryQueue,
 } from "@pi-phoenix/channel-telegram";
 import { loadAgentConfig, redactText, SWAP_EXIT_CODE } from "@pi-phoenix/core";
+import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui-adapter.ts";
 import { createPhoenixRuntime } from "./runtime.ts";
 
 async function main(): Promise<void> {
@@ -17,6 +18,7 @@ async function main(): Promise<void> {
     : new TelegramDeliveryQueue(join(config.dataDir, "telegram.sqlite"));
   let shuttingDown = false;
   let telegram: TelegramBridge | undefined;
+  let controlUi: ControlUiAdapter | undefined;
   let runtime: Awaited<ReturnType<typeof createPhoenixRuntime>> | undefined;
 
   const shutdown = async (exitCode: number) => {
@@ -35,8 +37,12 @@ async function main(): Promise<void> {
       try {
         await telegram?.stop();
       } finally {
-        await runtime?.close();
-        delivery?.close();
+        try {
+          await controlUi?.stop();
+        } finally {
+          await runtime?.close();
+          delivery?.close();
+        }
       }
     } finally {
       clearTimeout(forceExitTimer);
@@ -64,6 +70,15 @@ async function main(): Promise<void> {
       }, 350);
     },
   });
+
+  controlUi = createControlUiAdapter(runtime);
+  try {
+    await controlUi.start();
+  } catch (cause) {
+    await runtime.close();
+    delivery?.close();
+    throw new Error("Agent control UI adapter failed to start", { cause });
+  }
 
   process.on("SIGINT", () => {
     void shutdown(0);

@@ -20,6 +20,8 @@ import {
   type PhoenixConfigStore,
 } from "@pi-phoenix/core";
 
+import { controlUiInputEntry } from "./control-ui-provenance.ts";
+
 export type CronJobRecord = {
   id: string;
   name: string;
@@ -343,6 +345,7 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
             type: "input",
             content: promptToSend,
             requestId: `cron:${job.id}:${runAt}`,
+            entry: controlUiInputEntry("cron"),
             whenBusy: "followUp",
             notify: { taskId: runtime.taskId, key },
           });

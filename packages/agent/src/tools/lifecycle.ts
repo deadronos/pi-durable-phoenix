@@ -30,6 +30,7 @@ import {
   type RebuildRequest,
   type RestartFlagPayload,
   type SlotName,
+  UserConversationsDoc,
   type WakeupNotice,
   writeJsonAtomic,
 } from "@pi-phoenix/core";
@@ -788,6 +789,20 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           const roleDoc = await api.snapshot(ConversationRoleDoc, api.conversationId, context);
           const role =
             roleDoc?.role ?? (api.conversationId === ROOT_CONVERSATION_ID ? "owner" : "guest");
+
+          // A separate Telegram conversation cannot participate in the owner's shared sessions.
+          if (
+            role === "owner" &&
+            api.conversationId !== ROOT_CONVERSATION_ID &&
+            (call.name === "phoenix_sessions" || call.name.startsWith("subagent_"))
+          ) {
+            const users = await api.snapshot(UserConversationsDoc, context);
+            if (Object.values(users?.byUserId ?? {}).includes(api.conversationId)) {
+              return {
+                block: "Shared Phoenix sessions are scoped to the primary owner conversation.",
+              };
+            }
+          }
 
           const rawPath =
             typeof (call.arguments as { path?: unknown }).path === "string"

@@ -1,0 +1,97 @@
+import type { SessionKind, SessionModelRef, SessionPhase, SessionState } from "./sessions.ts";
+
+export const CONTROL_UI_TRANSCRIPT_LIMIT = 50;
+export const CONTROL_UI_SOCKET_NAME = "phoenix-control.sock";
+
+export type ControlUiCapabilities = {
+  sessionsRead: boolean;
+  transcriptRead: boolean;
+  events: boolean;
+  prompts: boolean;
+  steer: boolean;
+  cancel: boolean;
+  compact: boolean;
+  approvals: boolean;
+};
+
+export type ControlUiSession = {
+  key: string;
+  parentKey: string | null;
+  kind: SessionKind;
+  state: SessionState;
+  phase: SessionPhase;
+  title: string;
+  model: SessionModelRef | null;
+  createdAt: number;
+  updatedAt: number;
+  lastSummary: string | null;
+  lastError: string | null;
+  lastCompactedAt: number | null;
+  usedTokens: number;
+  costUsd: number;
+  costKnown: boolean;
+  turns: number;
+  budgetTokens: number | null;
+  usdBudget: number | null;
+  maxTurns: number | null;
+};
+
+export type ControlUiTranscriptEntry = {
+  id: string;
+  role: "user" | "assistant" | "tool" | "system";
+  text: string;
+  source: "browser" | "telegram" | "cron" | "subagent" | "unknown";
+  timestamp?: number;
+  toolName?: string;
+};
+
+export type ControlUiTranscriptPage = {
+  entries: ControlUiTranscriptEntry[];
+  nextBefore: string | null;
+};
+
+export type ControlUiSessionSnapshot = { sessions: ControlUiSession[] };
+
+export type ControlUiTranscriptRequest = { limit?: number; before?: string };
+
+export function normalizeControlUiTranscriptRequest(value?: unknown): {
+  limit: number;
+  before: string | undefined;
+} {
+  const request =
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const { limit, before } = request;
+  return {
+    limit:
+      typeof limit === "number" && Number.isFinite(limit)
+        ? Math.min(CONTROL_UI_TRANSCRIPT_LIMIT, Math.max(1, Math.trunc(limit)))
+        : CONTROL_UI_TRANSCRIPT_LIMIT,
+    before:
+      typeof before === "string" &&
+      /^[1-9]\d{0,15}$/.test(before) &&
+      Number.isSafeInteger(Number(before))
+        ? before
+        : undefined,
+  };
+}
+
+// A stored subagent slug can include the "subagent-" prefix and a legacy deduplication
+// suffix on top of a user-supplied slug. Allow these persisted keys as well.
+export function isControlUiSessionKey(key: string): boolean {
+  return /^agent:[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9-]{0,71}$/.test(key);
+}
+
+export type ControlUiLive = {
+  status: "idle" | "running" | "waiting" | "retrying" | "compacting" | "approval";
+  turn?: number;
+  attempt?: number;
+  retryAt?: number;
+  error?: string;
+  tools: {
+    name: string;
+    status: "pending" | "running" | "sleeping" | "waiting" | "done";
+    droppedLines?: number;
+  }[];
+};
+
+export type ControlUiSessionEvent = { key: string; live: ControlUiLive };

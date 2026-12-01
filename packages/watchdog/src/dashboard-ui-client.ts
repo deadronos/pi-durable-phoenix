@@ -1,3 +1,5 @@
+import { renderDashboardSessionsClient } from "./dashboard-ui-sessions.ts";
+
 export function renderDashboardClient(): string {
   return `      const PREFERENCE_STORAGE_KEY = "phoenix_control_ui_preferences_v1";
       const PREFERENCE_VERSION = 1;
@@ -486,6 +488,7 @@ export function renderDashboardClient(): string {
             link.removeAttribute("aria-current");
           }
         }
+        void sessionsView.setActive(route === "sessions");
       }
 
       for (const control of document.querySelectorAll("[data-collapse-region]")) {
@@ -526,11 +529,6 @@ export function renderDashboardClient(): string {
       });
 
       applyPreferences();
-      setRoute(
-        window.location.hash.replace(/^#route-/, "") ||
-          preferences.chatDefaults.defaultLanding ||
-          "overview",
-      );
       savePreferences();
 
       const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
@@ -540,7 +538,8 @@ export function renderDashboardClient(): string {
         if (fromUrl && fromUrl.trim()) {
           sessionStorage.setItem(TOKEN_STORAGE_KEY, fromUrl.trim());
           params.delete("token");
-          const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "");
+          const clean = window.location.pathname + (params.toString() ? "?" + params.toString() : "") +
+            window.location.hash;
           window.history.replaceState({}, "", clean);
           return fromUrl.trim();
         }
@@ -1292,6 +1291,7 @@ export function renderDashboardClient(): string {
         sessionStorage.setItem(TOKEN_STORAGE_KEY, val);
         input.value = "";
         if (authBanner) authBanner.hidden = true;
+        void sessionsView.refresh();
         void bootstrap();
       });
 
@@ -1355,5 +1355,11 @@ export function renderDashboardClient(): string {
         });
       }
 
+${renderDashboardSessionsClient()}      const sessionsView = createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv });
+      setRoute(
+        window.location.hash.replace(/^#route-/, "") ||
+          preferences.chatDefaults.defaultLanding ||
+          "overview",
+      );
       void bootstrap();`;
 }

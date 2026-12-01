@@ -61,6 +61,30 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 
 `ensureMain()` records the root conversation as `agent:main:main` at boot.
 
+## Control UI read projection
+
+The Sessions page projects main and stored Phoenix session rows using the same lifecycle state and
+phase normalization as the runtime. It exposes public session keys and parent keys, model, timestamps,
+summary, failure, accounting and budget fields. The structured response omits internal conversation
+and task IDs and raw model records. A stable public alias replaces a stored key when it contains a
+recognizable secret or is unsafe to route. Unknown keys and missing conversations return HTTP 404.
+The view shows turn accounting for workers and tasks.
+
+The dashboard reads the primary owner conversation and shared delegation records. Separate Telegram
+user conversations stay outside that registry. Agent tools that access shared sessions require the
+owner role and reject calls from separate Telegram conversations. Telegram operators with the owner
+role can still use
+`/agents` and `/agent`. A message explicitly steered through `/agent` becomes part of that worker's
+shared transcript. Older delegation rows can also predate the model-tool restriction.
+
+Transcript pages contain up to 50 entries in conversation order. Use the preceding page's
+`nextBefore` value to request older messages. The cursor is an exclusive entry position within the
+selected conversation. The projection redacts text before bounding it and emits channel labels
+such as Telegram, cron or subagent when attribution is available. Legacy messages can have unknown
+provenance. Live events show activity and tool state. Committed transcript entries carry the redacted
+output. Browser prompt, steer, cancel,
+compact and approval capabilities are disabled.
+
 ## Operations (P1)
 
 | tool               | command                  | behaviour                                                                    |
@@ -140,8 +164,8 @@ finishes mid-turn keeps `state: running` until the turn ends, holding the stagin
 measured at ~90 s between the answer being committed and the session row being written. This is a
 scheduling property, not a deadlock:
 
-- `SessionRecord.phase` makes it visible: `awaiting-run` (submitted, waiting for its turn) or
-  `queued` (refused the staging lease). `/agents` renders `running (awaiting-run)`.
+- `SessionRecord.phase` reports `awaiting-run` while a busy session is parked. The phase
+  clears when the session settles. A worker refused the staging lease reports `state: waiting`.
 - Because the lease is held across that window, a second worker waits. When a holder is wedged or
   dead, clear it explicitly: `subagent_lease_break` tool, or `/agents lease` to inspect and
   `/agents lease --break` to release. The previous holder gets `lastError = "staging lease

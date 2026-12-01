@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { describe, it } from "node:test";
+import { describe, it, type TestContext } from "node:test";
 import { createDashboardServer } from "../src/dashboard.ts";
 import { getWatchdogPaths } from "../src/state.ts";
 import { type WatchdogSnapshot, WatchdogSupervisor } from "../src/watchdog.ts";
@@ -328,5 +329,126 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       await supervisor.stop();
       rmSync(runtimeDir, { recursive: true, force: true });
     }
+  });
+});
+
+function controlProxyFixture(t: TestContext) {
+  const runtimeDir = mkdtempSync(join(tmpdir(), "phx-"));
+  const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+  const dashboard = createDashboardServer(supervisor, {
+    authToken: "control-test-token",
+    maxSseClients: 1,
+    port: 0,
+  });
+  const { dataDir } = supervisor.paths;
+  mkdirSync(dataDir, { recursive: true });
+  t.after(async () => {
+    try {
+      await dashboard.stop();
+    } finally {
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+  return { dashboard, socketPath: join(dataDir, "phoenix-control.sock") };
+}
+
+async function listenOnSocket(server: Server, socketPath: string): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, resolve);
+  });
+}
+
+async function closeSocketServer(server: Server): Promise<void> {
+  if (!server.listening) return;
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+}
+
+describe("Watchdog control UI proxy", () => {
+  it("authenticates, sanitizes and allowlists every agent request", async (t) => {
+    const { dashboard, socketPath } = controlProxyFixture(t);
+    const requests: string[] = [];
+    const agent = createServer((req, res) => {
+      requests.push(req.url ?? "");
+      assert.equal(req.headers.authorization, undefined);
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "set-cookie": "unexpected=1",
+        "x-internal-path": socketPath,
+      });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await listenOnSocket(agent, socketPath);
+    t.after(() => closeSocketServer(agent));
+    const { host, port } = await dashboard.start();
+    const base = `http://${host}:${port}/api/control/v1`;
+    const headers = { authorization: "Bearer control-test-token" };
+    const transcript = "/sessions/agent%3Amain%3Amain/transcript";
+
+    assert.equal((await fetch(base + "/sessions")).status, 401);
+    assert.equal((await fetch(base + "/private", { headers })).status, 404);
+    assert.equal((await fetch(base + "/sessions/%2Fprivate/transcript", { headers })).status, 404);
+    assert.equal((await fetch(base + "/sessions/12/transcript", { headers })).status, 404);
+    assert.equal(
+      (await fetch(base + "/sessions/agent:main:main/transcript", { headers })).status,
+      404,
+    );
+    assert.equal((await fetch(base + "/sessions", { headers, method: "POST" })).status, 405);
+    assert.deepEqual(requests, []);
+
+    const allowed = await fetch(
+      base + transcript + "?limit=10000&before=42&token=control-test-token&redirect=/private",
+    );
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(await allowed.json(), { ok: true });
+    assert.equal(allowed.headers.get("set-cookie"), null);
+    assert.equal(allowed.headers.get("x-internal-path"), null);
+    assert.match(allowed.headers.get("cache-control") ?? "", /no-store/);
+    const malformed = await fetch(base + transcript + "?limit=-9&before=../../private", {
+      headers,
+    });
+    assert.equal(malformed.status, 200);
+    await malformed.text();
+    assert.deepEqual(requests, [
+      "/v1" + transcript + "?limit=50&before=42",
+      "/v1" + transcript + "?limit=1",
+    ]);
+  });
+
+  it("ends stale agent streams and accepts a fresh stream after restart", async (t) => {
+    const { dashboard, socketPath } = controlProxyFixture(t);
+    const { host, port } = await dashboard.start();
+    const url = `http://${host}:${port}/api/control/v1/events?session=agent%3Amain%3Amain&token=control-test-token`;
+    const signal = AbortSignal.timeout(4_000);
+    const missing = await fetch(url, { signal });
+    assert.equal(missing.status, 503);
+    assert.deepEqual(await missing.json(), { error: "Agent control adapter unavailable" });
+
+    const serve = async (label: string) => {
+      const agent = createServer((req, res) => {
+        assert.equal(req.url, "/v1/events?session=agent%3Amain%3Amain");
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`event: snapshot\ndata: ${label}\n\n`);
+      });
+      await listenOnSocket(agent, socketPath);
+      t.after(() => closeSocketServer(agent));
+      return agent;
+    };
+    const original = await serve("original");
+    const initial = await fetch(url, { signal });
+    assert.equal(initial.status, 200);
+    const reader = initial.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /data: original/);
+    assert.equal((await fetch(url, { signal })).status, 503);
+    await closeSocketServer(original);
+    await assert.rejects(reader.read(), (error: Error) => error.name === "TypeError");
+
+    await serve("replacement");
+    const replacement = await fetch(url, { signal });
+    assert.equal(replacement.status, 200);
+    const next = replacement.body!.getReader();
+    assert.match(new TextDecoder().decode((await next.read()).value), /data: replacement/);
+    await next.cancel();
   });
 });

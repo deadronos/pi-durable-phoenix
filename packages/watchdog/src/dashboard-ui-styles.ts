@@ -381,6 +381,90 @@ export function renderDashboardStyles(): string {
         resize: vertical;
       }
 
+      .sessions-layout {
+        display: grid;
+        gap: 1.25rem;
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .session-list,
+      .session-transcript {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+      }
+
+      .session-list li + li,
+      .session-transcript li + li {
+        margin-top: 0.45rem;
+      }
+
+      .session-list button {
+        width: 100%;
+        text-align: left;
+        overflow-wrap: anywhere;
+      }
+
+      .session-list button span {
+        display: block;
+        font-weight: 400;
+      }
+
+      .session-list button[aria-pressed="true"] {
+        border-color: var(--blue);
+        color: var(--blue);
+      }
+
+      .session-detail {
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      .session-detail .card-header {
+        flex-wrap: wrap;
+        gap: 0.45rem;
+      }
+
+      .session-status {
+        margin: 0.6rem 0;
+      }
+
+      .session-status:empty {
+        display: none;
+      }
+
+      .session-transcript-section {
+        border-top: 1px solid var(--border);
+        padding-top: 0.85rem;
+        margin-top: 1rem;
+      }
+
+      .session-transcript li {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 0.65rem 0.85rem;
+      }
+
+      .session-output {
+        margin: 0.3rem 0 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      @media (min-width: 900px) {
+        .sessions-layout {
+          grid-template-columns: minmax(12rem, 0.85fr) minmax(0, 2fr);
+        }
+
+        .session-list {
+          max-height: 65vh;
+          overflow: auto;
+          padding: 4px;
+          margin: -4px;
+        }
+      }
+
       dialog:modal {
         overscroll-behavior: contain;
         border: 1px solid var(--border);
