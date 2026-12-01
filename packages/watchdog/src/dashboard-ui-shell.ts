@@ -1,37 +1,43 @@
 export function renderDashboardShell(): string {
-  return `<div class="control-ui-shell" data-workspace-mode="expanded">
+  return `<div class="control-ui-shell" id="control-ui-shell" data-workspace-mode="expanded" data-theme="ember" data-collapsed-regions="">
     <aside class="primary-rail" id="primary-rail" aria-label="Primary navigation">
-      <a class="shell-brand" href="/" aria-label="Phoenix overview">pi-phoenix</a>
+      <a class="shell-brand" href="#route-overview" data-route="overview" aria-label="Phoenix overview" aria-current="page">pi-phoenix</a>
       <nav id="primary-navigation" aria-label="Workspaces">
-        <button type="button" data-route="overview">Overview</button>
-        <button type="button" data-route="chat">Chat</button>
-        <button type="button" data-route="sessions">Sessions</button>
-        <button type="button" data-route="automations">Automations</button>
-        <button type="button" data-route="runtime">Runtime</button>
-        <button type="button" data-route="settings">Settings</button>
+        <a href="#route-overview" data-route="overview" aria-current="page">Overview</a>
+        <a href="#route-chat" data-route="chat">Chat</a>
+        <a href="#route-sessions" data-route="sessions">Sessions</a>
+        <a href="#route-automations" data-route="automations">Automations</a>
+        <a href="#route-runtime" data-route="runtime">Runtime</a>
+        <a href="#route-settings" data-route="settings">Settings</a>
       </nav>
     </aside>
 
     <div class="control-ui-workspace">
       <div class="workspace-toolbar" id="workspace-controls" aria-label="Workspace controls">
         <div class="control-group" aria-label="Rail visibility">
-          <button type="button" aria-controls="primary-rail" aria-expanded="true">Navigation</button>
-          <button type="button" aria-controls="context-rail" aria-expanded="true">Context</button>
-          <button type="button" aria-controls="runtime-inspector" aria-expanded="true">Inspector</button>
+          <button type="button" data-collapse-region="primary-rail" aria-controls="primary-rail" aria-expanded="true">Navigation</button>
+          <button type="button" data-collapse-region="context-rail" aria-controls="context-rail" aria-expanded="true">Context</button>
+          <button type="button" data-collapse-region="runtime-inspector" aria-controls="runtime-inspector" aria-expanded="true">Inspector</button>
+        </div>
+        <div class="control-group region-restore-controls" aria-label="Restore collapsed regions">
+          <button type="button" data-restore-region="primary-rail" aria-controls="primary-rail" aria-expanded="false" hidden>Restore navigation</button>
+          <button type="button" data-restore-region="context-rail" aria-controls="context-rail" aria-expanded="false" hidden>Restore context</button>
+          <button type="button" data-restore-region="runtime-inspector" aria-controls="runtime-inspector" aria-expanded="false" hidden>Restore inspector</button>
         </div>
         <div class="control-group" id="workspace-mode-controls" aria-label="Workspace mode">
-          <button type="button" data-workspace-mode="expanded">Expanded</button>
-          <button type="button" data-workspace-mode="compact">Compact</button>
-          <button type="button" data-workspace-mode="focus">Focus</button>
+          <button type="button" data-workspace-mode="expanded" aria-controls="control-ui-shell" aria-pressed="true">Expanded</button>
+          <button type="button" data-workspace-mode="compact" aria-controls="control-ui-shell" aria-pressed="false">Compact</button>
+          <button type="button" data-workspace-mode="focus" aria-controls="control-ui-shell" aria-pressed="false">Focus</button>
         </div>
         <div class="control-group" id="theme-controls" aria-label="Theme">
-          <button type="button" data-theme="ember">Ember</button>
-          <button type="button" data-theme="bone">Bone</button>
-          <button type="button" data-theme="graphite">Graphite</button>
+          <button type="button" data-theme="ember" aria-controls="control-ui-shell" aria-pressed="true">Ember</button>
+          <button type="button" data-theme="bone" aria-controls="control-ui-shell" aria-pressed="false">Bone</button>
+          <button type="button" data-theme="graphite" aria-controls="control-ui-shell" aria-pressed="false">Graphite</button>
         </div>
       </div>
 
-      <main class="container">
+      <main class="workspace-main">
+      <section class="route-view container" id="route-overview" data-route-view="overview" aria-label="Overview">
       <header>
         <div class="brand">
           <h1>pi-phoenix</h1>
@@ -177,6 +183,32 @@ export function renderDashboardShell(): string {
           <span class="muted">runtime/data/last-crash.log</span>
         </div>
         <pre class="logs crash" id="crash-view"></pre>
+      </section>
+      </section>
+
+      <section class="route-view container" id="route-chat" data-route-view="chat" aria-label="Chat" hidden>
+        <header><div class="brand"><h1>Chat</h1></div></header>
+        <section class="card"><p class="muted">Chat is available when the agent adapter is connected.</p></section>
+      </section>
+
+      <section class="route-view container" id="route-sessions" data-route-view="sessions" aria-label="Sessions" hidden>
+        <header><div class="brand"><h1>Sessions</h1></div></header>
+        <section class="card"><p class="muted">Session management is available from this workspace.</p></section>
+      </section>
+
+      <section class="route-view container" id="route-automations" data-route-view="automations" aria-label="Automations" hidden>
+        <header><div class="brand"><h1>Automations</h1></div></header>
+        <section class="card"><p class="muted">Automation details are available from this workspace.</p></section>
+      </section>
+
+      <section class="route-view container" id="route-runtime" data-route-view="runtime" aria-label="Runtime" hidden>
+        <header><div class="brand"><h1>Runtime</h1></div></header>
+        <section class="card"><p class="muted">Runtime controls are available on the Overview workspace.</p></section>
+      </section>
+
+      <section class="route-view container" id="route-settings" data-route-view="settings" aria-label="Settings" hidden>
+        <header><div class="brand"><h1>Settings</h1></div></header>
+        <section class="card"><p class="muted">Choose a workspace mode and color theme from the toolbar.</p></section>
       </section>
       </main>
     </div>

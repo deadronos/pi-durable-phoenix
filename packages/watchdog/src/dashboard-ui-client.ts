@@ -1,5 +1,171 @@
 export function renderDashboardClient(): string {
-  return `      const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
+  return `      const PREFERENCE_STORAGE_KEY = "phoenix_control_ui_preferences_v1";
+      const PREFERENCE_VERSION = 1;
+      const WORKSPACE_MODES = ["expanded", "compact", "focus"];
+      const THEMES = ["ember", "bone", "graphite"];
+      const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+      const ROUTES = ["overview", "chat", "sessions", "automations", "runtime", "settings"];
+
+      function defaultPreferences() {
+        return {
+          version: PREFERENCE_VERSION,
+          theme: "ember",
+          mode: "expanded",
+          collapsedRegions: [],
+          collapsedPanels: [],
+        };
+      }
+
+      function normalizedStrings(value) {
+        if (!Array.isArray(value)) return [];
+        return Array.from(new Set(value.filter((item) => typeof item === "string")));
+      }
+
+      function loadPreferences() {
+        const defaults = defaultPreferences();
+        try {
+          const stored = localStorage.getItem(PREFERENCE_STORAGE_KEY);
+          if (!stored) return defaults;
+          const parsed = JSON.parse(stored);
+          if (!parsed || typeof parsed !== "object" || parsed.version !== PREFERENCE_VERSION) {
+            return defaults;
+          }
+          return {
+            version: PREFERENCE_VERSION,
+            theme: THEMES.includes(parsed.theme) ? parsed.theme : defaults.theme,
+            mode: WORKSPACE_MODES.includes(parsed.mode) ? parsed.mode : defaults.mode,
+            collapsedRegions: normalizedStrings(parsed.collapsedRegions).filter((region) =>
+              COLLAPSIBLE_REGIONS.includes(region),
+            ),
+            collapsedPanels: normalizedStrings(parsed.collapsedPanels),
+          };
+        } catch {
+          return defaults;
+        }
+      }
+
+      let preferences = loadPreferences();
+
+      function savePreferences() {
+        try {
+          localStorage.setItem(PREFERENCE_STORAGE_KEY, JSON.stringify(preferences));
+        } catch {
+          // The active controls still work when browser storage is unavailable.
+        }
+      }
+
+      function applyPreferences() {
+        const shell = document.getElementById("control-ui-shell");
+        if (!shell) return;
+        document.documentElement.dataset.theme = preferences.theme;
+        shell.dataset.theme = preferences.theme;
+        shell.dataset.workspaceMode = preferences.mode;
+        shell.dataset.collapsedRegions = preferences.collapsedRegions.join(" ");
+
+        for (const mode of WORKSPACE_MODES) {
+          for (const control of document.querySelectorAll('#workspace-mode-controls [data-workspace-mode="' + mode + '"]')) {
+            control.setAttribute("aria-pressed", String(preferences.mode === mode));
+          }
+        }
+
+        for (const theme of THEMES) {
+          for (const control of document.querySelectorAll('#theme-controls [data-theme="' + theme + '"]')) {
+            control.setAttribute("aria-pressed", String(preferences.theme === theme));
+          }
+        }
+
+        for (const region of COLLAPSIBLE_REGIONS) {
+          const collapsed = preferences.collapsedRegions.includes(region);
+          const target = document.getElementById(region);
+          if (target) target.hidden = collapsed;
+          for (const control of document.querySelectorAll('[data-collapse-region="' + region + '"]')) {
+            control.setAttribute("aria-expanded", String(!collapsed));
+          }
+          for (const control of document.querySelectorAll('[data-restore-region="' + region + '"]')) {
+            control.hidden = !collapsed;
+            control.setAttribute("aria-expanded", String(!collapsed));
+          }
+        }
+
+        const secondaryRails = document.querySelector(".secondary-rails");
+        if (secondaryRails) {
+          secondaryRails.hidden =
+            preferences.collapsedRegions.includes("context-rail") &&
+            preferences.collapsedRegions.includes("runtime-inspector");
+        }
+      }
+
+      function setWorkspaceMode(mode) {
+        if (!WORKSPACE_MODES.includes(mode)) return;
+        preferences.mode = mode;
+        if (mode === "expanded") {
+          preferences.collapsedRegions = [];
+        } else if (mode === "compact") {
+          preferences.collapsedRegions = ["context-rail", "runtime-inspector"];
+        } else {
+          preferences.collapsedRegions = [...COLLAPSIBLE_REGIONS];
+        }
+        applyPreferences();
+        savePreferences();
+      }
+
+      function toggleRegion(region) {
+        if (!COLLAPSIBLE_REGIONS.includes(region)) return;
+        const collapsed = new Set(preferences.collapsedRegions);
+        if (collapsed.has(region)) {
+          collapsed.delete(region);
+        } else {
+          collapsed.add(region);
+        }
+        preferences.collapsedRegions = Array.from(collapsed);
+        applyPreferences();
+        savePreferences();
+      }
+
+      function setTheme(theme) {
+        if (!THEMES.includes(theme)) return;
+        preferences.theme = theme;
+        applyPreferences();
+        savePreferences();
+      }
+
+      function setRoute(route) {
+        if (!ROUTES.includes(route)) route = "overview";
+        for (const view of document.querySelectorAll("[data-route-view]")) {
+          view.hidden = view.dataset.routeView !== route;
+        }
+        for (const link of document.querySelectorAll("[data-route]")) {
+          if (link.dataset.route === route) {
+            link.setAttribute("aria-current", "page");
+          } else {
+            link.removeAttribute("aria-current");
+          }
+        }
+      }
+
+      for (const control of document.querySelectorAll("[data-collapse-region]")) {
+        control.addEventListener("click", () => toggleRegion(control.dataset.collapseRegion));
+      }
+      for (const control of document.querySelectorAll("[data-restore-region]")) {
+        control.addEventListener("click", () => toggleRegion(control.dataset.restoreRegion));
+      }
+      for (const control of document.querySelectorAll("#workspace-mode-controls [data-workspace-mode]")) {
+        control.addEventListener("click", () => setWorkspaceMode(control.dataset.workspaceMode));
+      }
+      for (const control of document.querySelectorAll("#theme-controls [data-theme]")) {
+        control.addEventListener("click", () => setTheme(control.dataset.theme));
+      }
+      for (const link of document.querySelectorAll("[data-route]")) {
+        link.addEventListener("click", () => setRoute(link.dataset.route));
+      }
+      window.addEventListener("hashchange", () => {
+        setRoute(window.location.hash.replace(/^#route-/, ""));
+      });
+
+      applyPreferences();
+      setRoute(window.location.hash.replace(/^#route-/, "") || "overview");
+
+      const TOKEN_STORAGE_KEY = "phoenix_dashboard_token";
       let dashboardToken = (() => {
         const params = new URLSearchParams(window.location.search);
         const fromUrl = params.get("token");

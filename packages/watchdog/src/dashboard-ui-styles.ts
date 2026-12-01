@@ -57,6 +57,48 @@ export function renderDashboardStyles(): string {
         accent-color: var(--blue);
       }
 
+      :root[data-theme="ember"],
+      .control-ui-shell[data-theme="ember"] {
+        --bg: #171310;
+        --surface: #211a17;
+        --border: #46352d;
+        --text: #f7eee8;
+        --muted: #b8a49a;
+        --blue: #ff8a3d;
+        --green: #53c98b;
+        --amber: #e3ad45;
+        --red: #ff6b62;
+        color-scheme: dark;
+      }
+
+      :root[data-theme="bone"],
+      .control-ui-shell[data-theme="bone"] {
+        --bg: #f3efe6;
+        --surface: #fffdf8;
+        --border: #d8d0c3;
+        --text: #27231e;
+        --muted: #71695e;
+        --blue: #b84f16;
+        --green: #237a4b;
+        --amber: #936b00;
+        --red: #bd2f2f;
+        color-scheme: light;
+      }
+
+      :root[data-theme="graphite"],
+      .control-ui-shell[data-theme="graphite"] {
+        --bg: #111315;
+        --surface: #1a1d20;
+        --border: #363b40;
+        --text: #e7eaec;
+        --muted: #9ca3a9;
+        --blue: #b8c2cc;
+        --green: #65b889;
+        --amber: #d1aa5b;
+        --red: #dc7777;
+        color-scheme: dark;
+      }
+
       * {
         box-sizing: border-box;
       }
@@ -197,6 +239,15 @@ export function renderDashboardStyles(): string {
 
       button:hover:not(:disabled) {
         border-color: var(--blue);
+      }
+
+      a:focus-visible,
+      button:focus-visible,
+      input:focus-visible,
+      select:focus-visible,
+      textarea:focus-visible {
+        outline: 3px solid var(--blue);
+        outline-offset: 3px;
       }
 
       button:disabled {
@@ -377,6 +428,26 @@ export function renderDashboardStyles(): string {
         text-align: left;
       }
 
+      #primary-navigation a {
+        display: block;
+        width: 100%;
+        padding: 0.5rem 0.65rem;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        color: var(--text);
+        font-size: 0.88rem;
+        font-weight: 600;
+        text-align: left;
+        text-decoration: none;
+      }
+
+      #primary-navigation a:hover,
+      #primary-navigation a[aria-current="page"] {
+        border-color: var(--border);
+        background: var(--bg);
+        color: var(--blue);
+      }
+
       .control-ui-workspace {
         min-width: 0;
       }
@@ -401,6 +472,44 @@ export function renderDashboardStyles(): string {
         font-size: 0.78rem;
       }
 
+      .workspace-toolbar button[aria-pressed="true"],
+      .workspace-toolbar button[aria-expanded="true"] {
+        border-color: var(--blue);
+        color: var(--blue);
+        background: var(--bg);
+      }
+
+      .region-restore-controls:not(:has(button:not([hidden]))) {
+        display: none;
+      }
+
+      .route-view[hidden],
+      .primary-rail[hidden],
+      .context-rail[hidden],
+      .runtime-inspector[hidden] {
+        display: none;
+      }
+
+      .control-ui-shell[data-collapsed-regions~="primary-rail"] {
+        grid-template-columns: minmax(0, 1fr) 15rem;
+      }
+
+      .control-ui-shell[data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+        grid-template-columns: 12rem minmax(0, 1fr);
+      }
+
+      .control-ui-shell[data-collapsed-regions~="primary-rail"][data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .primary-rail,
+      .secondary-rails,
+      .route-view {
+        transition:
+          opacity 160ms ease,
+          transform 160ms ease;
+      }
+
       @media (max-width: 1100px) {
         .control-ui-shell {
           grid-template-columns: 11rem minmax(0, 1fr);
@@ -423,6 +532,17 @@ export function renderDashboardStyles(): string {
 
         #primary-navigation {
           grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          scroll-behavior: auto !important;
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+          animation-iteration-count: 1 !important;
         }
       }`;
 }
