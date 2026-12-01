@@ -92,12 +92,32 @@ Telegram. It is not a second transcript store, and the browser never owns conver
 
 - A browser prompt is a durable task (`phoenix.control-ui-chat`) with two checkpoints: `admit`
   resolves the conversation and records the request, `settled` reads the answer and mirrors it.
+  Both phases always commit a state: a missing conversation settles the record and ends the task
+  `failed`, and an admission that already exists is adopted (already settled) or ends the task
+  `aborted` rather than waiting on a settlement memo that reaches its owner, not this task. A phase
+  that returned without durable progress would fault, which is how a prompt used to be lost.
+- The owner mirror runs **before** the terminal commit, so a crash in that window replays the
+  mirror on the rerun instead of dropping it. The `web:<requestId>:<role>` delivery ID keeps the
+  replay from duplicating a Telegram message, and a task memo stops the rerun from calling the sink
+  twice; a sink that throws is reported and did not cost the answer, which is already in the
+  transcript.
+- A browser turn is configured exactly like `runtime.prompt()`: the hot zone reloads, the
+  conversation's agent change (model, thinking level, cwd, `maxTurns`) is re-synced from the
+  hot-reloaded config, the heartbeat cron job is synced, and the admission carries the `#76` origin
+  marker plus a `phoenix.channel_input` entry naming the channel and the role.
 - `ControlUiPromptDoc` is the dedupe boundary: one `requestId` admits one turn. A retry with the
-  same ID returns the original task instead of admitting again.
+  same ID returns the original task instead of admitting again. The document is bounded: settled
+  records are kept for the newest 200 and for seven days (whichever ends first), in-flight ones are
+  never pruned, and both enqueue and settle prune.
 - Busy sends default to `whenBusy: "followUp"`. Steering is explicit (`mode: "steer"`) and goes
   through the same task, so it also survives a slot restart.
 - `abort`, `compact` and approval decisions resolve a `SessionRecord.conversationId` server-side;
-  the browser never supplies a raw conversation ID.
+  the browser never supplies a raw conversation ID. A prompt resolves its key through the same
+  public alias the projection serves, so a session whose stored key is sensitive or unsafe to route
+  is still writable from the Chat workspace.
+- Approvals are one session-scoped document, but the live view shows one conversation: `live.approvals`
+  carries only approvals whose tool task is in that conversation's live state, and the document is
+  observed rather than polled, so an approval that arrives while the stream is open still reaches it.
 - Independent browser chats are `kind: "chat"` rows created by `SessionManager.createChat()`
   (`PhoenixRuntime.createChatSession()`). They get an owner conversation with deploy tools removed,
   a deterministic title from the session name, and no durable task; they are never mirrored to

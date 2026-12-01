@@ -34,8 +34,20 @@ type AdapterRuntime = Pick<
 
 type Body = { ok: true; value: unknown } | { ok: false; status: number; error: string };
 
+/**
+ * A declared body length, or `undefined` when the header is not a plain non-negative integer.
+ * Node's HTTP parser rejects such a header on the wire, but an in-process caller (a test, or a
+ * future transport) need not: `Number("abc")` is `NaN`, and `NaN > 0` is false, which would let a
+ * malformed GET body through the "no body" guard.
+ */
+export function declaredContentLength(header: string | undefined): number | undefined {
+  if (header === undefined) return 0;
+  return /^[0-9]+$/.test(header) ? Number(header) : undefined;
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Body> {
-  const length = Number(req.headers["content-length"] ?? 0);
+  const length = declaredContentLength(req.headers["content-length"]);
+  if (length === undefined) return { ok: false, status: 400, error: "Invalid content length" };
   if (length > REQUEST_LIMIT) return { ok: false, status: 413, error: "Request body too large" };
   if (req.headers["transfer-encoding"] !== undefined) {
     return { ok: false, status: 400, error: "Chunked request bodies are not supported" };
@@ -305,7 +317,12 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
       json(res, 405, { error: "Method not allowed" });
       return;
     }
-    const length = Number(req.headers["content-length"] ?? 0);
+    const length = declaredContentLength(req.headers["content-length"]);
+    if (length === undefined) {
+      res.setHeader("Connection", "close");
+      json(res, 400, { error: "Invalid content length" });
+      return;
+    }
     if (req.method === "GET" && (length > 0 || req.headers["transfer-encoding"] !== undefined)) {
       res.setHeader("Connection", "close");
       json(res, length > REQUEST_LIMIT ? 413 : 400, { error: "Request body is not supported" });
@@ -371,7 +388,14 @@ export function createControlUiAdapter(runtime: AdapterRuntime): ControlUiAdapte
   const server = createServer(
     { maxHeaderSize: REQUEST_LIMIT, requestTimeout: 15_000 },
     (req, res) => {
-      void dispatch(req, res).catch(() => {
+      void dispatch(req, res).catch((error: unknown) => {
+        // The dashboard may be reachable without auth: log the detail, redacted, and keep the
+        // response body generic. A silently dropped dispatch error is invisible during an
+        // incident, which is the state #112 found this in.
+        console.error(
+          "[pi-phoenix] Control UI request failed:",
+          redactText(error instanceof Error ? error.message : String(error)),
+        );
         if (res.destroyed || res.writableEnded) return;
         if (res.headersSent) res.end();
         else json(res, 503, { error: "Session state unavailable" });

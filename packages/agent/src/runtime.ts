@@ -40,6 +40,7 @@ import {
   ControlUiPromptDoc,
   type ControlUiPromptRecord,
   type ControlUiPromptRequest,
+  pruneControlUiPrompts,
   type ControlUiPromptResult,
   createMemoryExtension,
   createBackupSet,
@@ -80,7 +81,6 @@ import {
   describeToolUsage,
   summarizeToolUsage,
   ToolUsageDoc,
-  type MessageOrigin,
   type ToolExposurePolicy,
   type ToolUsageState,
   withOriginMarker,
@@ -88,6 +88,7 @@ import {
 import {
   ApprovalManager,
   type ApprovalRequest,
+  ApprovalsDoc,
   createApprovalExtension,
   type PendingApproval,
 } from "./approvals.ts";
@@ -95,7 +96,7 @@ import { createBootNoticeTask, importBootNotice, type BootNotice } from "./boot-
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
-import { createControlUiProjection } from "./control-ui-projection.ts";
+import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
@@ -111,7 +112,7 @@ import {
 import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
-import { originEntry } from "./control-ui-provenance.ts";
+import { originEntry, promptOrigin } from "./control-ui-provenance.ts";
 
 export interface UsageSnapshot {
   updatedAt: string;
@@ -360,14 +361,6 @@ export function formatLiveStatus(
   if (thinking === "") return base;
   // Reasoning is redacted at the Telegram choke point; only a tail is shown.
   return `${base}\n  🧠 ${thinkingTail(thinking)}`;
-}
-
-/** Channel + role of a submitted turn (#76), inferred from the request-id convention channels use. */
-function promptOrigin(requestId: string | undefined, role: UserRole): MessageOrigin {
-  if (requestId?.startsWith("web:") || requestId?.startsWith("browser:")) {
-    return { source: "browser", role };
-  }
-  return { source: "telegram", role };
 }
 
 function summarizeUsage(usage: UsageState, activeTasks: number): UsageSnapshot {
@@ -776,6 +769,11 @@ export async function createPhoenixRuntime(
   }
 
   cronManager = new CronManager(harness, cronBundle.cronTask);
+  // Materialize the approvals document at boot: `observeDoc()` cannot watch a document that does
+  // not exist yet, and the Control UI streams its pending approvals (#112).
+  await harness.commit(async (tx) => {
+    await tx.doc(ApprovalsDoc);
+  }, BACKGROUND_CONTEXT);
   await approvalManager.start();
   harness.resume();
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
@@ -907,9 +905,15 @@ export async function createPhoenixRuntime(
     return resolveThinkingLevel(behavior.model.thinkingLevel, supported);
   };
 
-  const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
-    const target = await resolveConversation(promptOptions?.conversationId);
-    const skills = getSkillManager();
+  /**
+   * Everything a turn needs from the hot-reloaded config before it is admitted: the hot-zone
+   * mtime scan, the persona dir, the heartbeat cron job and this conversation's agent change.
+   * `runtime.prompt()` and `enqueueControlUiPrompt()` share it so a browser turn is configured
+   * exactly like a Telegram turn (#112).
+   */
+  const prepareConversation = async (
+    target: Conversation,
+  ): Promise<{ behavior: PhoenixBehaviorConfig; role: UserRole }> => {
     // Hot-zone check before every turn: mtime scan only, so an edited tool module is
     // live on this turn. Never fatal — a broken module keeps the previous version.
     await hotZone.reload().catch(() => undefined);
@@ -927,6 +931,13 @@ export async function createPhoenixRuntime(
       buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
       BACKGROUND_CONTEXT,
     );
+    return { behavior, role };
+  };
+
+  const prompt = async (content: string, promptOptions?: PromptOptions): Promise<string> => {
+    const target = await resolveConversation(promptOptions?.conversationId);
+    const skills = getSkillManager();
+    const { behavior, role } = await prepareConversation(target);
 
     // Report (and apply) the level the selected model actually supports, instead of letting a
     // provider silently ignore an unsupported one.
@@ -1114,12 +1125,17 @@ export async function createPhoenixRuntime(
 
     async enqueueControlUiPrompt(request) {
       const sessions = await harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
-      const record = sessions?.sessions[request.sessionKey];
+      // The Control UI sends public keys; a stored key that is sensitive or unsafe to route is
+      // reachable only through its alias (#112), exactly as the read projection serves it.
+      const record = findPublicSession(Object.values(sessions?.sessions ?? {}), request.sessionKey);
       if (record === undefined || record.state === "archived") {
         throw new Error("Unknown session");
       }
       const conversation = await harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
       if (conversation === undefined) throw new Error("Session conversation is unavailable");
+      // Parity with `runtime.prompt()`: a browser turn reloads the hot zone and syncs this
+      // conversation's agent change before the admission is stored.
+      const { role } = await prepareConversation(conversation);
       return conversation.commit(async (tx) => {
         const doc = await tx.doc(ControlUiPromptDoc);
         const existing = doc.requests[request.requestId];
@@ -1136,7 +1152,13 @@ export async function createPhoenixRuntime(
           requestId: request.requestId,
           text: request.text,
           mode: request.mode,
+          // The role as resolved *here*, before the task commits anything (#112 review): reading
+          // it back inside the task would materialize a fresh `ConversationRoleDoc` (role "owner")
+          // and mislabel a guest's browser turn.
+          role,
         };
+        // Bound the document before it grows again; the settling task prunes as well.
+        pruneControlUiPrompts(doc.requests, Date.now());
         const taskId = await tx.createTask(controlUiChatTask, input, {
           conversationId: record.conversationId,
           ownership: { kind: "conversation" },

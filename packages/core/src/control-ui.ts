@@ -102,6 +102,44 @@ export const ControlUiPromptDoc = defineDoc<{ requests: Record<string, ControlUi
   checkpointWhen: () => false,
 });
 
+/** Settled prompt records kept for retry dedupe and owner mirroring before the oldest are dropped. */
+export const CONTROL_UI_PROMPT_KEEP_SETTLED = 200;
+/** Age bound for settled prompt records, so a quiet store still shrinks. */
+export const CONTROL_UI_PROMPT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export type ControlUiPromptRetention = { keepSettled: number; maxAgeMs: number };
+
+const PROMPT_RETENTION: ControlUiPromptRetention = {
+  keepSettled: CONTROL_UI_PROMPT_KEEP_SETTLED,
+  maxAgeMs: CONTROL_UI_PROMPT_MAX_AGE_MS,
+};
+
+/**
+ * Bound `ControlUiPromptDoc`: an in-flight prompt always stays, a settled one is kept while it is
+ * young and while it is among the newest `keepSettled`. Records hold the full prompt and answer
+ * bookkeeping, so an unbounded map is a slow leak in SQLite. Returns the pruned request IDs.
+ */
+export function pruneControlUiPrompts(
+  requests: Record<string, ControlUiPromptRecord>,
+  now: number,
+  retention: ControlUiPromptRetention = PROMPT_RETENTION,
+): string[] {
+  const settled = Object.values(requests)
+    .filter((record) => record.settled)
+    .toSorted(
+      (a, b) =>
+        (b.settledAt ?? b.createdAt) - (a.settledAt ?? a.createdAt) ||
+        b.requestId.localeCompare(a.requestId),
+    );
+  const pruned = settled.filter(
+    (record, index) =>
+      index >= retention.keepSettled ||
+      now - (record.settledAt ?? record.createdAt) > retention.maxAgeMs,
+  );
+  for (const record of pruned) delete requests[record.requestId];
+  return pruned.map((record) => record.requestId);
+}
+
 /** Bounded, deterministic session title from the first prompt. No model call. */
 export function deriveSessionTitle(prompt: string): string {
   const title = prompt.replaceAll(/\s+/g, " ").trim();

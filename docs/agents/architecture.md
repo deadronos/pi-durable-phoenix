@@ -93,7 +93,10 @@ Pi Durable. It resolves public keys against `SessionsDoc` before reading a conve
 secret redaction before serialization. See [sessions.md](sessions.md) for the read model.
 
 Mutations use the same authenticated proxy with an explicit POST allowlist; anything else is 404,
-and other methods return 405. Bodies are limited to 64 KiB and forwarded as `application/json`:
+and other methods return 405. Bodies are limited to 64 KiB and forwarded as `application/json`. A
+`content-length` that is not a plain non-negative integer is answered `400` rather than parsed to
+`NaN` (which reads as "no body"), and a failed dispatch is logged through `redactText()` while the
+response stays a generic `503` — the dashboard can be reachable without auth:
 
 | Dashboard POST                                         | Agent POST                                 | Body                                   |
 | ------------------------------------------------------ | ------------------------------------------ | -------------------------------------- |
@@ -105,12 +108,20 @@ and other methods return 405. Bodies are limited to 64 KiB and forwarded as `app
 | `/api/control/v1/approvals/:requestId`                 | `/v1/approvals/:requestId`                 | `{ allow, actor, reason? }`            |
 
 The agent admits a prompt through the durable `phoenix.control-ui-chat` task, so the HTTP response
-is `202` with the task ID rather than the answer. Web-origin Shared Main turns are mirrored to the
+is `202` with the task ID rather than the answer. Both of its phases commit a state: a missing
+conversation ends the task `failed` and settles the prompt record, an admission that already exists
+is adopted if it settled and otherwise ends the task `aborted` (its settlement memo reaches the task
+that made it, so waiting here would park forever). The answer reaches the owner channel **before**
+the terminal commit, so a crash in that window replays the mirror on the rerun instead of dropping
+it; the delivery queue dedupes by `web:<requestId>:<role>` and a task memo keeps a rerun from
+calling the sink twice. Web-origin Shared Main turns are mirrored to the
 owner Telegram chat as `web:<requestId>:input` and `web:<requestId>:output` after redaction;
 independent chats and Telegram-origin turns are not mirrored.
 
 The SSE stream emits `snapshot`, `session`, and `transcript` events and sends heartbeat comments every
-15 seconds. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When
+15 seconds. `session.live.approvals` lists only approvals whose tool task belongs to the selected
+conversation; the session-wide approvals document is watched once per stream, not read per tick, so
+a new approval reaches an open stream without another live-state change. The adapter detaches the selected Pi Durable observer on disconnect or shutdown. When
 an agent stops, the proxy closes the stale stream and the Sessions view keeps the last valid
 projection in memory while it reconnects. A missing socket returns HTTP 503. Existing dashboard
 endpoints, including the independent operational SSE stream, continue to serve.
@@ -340,6 +351,30 @@ Three operator-facing rules, all from the UX review:
 
 Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
 names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
+
+## Browser prompts are durable tasks (#112)
+
+A Control UI prompt is not handled inline: `enqueueControlUiPrompt()` writes a `ControlUiPromptDoc`
+record (request id, task id, text, settled flag) and creates a **durable task**
+(`phoenix.control-ui-chat`) that owns the turn. That shape is what makes a browser prompt survive a
+crash, but it also means every phase must commit durable progress — a phase that returns `undefined`
+from its commit is a _fault_, not a no-op, and previously dropped the answer while leaving the prompt
+record in flight forever.
+
+Three invariants now hold, each with a test:
+
+- **Every phase terminates.** The admit phase publishes a terminal or sleeping state on every path,
+  including "conversation gone" (failed) and "request already owned by a live task" (aborted). Both
+  paths **settle the prompt record**, because an unsettled record is never pruned and shows as pending
+  forever.
+- **The mirror precedes the terminal commit.** `onSettled` (the owner-channel copy) runs _before_
+  `COMPLETED`, and a memo marks it done afterwards; a crash in between replays the mirror, which the
+  Telegram delivery queue dedupes by request id. At-least-once, never zero.
+- **Provenance is resolved before the task commits.** The role is resolved at enqueue
+  (`prepareConversation`) and carried in the task input. Reading it inside the task would
+  _materialize_ a fresh `ConversationRoleDoc`, whose default role is `owner` — that attributed a
+  guest's browser turn to the owner channel. `promptOrigin()` infers the channel from the request-id
+  convention and returns `system` (not `telegram`) when it recognizes neither.
 
 ## Compaction threshold (#104)
 

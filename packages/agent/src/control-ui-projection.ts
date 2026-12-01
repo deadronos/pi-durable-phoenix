@@ -39,7 +39,7 @@ import {
   textOf,
   stripOriginMarker,
 } from "@pi-phoenix/core";
-import { ApprovalsDoc } from "./approvals.ts";
+import { ApprovalsDoc, type PendingApproval } from "./approvals.ts";
 import { type SessionManager, usageTotals } from "./sessions.ts";
 import { sourceOf } from "./control-ui-provenance.ts";
 
@@ -60,6 +60,17 @@ function publicSessionKey(key: string): string {
   }
   // Reserve the alias format so a persisted key cannot shadow another session's alias.
   return `agent:main:session-${createHash("sha256").update(key).digest("hex").slice(0, 32)}`;
+}
+
+/**
+ * Resolve a public key back to its stored row: the Control UI never sees a key that is unsafe to
+ * route, so writes must accept the same alias the read projection served (#112).
+ */
+export function findPublicSession(
+  records: readonly SessionRecord[],
+  key: string,
+): SessionRecord | undefined {
+  return records.find((record) => publicSessionKey(record.key) === key);
 }
 
 export function projectControlUiSessions(records: readonly SessionRecord[]): ControlUiSession[] {
@@ -206,6 +217,22 @@ export function projectControlUiLive(
   };
 }
 
+/**
+ * `ApprovalsDoc` is one session-scoped document holding every conversation's pending approvals.
+ * The Control UI shows one conversation, so project only approvals whose tool task appears in
+ * that conversation's live state (#112): another session's approval must not be actionable here.
+ */
+export function conversationApprovals(
+  live: LiveState | undefined,
+  pending: readonly PendingApproval[],
+): PendingApproval[] {
+  const tasks = new Set<TaskId>();
+  for (const slot of [...(live?.tools ?? []), ...(live?.nestedTools ?? [])]) {
+    if (slot.taskId !== undefined) tasks.add(slot.taskId);
+  }
+  return pending.filter((approval) => tasks.has(approval.taskId));
+}
+
 type ControlUiEvent =
   | { type: "snapshot"; data: ControlUiSessionSnapshot }
   | { type: "session"; data: ControlUiSessionEvent }
@@ -252,7 +279,7 @@ function buildSnapshot(
 export function createControlUiProjection(harness: Harness, sessions: SessionManager) {
   async function conversationFor(key: string) {
     if (!isControlUiSessionKey(key)) return undefined;
-    const record = (await sessions.list()).find((session) => publicSessionKey(session.key) === key);
+    const record = findPublicSession(await sessions.list(), key);
     if (record === undefined) return undefined;
     return harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
   }
@@ -306,6 +333,7 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
       let main: ConversationView | undefined;
       let selection: ConversationView | undefined;
       let records: readonly SessionRecord[] = [];
+      let pendingApprovals: readonly PendingApproval[] = [];
       const frames = new Map<string, string>();
       let previousEntries: readonly EntryRecord[] | undefined;
       const detach = () => {
@@ -348,25 +376,19 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         });
         if (key === undefined || selection === undefined) return;
         const view = selection;
-        const live = view.docs["pi.live"] as LiveState | undefined;
-        const sleeping =
-          live?.tools?.some((tool) => tool.status === "sleeping") ||
-          live?.nestedTools?.some((tool) => tool.status === "sleeping");
-        const approvals = sleeping
-          ? await harness.snapshot(ApprovalsDoc, BACKGROUND_CONTEXT)
-          : undefined;
         if (!active || view !== selection) return;
-        const approvalTasks = new Set(
-          Object.values(approvals?.pending ?? {}).map(({ taskId }) => taskId),
-        );
+        const live = view.docs["pi.live"] as LiveState | undefined;
+        // Already observed, not polled per tick: an approval that arrives while this stream is
+        // open re-schedules a flush through the document observer below.
+        const approvals = conversationApprovals(live, pendingApprovals);
         emit({
           type: "session",
           data: {
             key,
             live: projectControlUiLive(
               live,
-              approvalTasks,
-              Object.values(approvals?.pending ?? {}),
+              new Set(approvals.map(({ taskId }) => taskId)),
+              approvals,
             ),
           },
         });
@@ -449,6 +471,26 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         );
         if (sessionsWatch !== undefined) keep(sessionsWatch.detach);
         if (!sessionsAdvanced && active) setSessions(sessionsWatch?.value);
+
+        let approvalsAdvanced = false;
+        const setApprovals = (value: { pending: Record<string, PendingApproval> } | undefined) => {
+          pendingApprovals = Object.values(value?.pending ?? {});
+        };
+        const approvalsWatch = await harness.observeDoc(
+          ApprovalsDoc,
+          {
+            advance: (call) => {
+              if (call.kind !== "value" || !active) return;
+              approvalsAdvanced = true;
+              setApprovals(call.value);
+              schedule();
+            },
+            end,
+          },
+          BACKGROUND_CONTEXT,
+        );
+        if (approvalsWatch !== undefined) keep(approvalsWatch.detach);
+        if (!approvalsAdvanced && active) setApprovals(approvalsWatch?.value);
 
         const selectionSize = CONTROL_UI_TRANSCRIPT_LIMIT + TRANSCRIPT_CONTEXT;
         await observeView(
