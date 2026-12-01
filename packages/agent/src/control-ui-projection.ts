@@ -37,6 +37,7 @@ import {
   type SessionRecord,
   SessionsDoc,
   textOf,
+  stripOriginMarker,
 } from "@pi-phoenix/core";
 import { ApprovalsDoc } from "./approvals.ts";
 import { type SessionManager, usageTotals } from "./sessions.ts";
@@ -110,8 +111,10 @@ function transcriptPage(
     }
     if (message.role === "assistant" && message.stopReason !== "toolUse") runSource = undefined;
 
-    const text =
+    const raw =
       typeof message.content === "string" ? message.content : textOf({ content: message.content });
+    // The transcript renders the origin as its own badge; the in-band marker is for the model only.
+    const text = stripOriginMarker(raw);
     const role = system ? "system" : message.role === "toolResult" ? "tool" : message.role;
     if (text === "" && role !== "user" && role !== "tool") return [];
     return [

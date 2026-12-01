@@ -40,9 +40,11 @@ import {
   SessionsDoc,
   slugifySessionName,
   WORKER_SESSION_KEY,
+  withOriginMarker,
+  type MessageOrigin,
 } from "@pi-phoenix/core";
 
-import { controlUiInputEntry } from "./control-ui-provenance.ts";
+import { controlUiInputEntry, originEntry } from "./control-ui-provenance.ts";
 
 /** Tools a subagent must never hold: only `main` may deploy or restart the container. */
 export const SUBAGENT_FORBIDDEN_TOOLS = [
@@ -162,11 +164,16 @@ function releaseLease(lease: { lease: SessionLease }, key: string): void {
 
 function reportSubmission(report: SubagentReport): SubmissionDraft {
   const icon = report.status === "done" ? "🤖" : "⚠️";
+  const origin: MessageOrigin = { source: "subagent", sessionKey: report.key };
   return {
     type: "input",
-    content: `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`,
+    // #76: the model must be able to tell a machine report from an owner turn.
+    content: withOriginMarker(
+      `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`,
+      origin,
+    ),
     requestId: `report:${report.id}`,
-    entry: controlUiInputEntry("subagent"),
+    entry: originEntry(origin),
     whenBusy: "followUp",
   };
 }

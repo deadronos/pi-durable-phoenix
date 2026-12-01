@@ -1,5 +1,15 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  formatOriginMarker,
+  normalizeProvenance,
+  provenanceSource,
+  stripOriginMarker,
+  withOriginMarker,
+  type InputProvenanceData,
+  type MessageOrigin,
+  type OriginSource,
+} from "./origin.ts";
+export {
   canonicalJson,
   DEFAULT_LOOP_GUARD,
   describeLoopGuard,
