@@ -1188,6 +1188,8 @@ export class SessionManager {
         );
       }
       current.state = "failed";
+      // A reclaim is a wedge, not a cap stop: it must not offer a resume (#141).
+      current.continuable = false;
       current.lastError = reason;
       current.inFlightTools = 0;
       current.updatedAt = nowMs;
@@ -1284,6 +1286,8 @@ export class SessionManager {
           reports += 1;
         }
         record.state = "failed";
+        // An interrupted row is a failure, not a cap stop: no resume path (#141).
+        record.continuable = false;
         normalizeSessionPhase(record);
         record.lastError = `${reason} while ${previous}`;
         record.inFlightTools = 0;
