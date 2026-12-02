@@ -169,7 +169,9 @@ Each spawned session is driven by a durable task (`phoenix.subagent`, registered
   model answers, and the harness's round counter restarts at zero.
 - `afterRun` — reads the settled answer, sums the conversation's `pi.usage` (`UsageDoc`) into
   `usedTokens` / `costUsd` / `turns`, marks the session `done` or `failed`, and writes a
-  `SubagentReportsDoc` entry.
+  `SubagentReportsDoc` entry. A settle that **throws** still accounts for the run and still reports it:
+  the report admitted inside the throwing commit is rolled back with it, so the catch admits
+  `${key}:task:${taskId}:settle-failed` in its own commit first, then accounts (#150).
 - `abort` — terminal (`aborted`).
 
 Two numbers that read alike: the row's `turns` counts **settled runs**, while "Stopped at N turns"
@@ -210,9 +212,11 @@ session, and the previous task's round cap would apply to the resumed run. It is
 round window past the cap its owner set.
 
 **Reports** become `followUp` inputs in `agent:main:main`, keyed by their originating task.
-The harness stores model admission, accounting, lease release and task settlement together.
-`deliveredAt` records admission to the owner's conversation. Boot repairs pending reports written
-by older workers using the original request IDs.
+The harness stores model admission, accounting, lease release and task settlement together — which is
+why a report admitted by a commit that throws never reaches the owner, and why the settle-failure path
+admits `:settle-failed` in a separate commit before its accounting. `deliveredAt` records admission to
+the owner's conversation. Boot repairs pending reports written by older workers using the original
+request IDs.
 
 **Cost honesty:** a provider that reports tokens but no pricing leaves cost at `0`; the store
 records `costKnown: false` and USD budgets are skipped rather than failing a healthy run.

@@ -594,7 +594,10 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
                   id: reportId,
                   key: task.input.key,
                   status: "failed",
-                  summary: `Settle failed, so the run's answer is missing: ${message}`.slice(0, 800),
+                  summary: `Settle failed, so the run's answer is missing: ${message}`.slice(
+                    0,
+                    800,
+                  ),
                   createdAt: now,
                   deliveredAt: null,
                 },

@@ -21,11 +21,7 @@ import {
   SubagentReportsDoc,
 } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
-import {
-  createSubagentTask,
-  SessionManager,
-  type SubagentTaskInput,
-} from "../src/sessions.ts";
+import { createSubagentTask, SessionManager, type SubagentTaskInput } from "../src/sessions.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {
   const dataDir = join(rootDir, "data");
@@ -703,7 +699,11 @@ describe("A settle that throws still reports the run (#150)", () => {
       fauxAssistantMessage("Received the settle-failure report"),
       fauxAssistantMessage("Received it once"),
     ]);
-    const runtime = await createPhoenixRuntime({ config, models, onSwapRequested: () => undefined });
+    const runtime = await createPhoenixRuntime({
+      config,
+      models,
+      onSwapRequested: () => undefined,
+    });
     const key = "agent:main:subagent-settle";
     const taskId = 41 as TaskId;
     const runKey = `run:${String(taskId)}:0`;
@@ -853,7 +853,11 @@ describe("A settle that throws still reports the run (#150)", () => {
       await assert.rejects(f.settle, /settle blew up/);
       const second = (await f.runtime.harness.snapshot(SubagentReportsDoc, BACKGROUND_CONTEXT))
         ?.reports;
-      assert.equal(second?.[f.reportId]?.createdAt, admitted.createdAt, "the report is not rewritten");
+      assert.equal(
+        second?.[f.reportId]?.createdAt,
+        admitted.createdAt,
+        "the report is not rewritten",
+      );
       assert.equal(second?.[f.reportId]?.deliveredAt, admitted.deliveredAt);
       assert.equal(Object.keys(second ?? {}).length, 1);
     } finally {
