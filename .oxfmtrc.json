@@ -3,7 +3,7 @@
   "singleQuote": false,
   "printWidth": 100,
   "ignorePatterns": [
-    "runtime/**",
+    "/runtime/**",
     "**/node_modules/**",
     "**/dist/**",
     "**/.git/**",

@@ -5,7 +5,7 @@
     "correctness": "error",
     "suspicious": "warn"
   },
-  "ignorePatterns": ["runtime/**", "**/node_modules/**", "**/dist/**", "**/.git/**"],
+  "ignorePatterns": ["/runtime/**", "**/node_modules/**", "**/dist/**", "**/.git/**"],
   "overrides": [
     {
       // #122: the Control UI client is a set of plain scripts that are concatenated into one inline
