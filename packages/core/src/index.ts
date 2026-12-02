@@ -189,6 +189,7 @@ export {
   SWAP_EXIT_CODE,
   type SwapSuccessNotice,
   type WakeupNotice,
+  writeFileAtomic,
   writeJsonAtomic,
   writeRebuildRequest,
 } from "./ipc.ts";
