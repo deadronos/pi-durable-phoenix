@@ -10,7 +10,6 @@ export function renderDashboardShell(): string {
         <a href="#route-overview" data-route="overview" aria-current="page">Overview</a>
         <a href="#route-chat" data-route="chat">Chat</a>
         <a href="#route-sessions" data-route="sessions">Sessions</a>
-        <a href="#route-automations" data-route="automations">Automations</a>
         <a href="#route-runtime" data-route="runtime">Runtime</a>
         <a href="#route-settings" data-route="settings">Settings</a>
       </nav>
@@ -40,6 +39,7 @@ export function renderDashboardShell(): string {
         </div>
         <div class="global-shell-status" id="global-shell-status" aria-label="Connection and action status">
           <div class="pill"><span class="dot" id="sse-dot"></span><span id="sse-text" data-async-state="loading" role="status" aria-live="polite">Connecting to live stream...</span></div>
+          <button type="button" id="btn-bootstrap-retry">Retry now</button>
           <span class="action-status" id="action-status" data-async-state="empty" role="status" aria-live="polite"></span>
         </div>
       </div>
@@ -56,6 +56,7 @@ export function renderDashboardShell(): string {
           </div>
           <button type="submit" class="primary">Unlock Dashboard</button>
         </form>
+        <p id="auth-error" class="muted" role="alert"></p>
       </section>
 
       <main class="workspace-main">
@@ -201,7 +202,10 @@ export function renderDashboardShell(): string {
           <article class="session-detail" id="session-selection" hidden>
             <div class="card-header">
               <h2 class="card-title" id="session-title"></h2>
-              <span class="pill" id="session-state"></span>
+              <div class="panel-header-controls">
+                <span class="pill" id="session-state"></span>
+                <button type="button" id="session-open-chat" hidden>Open in Chat</button>
+              </div>
             </div>
             <p id="session-connection" class="muted session-status" role="status" aria-live="polite"></p>
             <dl class="kv" id="session-details" aria-label="Session details"></dl>
@@ -235,14 +239,6 @@ export function renderDashboardShell(): string {
             </details>
           </article>
         </div>
-      </section>
-
-      <section class="route-view container" id="route-automations" data-route-view="automations" aria-label="Automations" hidden>
-        <header><div class="brand"><h1>Automations</h1></div></header>
-        <section class="card">
-          <p class="muted">agent control adapter unavailable</p>
-          <button type="button" disabled>Automations unavailable</button>
-        </section>
       </section>
 
       <section class="route-view container" id="route-runtime" data-route-view="runtime" aria-label="Runtime" hidden>
@@ -285,6 +281,7 @@ export function renderDashboardShell(): string {
             </div>
             <button type="submit" class="primary">Save &amp; Restart Agent</button>
             <button type="button" id="btn-oc-cli">Run <code>opencode auth login</code></button>
+            <button type="button" class="danger" id="btn-oc-disconnect">Disconnect</button>
           </form>
           <p class="muted" id="oc-feedback" data-async-state="empty" aria-live="polite" style="margin: 0.6rem 0 0"></p>
         </section>
@@ -307,9 +304,26 @@ export function renderDashboardShell(): string {
         <section class="card log-panel">
           <div class="card-header">
             <h2 class="card-title">Live Watchdog & Agent Logs</h2>
-            <label class="muted"><input type="checkbox" id="autoscroll" checked /> Auto-scroll</label>
+            <div class="panel-header-controls">
+              <input id="logs-filter" type="search" autocomplete="off" placeholder="Filter log lines" aria-label="Filter log lines" />
+              <button type="button" id="btn-logs-copy">Copy</button>
+              <button type="button" id="btn-logs-clear">Clear</button>
+              <label class="muted"><input type="checkbox" id="autoscroll" checked /> Auto-scroll</label>
+            </div>
           </div>
           <pre class="logs" id="logs-view">Waiting for logs...</pre>
+          <p class="muted" id="logs-note" role="status" aria-live="polite"></p>
+        </section>
+
+        <section class="card log-panel" id="desktop-section">
+          <div class="card-header">
+            <h2 class="card-title">Desktop</h2>
+          </div>
+          <p class="muted" style="margin: 0">
+            Open the shared desktop through this dashboard:
+            <a href="/desktop/vnc.html" target="_blank" rel="noreferrer">noVNC desktop</a>.
+            The tunnel is reachability, not authentication — it stays inside the dashboard host allowlist.
+          </p>
         </section>
 
         <section class="card log-panel" id="crash-section" hidden>
@@ -345,14 +359,10 @@ export function renderDashboardShell(): string {
           <div class="card-header"><h2 class="card-title">Chat Defaults</h2></div>
           <p class="muted">These presentation preferences are stored only in this browser.</p>
           <div class="field">
-            <label><input type="checkbox" data-chat-default="streamReplies" checked /> Stream replies</label>
             <label><input type="checkbox" data-chat-default="showToolActivity" checked /> Show compact tool activity</label>
-            <label><input type="checkbox" data-chat-default="expandToolOutput" /> Expand tool output</label>
+            <label><input type="checkbox" data-chat-default="expandToolOutput" /> Expand tool output by default</label>
             <label><input type="checkbox" data-chat-default="preserveDrafts" checked /> Preserve unsent drafts</label>
             <label><input type="checkbox" data-chat-default="enterSends" checked /> Enter sends; Shift+Enter inserts a newline</label>
-            <label><input type="checkbox" data-chat-default="showReasoning" /> Show reasoning</label>
-            <label><input type="checkbox" data-chat-default="autoExpandInspectorOnFailure" checked /> Auto-expand inspector on failures</label>
-            <label><input type="checkbox" data-chat-default="autoTitleSessions" checked /> Create descriptive session titles</label>
             <label for="chat-default-landing">Default landing surface</label>
             <select id="chat-default-landing" data-chat-default="defaultLanding">
               <option value="overview">Overview</option>
@@ -377,23 +387,38 @@ export function renderDashboardShell(): string {
           <h2>Context</h2>
           <button type="button" class="rail-close" data-collapse-region="context-rail" aria-controls="context-rail" aria-expanded="true">Close</button>
         </div>
-        <p class="muted">Route details and operator context appear here.</p>
+        <dl class="kv" id="context-kv" aria-label="Operator context"></dl>
       </aside>
       <aside id="runtime-inspector" class="runtime-inspector" aria-label="Runtime inspector" hidden>
         <div class="rail-heading">
           <h2>Runtime Inspector</h2>
           <button type="button" class="rail-close" data-collapse-region="runtime-inspector" aria-controls="runtime-inspector" aria-expanded="true">Close</button>
         </div>
-        <p class="muted">Runtime state, sessions, and automation details appear here.</p>
+        <dl class="kv" id="inspector-kv" aria-label="Runtime inspector values"></dl>
+        <p class="muted" id="inspector-crash" hidden><a href="#route-runtime" data-route="runtime">Open the crash log on Runtime</a></p>
       </aside>
     </div>
 
     <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-modal="true">
-      <h1 id="confirm-title">Confirm action</h1>
+      <h2 id="confirm-title">Confirm action</h2>
       <p id="confirm-message"></p>
       <form method="dialog" class="dialog-actions">
         <button type="submit" value="cancel" autofocus>Cancel</button>
         <button type="submit" value="confirm" class="primary" id="confirm-ok-btn">Confirm</button>
+      </form>
+    </dialog>
+
+    <dialog id="new-chat-dialog" aria-labelledby="new-chat-title" aria-modal="true">
+      <h2 id="new-chat-title">New conversation</h2>
+      <form method="dialog" id="new-chat-form">
+        <div class="field">
+          <label for="new-chat-name">Title (optional)</label>
+          <input id="new-chat-name" type="text" autocomplete="off" placeholder="Conversation title" />
+        </div>
+        <div class="dialog-actions">
+          <button type="submit" value="cancel">Cancel</button>
+          <button type="submit" value="create" class="primary" id="new-chat-create" autofocus>Create</button>
+        </div>
       </form>
     </dialog>
   </div>`;

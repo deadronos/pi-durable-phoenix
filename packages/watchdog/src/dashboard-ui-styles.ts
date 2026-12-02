@@ -480,9 +480,40 @@ export function renderDashboardStyles(): string {
         resize: vertical;
       }
 
+      .session-output pre {
+        margin: 0.25rem 0 0;
+        max-height: 22rem;
+        overflow: auto;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+
+      .session-output summary {
+        cursor: pointer;
+        color: var(--blue);
+      }
+
       .session-live ul {
         margin: 0.4rem 0 0;
         padding-left: 1.1rem;
+      }
+
+      .approval-list {
+        margin: 0.5rem 0 0;
+        padding-left: 1.1rem;
+        display: grid;
+        gap: 0.5rem;
+      }
+
+      .approval-list button {
+        margin-left: 0.4rem;
+        padding: 0.25rem 0.55rem;
+        font-size: 0.78rem;
+      }
+
+      .chat-thread .session-transcript {
+        max-height: 55vh;
+        overflow-y: auto;
       }
 
       @media (min-width: 900px) {
@@ -515,7 +546,7 @@ export function renderDashboardStyles(): string {
         background: rgb(0 0 0 / 0.55);
       }
 
-      dialog h1 {
+      dialog h2 {
         margin: 0 0 0.5rem;
         font-size: 1.1rem;
       }
@@ -689,15 +720,23 @@ export function renderDashboardStyles(): string {
         display: none;
       }
 
-      .control-ui-shell[data-collapsed-regions~="primary-rail"] {
+      /* #120: every region collapses on its own, so the grid derives its tracks from what is
+         actually visible instead of three fixed mode presets. */
+      .control-ui-shell:has(.primary-rail:not([hidden])):has(.secondary-rails:not([hidden])) {
+        grid-template-columns: 12rem minmax(0, 1fr) 15rem;
+      }
+
+      .control-ui-shell:not(:has(.primary-rail:not([hidden]))):has(.secondary-rails:not([hidden])) {
         grid-template-columns: minmax(0, 1fr) 15rem;
       }
 
-      .control-ui-shell[data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+      .control-ui-shell:has(.primary-rail:not([hidden])):not(:has(.secondary-rails:not([hidden]))) {
         grid-template-columns: 12rem minmax(0, 1fr);
       }
 
-      .control-ui-shell[data-collapsed-regions~="primary-rail"][data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+      .control-ui-shell:not(:has(.primary-rail:not([hidden]))):not(
+          :has(.secondary-rails:not([hidden]))
+        ) {
         grid-template-columns: minmax(0, 1fr);
       }
 
@@ -733,8 +772,11 @@ export function renderDashboardStyles(): string {
           box-shadow: 0 1.25rem 3rem rgb(0 0 0 / 0.35);
         }
 
-        .control-ui-shell[data-collapsed-regions~="primary-rail"],
-        .control-ui-shell[data-collapsed-regions~="context-rail"][data-collapsed-regions~="runtime-inspector"] {
+        .control-ui-shell:has(.primary-rail:not([hidden])) {
+          grid-template-columns: 11rem minmax(0, 1fr);
+        }
+
+        .control-ui-shell:not(:has(.primary-rail:not([hidden]))) {
           grid-template-columns: minmax(0, 1fr);
         }
       }
@@ -754,8 +796,9 @@ export function renderDashboardStyles(): string {
           box-shadow: 1rem 0 3rem rgb(0 0 0 / 0.35);
         }
 
+        /* #120: a 3-column drawer clipped every label; the nav is a single column now. */
         #primary-navigation {
-          grid-template-columns: repeat(3, minmax(0, 1fr));
+          grid-template-columns: minmax(0, 1fr);
         }
 
         .secondary-rails {
@@ -768,6 +811,13 @@ export function renderDashboardStyles(): string {
           position: sticky;
           z-index: 20;
           top: 0;
+        }
+
+        /* #120: the sticky toolbar wrapped into 3-4 rows on a phone. Keep rail visibility and the
+           connection status; theme and workspace presets stay available in Settings. */
+        .workspace-toolbar > #workspace-mode-controls,
+        .workspace-toolbar > #theme-controls {
+          display: none;
         }
 
         .global-shell-status {

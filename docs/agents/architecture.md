@@ -31,7 +31,7 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 
 - **`dashboard-ui-shell.ts`** — Navigation HTML, persistent layout regions (primary rail, context rail, main workspace, runtime inspector), collapse controls, and restore entry points. The shell renders only once per page load.
 - **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, modal narrow-view drawers/sheets), theme tokens (Ember warm/neutral default, Bone light, Graphite low-chroma dark, AA-contrast accent ink), semantic status colors, motion and reduced-motion support.
-- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state.
+- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state. A failed bootstrap backs off automatically (1s, 2s, 4s … 30s) and keeps a manual **Retry now** control; route changes move focus to the new view heading (#120).
 - **`dashboard-ui-sessions.ts`** — Sessions search, details, transcript pagination, and reconnect state.
 - **Chat view (inside `dashboard-ui-client.ts`)** — Capability-gated composer for Shared Main and independent chats: durable prompts, steer/stop/compact/approvals, live tool cards, and per-session drafts.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
@@ -43,10 +43,10 @@ The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/a
 **Presentation state only** lives in `localStorage`:
 
 - **Theme:** `"ember"` (default), `"bone"`, or `"graphite"`. Stored and restored per browser.
-- **Workspace mode:** `"expanded"` (all regions visible), `"compact"` (primary rail only, context rail and runtime inspector hidden), or `"focus"` (all shell chrome hidden except restore controls). Default: `"expanded"`.
-- **Collapsed regions:** one global set per browser session for primary-rail, context-rail, and runtime-inspector. Manual desktop collapses derive the nearest canonical Expanded, Compact, or Focus mode before persistence; explicit restore actions from Compact or Focus transition to Expanded with every region visible.
+- **Collapsed regions:** one global set per browser session, and **each region collapses independently** (#120). `collapsedRegions` is the stored source of truth; the workspace mode is derived from it.
+- **Workspace mode:** a shortcut that writes a preset — `"expanded"` (none collapsed), `"compact"` (context rail and runtime inspector collapsed), `"focus"` (all three collapsed). A manual toggle never snaps back to a preset, so any other combination is reported as `"custom"` and no mode button is pressed. Restoring one region restores only that region.
 - **Collapsed Overview panels:** an independent persisted set for each operational panel. Narrow-view rail/sheet visibility remains a transient modal presentation so a first mobile load does not cover the workspace.
-- **Chat behavior defaults:** stream replies, show tool activity, expand tool output, preserve drafts, Enter sends, show reasoning (off by default). Per-session drafts are presentation-only and keyed by public session key.
+- **Chat behavior defaults:** show tool activity, expand tool output, preserve drafts, Enter sends, default landing surface, default chat scope. Only preferences the client actually reads are offered in Settings; per-session drafts are presentation-only and keyed by public session key.
 
 Runtime and session state **never** live in browser storage. All durable state remains in watchdog APIs and Pi Durable SQLite.
 
@@ -55,22 +55,29 @@ Runtime and session state **never** live in browser storage. All durable state r
 **Phase A live routes** (existing features, new navigation):
 
 - **Overview:** Independently collapsible Blue/Green slot, runtime pulse (heartbeat age, process health, PID), attention, token usage (cost, cached input/output tokens), SQLite backup (create, download, prune), and deploy audit panels (swap/restart events with timestamps).
-- **Runtime:** Blue/Green management via swap/restart/rollback actions (require explicit confirm), OpenCode auth and model selection, runtime config editor (`phoenix.config.json` with hot-reload), live watchdog and agent logs, and last crash log (if present).
-- **Settings:** Appearance (theme and reduced-motion preference), workspace mode, and chat behavior defaults (browser preferences only).
+- **Runtime:** Blue/Green management via swap/restart/rollback actions (require explicit confirm), OpenCode auth and model selection (including **Disconnect** and a preserved custom model), runtime config editor (`phoenix.config.json` with hot-reload), searchable/copyable live logs, the noVNC desktop link, and the last crash log (if present). Saving OpenCode settings asks for confirmation because it restarts the active slot.
+- **Settings:** Appearance (theme), workspace mode, and chat behavior defaults (browser preferences only).
+
+The two persistent side rails carry live snapshot data rather than placeholder text: **Context** shows the active slot, last-known-good slot, generation and last swap reason; the **Runtime Inspector** shows PID, uptime, heartbeat age and consecutive crashes, and links to the crash log. There is no Automations route — it was a permanently disabled stub (#120).
 
 **Phase B live route**
 
 - **Sessions** shows searchable Phoenix sessions with parent and worker relationships, lifecycle state,
-  model, usage and budgets, and a paged transcript. The selected session streams updates; its action
-  buttons stay disabled because mutations belong to Chat.
+  model, usage and budgets, and a paged transcript. The selected session streams updates; its mutation
+  buttons stay disabled because mutations belong to Chat, but `main` and `chat` sessions offer
+  **Open in Chat**, which switches route and selects that conversation.
 
 **Phase C live route**
 
-- **Chat** defaults to `agent:main:main` ("Shared Main") and can create or select independent
+- **Chat** defaults to `agent:main:main` ("Shared Main") — or to an independent session when the
+  Settings default scope says so — and can create or select independent
   `chat` sessions. It submits prompts, steers, stops, compacts, and resolves approvals only when the
-  adapter reports the matching capability. Reasoning stays hidden until the Settings toggle is on.
-  Queued prompts report their task, live tool activity is compact by default, and failed mutations
-  keep the draft.
+  adapter reports the matching capability. Collapsed tool output is a real `<details>` disclosure with
+  a `<summary>` and the full output in a `<pre>`; every pending approval renders with its own
+  Approve/Deny pair; one mutation runs at a time. Queued prompts report their task, live tool activity
+  is compact by default, and failed mutations keep the draft. Per-session drafts restore on load and
+  on every conversation switch, and a new conversation opens in a `<dialog>` instead of a blocking
+  `prompt()`.
 - Shared Main is one Pi Durable conversation admitted by both the browser and Telegram. Browser
   prompts are durable tasks; a reload reconstructs the same transcript from the projection.
 

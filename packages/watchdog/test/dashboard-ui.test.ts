@@ -79,6 +79,11 @@ class FakeElement {
     this.attributes[name] = value;
   }
 
+  returnValue = "";
+  showModal(): void {
+    this.attributes.open = "";
+  }
+
   getAttribute(name: string): string | null {
     return this.attributes[name] ?? null;
   }
@@ -98,8 +103,9 @@ class FakeElement {
     if (!this.disabled) this.dispatch("click");
   }
 
-  dispatch(type: string): void {
-    for (const listener of this.listeners.get(type) ?? []) listener();
+  dispatch(type: string, event?: unknown): void {
+    for (const listener of this.listeners.get(type) ?? [])
+      (listener as (value: unknown) => void)(event);
   }
 }
 
@@ -245,8 +251,9 @@ function modalBehaviorHarness() {
 }
 
 function regionToggleHarness(mode: "expanded" | "compact" | "focus") {
+  // #120: `collapsedRegions` is the source of truth and `mode` is derived from it.
   const normalization = clientFunctions(
-    "      function normalizeWorkspacePresentation(",
+    "      function normalizedStrings(",
     "      function renderAsyncState(",
   );
   const toggles = clientFunctions(
@@ -304,6 +311,7 @@ function regionToggleHarness(mode: "expanded" | "compact" | "focus") {
     "primarySheetQuery",
     "secondarySheetQuery",
     `const PREFERENCE_STORAGE_KEY = "phoenix_control_ui_preferences_v1";
+     const WORKSPACE_MODES = ["expanded", "compact", "focus"];
      const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
      let mobileOpenRegion = null;
      function openMobileSheet() {}
@@ -362,6 +370,9 @@ const runtimeElementNames = [
   "kvBlue",
   "kvGreen",
   "kvRuntime",
+  "contextKv",
+  "inspectorKv",
+  "inspectorCrash",
   "attentionSummary",
   "logsView",
   "autoscroll",
@@ -423,7 +434,7 @@ function validSnapshot() {
       blue: { exists: true },
       green: { exists: true },
     },
-    lastCrashLog: null,
+    lastCrashLog: null as string | null,
     recentLogs: ["started"],
   };
 }
@@ -557,6 +568,7 @@ function sessionsViewHarness() {
   const setKv = (element: FakeElement, rows: string[][]) => {
     element.textContent = rows.map(([key, value]) => `${key} ${value}`).join("\n");
   };
+  const opened: string[] = [];
   const createView = new Function(
     "document",
     "EventSource",
@@ -577,6 +589,7 @@ function sessionsViewHarness() {
     renderAsyncState: typeof renderAsyncState;
     setKv: typeof setKv;
     withTokenQuery: (url: string) => string;
+    onOpenInChat: (key: string) => void;
   }) => { setActive: (active: boolean) => Promise<void>; refresh: () => Promise<void> };
   return {
     view: createView({
@@ -584,7 +597,9 @@ function sessionsViewHarness() {
       renderAsyncState,
       setKv,
       withTokenQuery: (url) => url + "&token=test",
+      onOpenInChat: (key: string) => opened.push(key),
     }),
+    opened,
     el: document.getElementById,
     streams,
     requests,
@@ -603,6 +618,212 @@ function sessionsViewHarness() {
       await new Promise(setImmediate);
     },
   };
+}
+
+function chatViewHarness() {
+  const elements = new Map<string, FakeElement>();
+  const document = {
+    activeElement: null,
+    createElement: () => new FakeElement(),
+    getElementById(id: string) {
+      if (!elements.has(id)) elements.set(id, new FakeElement());
+      return elements.get(id)!;
+    },
+  };
+  const store = new Map<string, string>();
+  const requests: Array<{ path: string; init?: { method?: string; body?: string } }> = [];
+  const timers = new Set<() => void>();
+  const state: {
+    entries: Array<Record<string, unknown>>;
+    sessions: Array<Record<string, unknown>>;
+    status: number;
+  } = {
+    entries: [{ id: "entry-1", role: "assistant", source: "browser", text: "hello" }],
+    sessions: [
+      { key: "agent:main:main", title: "Shared Main", kind: "main", state: "idle" },
+      { key: "agent:main:chat-1", title: "Side chat", kind: "chat", state: "idle" },
+    ],
+    status: 200,
+  };
+  class FakeChatStream {
+    static CLOSED = 2;
+    readonly url: string;
+    onerror: (() => void) | null = null;
+    readyState = 1;
+    closed = false;
+    private listeners = new Map<string, (event: { data: string }) => void>();
+
+    constructor(url: string) {
+      this.url = url;
+    }
+
+    addEventListener(type: string, listener: (event: { data: string }) => void) {
+      this.listeners.set(type, listener);
+    }
+
+    send(type: string, value: unknown) {
+      this.listeners.get(type)?.({ data: JSON.stringify(value) });
+    }
+
+    close() {
+      this.closed = true;
+    }
+  }
+  const streams: FakeChatStream[] = [];
+  class EventSource extends FakeChatStream {
+    constructor(url: string) {
+      super(url);
+      streams.push(this);
+    }
+  }
+  const apiFetch = async (path: string, init?: { method?: string; body?: string }) => {
+    requests.push({ path, init });
+    if (state.status !== 200) {
+      return { status: state.status, ok: false, json: async () => ({}) };
+    }
+    if (path.endsWith("/capabilities")) {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({
+          prompts: true,
+          steer: true,
+          cancel: true,
+          compact: true,
+          approvals: true,
+          events: true,
+        }),
+      };
+    }
+    if (path.endsWith("/sessions")) {
+      if (init?.method === "POST") {
+        return {
+          status: 201,
+          ok: true,
+          json: async () => ({
+            key: "agent:main:chat-new",
+            title: "new",
+            kind: "chat",
+            state: "idle",
+          }),
+        };
+      }
+      return { status: 200, ok: true, json: async () => ({ sessions: state.sessions }) };
+    }
+    if (path.includes("/transcript")) {
+      return {
+        status: 200,
+        ok: true,
+        json: async () => ({ entries: state.entries, nextBefore: null }),
+      };
+    }
+    return { status: 200, ok: true, json: async () => ({}) };
+  };
+  const renderAsyncState = (element: FakeElement, nextState: string, message: string) => {
+    element.dataset.asyncState = nextState;
+    element.textContent = message;
+  };
+  const defaults = {
+    showToolActivity: true,
+    expandToolOutput: false,
+    preserveDrafts: true,
+    enterSends: true,
+    defaultLanding: "overview",
+    defaultChatScope: "shared-main",
+  };
+  const createView = new Function(
+    "document",
+    "EventSource",
+    "localStorage",
+    "setTimeout",
+    "clearTimeout",
+    "crypto",
+    `${clientFunctions("      function createChatView(", "      function createSessionsView(")};
+     return createChatView;`,
+  )(
+    document,
+    EventSource,
+    {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => void store.set(key, value),
+    },
+    (callback: () => void) => {
+      timers.add(callback);
+      return callback;
+    },
+    (callback: () => void) => timers.delete(callback),
+    undefined,
+  ) as (dependencies: {
+    apiFetch: typeof apiFetch;
+    withTokenQuery: (url: string) => string;
+    renderAsyncState: typeof renderAsyncState;
+    presets: () => Record<string, unknown>;
+  }) => {
+    setActive: (active: boolean) => Promise<void>;
+    refresh: () => Promise<void>;
+    select: (sessionKey: string) => Promise<void>;
+  };
+  const view = createView({
+    apiFetch,
+    withTokenQuery: (url) => url,
+    renderAsyncState,
+    presets: () => defaults,
+  });
+  return {
+    view,
+    el: document.getElementById,
+    requests,
+    streams,
+    drafts(drafts: Record<string, { text: string; requestId: string }>) {
+      store.set("phoenix_control_ui_chat_drafts_v1", JSON.stringify(drafts));
+    },
+    setEntries(entries: Array<Record<string, unknown>>) {
+      state.entries = entries;
+    },
+    emitLive(live: unknown) {
+      streams.at(-1)!.send("session", { key: "agent:main:main", live });
+    },
+    async settle() {
+      for (let index = 0; index < 5; index += 1) await new Promise(setImmediate);
+    },
+  };
+}
+
+function bootstrapFailureHarness() {
+  const names = ["sseText", "usage", "backups", "audit", "cfgFeedback", "ocStatus"] as const;
+  const els = Object.fromEntries(names.map((name) => [name, new FakeElement()])) as Record<
+    (typeof names)[number],
+    FakeElement
+  >;
+  const assertive: string[] = [];
+  const polite: string[] = [];
+  const renderAsyncState = (
+    target: FakeElement,
+    state: string,
+    message: string,
+    options: { quiet?: boolean } = {},
+  ) => {
+    const isAssertive = !options.quiet && (state === "error" || state === "unauthorized");
+    target.setAttribute("role", isAssertive ? "alert" : "status");
+    target.setAttribute("aria-live", isAssertive ? "assertive" : "polite");
+    (isAssertive ? assertive : polite).push(message);
+  };
+  const block = clientFunctions(
+    "      async function renderBootstrapFailure(",
+    "      function setKv(",
+  );
+  const fail = new Function(
+    "els",
+    "renderAsyncState",
+    "renderResponseFailure",
+    `${block}; return renderBootstrapFailure;`,
+  )(
+    els,
+    renderAsyncState,
+    async (target: FakeElement, res: { status: number }, message: string, options = {}) =>
+      renderAsyncState(target, res.status === 401 ? "unauthorized" : "error", message, options),
+  ) as (res?: { status: number }) => Promise<void>;
+  return { fail: () => fail(), assertive, polite };
 }
 
 function elementText(element: FakeElement): string {
@@ -638,7 +859,7 @@ function themeToken(styles: string, theme: string, token: string): string {
 describe("Control UI Shell Contract", () => {
   it("renders hybrid navigation and workspace modes", () => {
     const html = renderDashboardHtml();
-    for (const label of ["Overview", "Chat", "Sessions", "Automations", "Runtime", "Settings"]) {
+    for (const label of ["Overview", "Chat", "Sessions", "Runtime", "Settings"]) {
       assert.match(html, new RegExp(`>${label}<`));
     }
     for (const mode of ["expanded", "compact", "focus"]) {
@@ -669,7 +890,7 @@ describe("Control UI Shell Contract", () => {
 
   it("renders accessible route targets for every workspace", () => {
     const html = renderDashboardHtml();
-    for (const route of ["overview", "chat", "sessions", "automations", "runtime", "settings"]) {
+    for (const route of ["overview", "chat", "sessions", "runtime", "settings"]) {
       assert.match(html, new RegExp(`href="#route-${route}"`));
       assert.match(html, new RegExp(`id="route-${route}"`));
       assert.match(html, new RegExp(`data-route-view="${route}"`));
@@ -721,16 +942,12 @@ describe("Control UI Shell Contract", () => {
       collapsedRegions: [],
       collapsedPanels: [],
       chatDefaults: {
-        streamReplies: true,
         showToolActivity: true,
         expandToolOutput: false,
         preserveDrafts: true,
         enterSends: true,
-        showReasoning: false,
         defaultLanding: "overview",
         defaultChatScope: "shared-main",
-        autoExpandInspectorOnFailure: true,
-        autoTitleSessions: true,
       },
     };
 
@@ -740,6 +957,19 @@ describe("Control UI Shell Contract", () => {
       ...defaults,
       theme: "bone",
     });
+    // #120: a preference that no code reads is no longer part of the stored shape.
+    assert.deepEqual(
+      load(
+        JSON.stringify({
+          version: 1,
+          chatDefaults: { showReasoning: true, defaultChatScope: "independent" },
+        }),
+      ),
+      {
+        ...defaults,
+        chatDefaults: { ...defaults.chatDefaults, defaultChatScope: "independent" },
+      },
+    );
     assert.deepEqual(
       load(
         JSON.stringify({
@@ -747,10 +977,7 @@ describe("Control UI Shell Contract", () => {
           chatDefaults: { showReasoning: true, defaultChatScope: "invalid" },
         }),
       ),
-      {
-        ...defaults,
-        chatDefaults: { ...defaults.chatDefaults, showReasoning: true },
-      },
+      defaults,
     );
   });
 
@@ -781,7 +1008,7 @@ describe("Control UI Shell Contract", () => {
     const styles = renderDashboardStyles();
     const narrow = styles.slice(styles.indexOf("@media (max-width: 1100px)"));
     assert.match(narrow, /\.secondary-rails\s*\{[\s\S]*position:\s*fixed/);
-    assert.doesNotMatch(narrow, /\.secondary-rails\s*\{[\s\S]*display:\s*none/);
+    assert.doesNotMatch(narrow, /\.secondary-rails\s*\{[^}]*display:\s*none/);
     assert.match(
       styles,
       /@media \(max-width: 760px\)[\s\S]*\.primary-rail\s*\{[\s\S]*position:\s*fixed/,
@@ -880,10 +1107,10 @@ describe("Control UI Shell Contract", () => {
 
   it("provides one shared accessible async-state renderer", () => {
     const client = renderDashboardClient();
-    assert.match(client, /function renderAsyncState\(target, state, safeMessage\)/);
+    assert.match(client, /function renderAsyncState\(target, state, safeMessage, options = \{\}\)/);
     assert.match(client, /target\.dataset\.asyncState = state/);
     assert.match(client, /target\.textContent = safeMessage/);
-    assert.match(client, /setAttribute\(\s*"role",\s*state === "error"/);
+    assert.match(client, /setAttribute\("role", assertive \? "alert" : "status"\)/);
     assert.match(client, /aria-live/);
   });
 
@@ -1276,18 +1503,27 @@ describe("Control UI Shell Contract", () => {
     assert.match(settings, /data-workspace-mode="compact"/);
     assert.match(settings, /data-workspace-mode="focus"/);
     for (const name of [
-      "streamReplies",
       "showToolActivity",
       "expandToolOutput",
       "preserveDrafts",
       "enterSends",
-      "showReasoning",
+      "defaultLanding",
+      "defaultChatScope",
     ]) {
       assert.match(settings, new RegExp(`data-chat-default="${name}"`));
     }
+    // #120: these five were rendered but never read; they are gone rather than decorative.
+    for (const dead of [
+      "streamReplies",
+      "showReasoning",
+      "autoExpandInspectorOnFailure",
+      "autoTitleSessions",
+    ]) {
+      assert.doesNotMatch(settings, new RegExp(`data-chat-default="${dead}"`));
+    }
   });
 
-  it("provides the Chat workspace and keeps Automations unavailable", () => {
+  it("provides the Chat workspace and no dead Automations stub", () => {
     const html = renderDashboardHtml();
     const chat = routeHtml(html, "chat");
     assert.doesNotMatch(chat, /read-only/);
@@ -1311,9 +1547,9 @@ describe("Control UI Shell Contract", () => {
     }
     assert.match(chat, /Shift\+Enter/);
     assert.match(chat, /aria-live="polite"/);
-    const automations = routeHtml(html, "automations");
-    assert.match(automations, /disabled/);
-    assert.match(automations, /agent control adapter unavailable/);
+    // #120: the Automations route was a permanently disabled stub, so it is gone.
+    assert.doesNotMatch(html, /id="route-automations"/);
+    assert.doesNotMatch(html, />Automations</);
     const sessions = routeHtml(html, "sessions");
     assert.match(sessions, /Read-only/);
     for (const id of [
@@ -1493,21 +1729,25 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /chatView\.setActive\(route === "chat"\)/);
   });
 
-  it("defaults the chat workspace to Shared Main and reasoning off", () => {
+  it("defaults the chat workspace to Shared Main unless Settings asks for independent", () => {
     const client = renderDashboardClient();
-    assert.match(client, /showReasoning: false/);
+    assert.match(client, /defaultChatScope: "shared-main"/);
     const chat = clientFunctions("function createChatView(", "const chatView =");
     assert.match(chat, /const MAIN_KEY = "agent:main:main"/);
     assert.match(chat, /session\.key === MAIN_KEY \? "Shared Main"/);
+    // #120: the scope toggle is read instead of being decorative.
+    assert.match(chat, /defaultChatScope === "independent"/);
   });
 
-  it("persists normalized chat presentation defaults", () => {
+  it("persists only chat presentation defaults that the client reads", () => {
     const client = renderDashboardClient();
     assert.match(client, /chatDefaults/);
-    assert.match(client, /streamReplies: true/);
     assert.match(client, /showToolActivity: true/);
-    assert.match(client, /showReasoning: false/);
+    assert.match(client, /expandToolOutput: false/);
     assert.match(client, /function applyChatDefaults\(/);
+    for (const dead of ["streamReplies:", "showReasoning:", "autoTitleSessions:"]) {
+      assert.equal(client.includes(dead), false, `${dead} should not be persisted`);
+    }
   });
 
   it("renders and persists independently collapsible Overview panels", () => {
@@ -1532,91 +1772,70 @@ describe("Control UI Shell Contract", () => {
     assert.match(client, /savePreferences\(\)/);
   });
 
-  it("persists only coherent workspace mode and region combinations", () => {
+  it("derives the workspace mode from independent region collapses", () => {
     const functions = clientFunctions(
-      "      function normalizeWorkspacePresentation(",
+      "      function normalizedStrings(",
       "      function renderAsyncState(",
     );
-    const normalize = new Function(
-      `const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
+    const evaluate = new Function(
+      `const WORKSPACE_MODES = ["expanded", "compact", "focus"];
+       const COLLAPSIBLE_REGIONS = ["primary-rail", "context-rail", "runtime-inspector"];
        ${functions};
-       return normalizeWorkspacePresentation;`,
-    )() as (regions: string[]) => { mode: string; collapsedRegions: string[] };
-    const regions = ["primary-rail", "context-rail", "runtime-inspector"];
-    const expectedSets = new Map([
-      ["expanded", []],
-      ["compact", ["context-rail", "runtime-inspector"]],
-      ["focus", regions],
-    ]);
+       return { workspaceModeForRegions, normalizeCollapsedRegions };`,
+    )() as {
+      workspaceModeForRegions(regions: string[]): string;
+      normalizeCollapsedRegions(regions: string[]): string[];
+    };
+    const { workspaceModeForRegions: mode, normalizeCollapsedRegions: normalize } = evaluate;
 
-    for (let mask = 0; mask < 8; mask += 1) {
-      const requested = regions.filter((_region, index) => (mask & (1 << index)) !== 0);
-      const normalized = normalize(requested);
-      assert.deepEqual(
-        normalized.collapsedRegions,
-        expectedSets.get(normalized.mode),
-        `contradictory mode for ${requested.join(",") || "no regions"}: ${normalized.mode}`,
-      );
-    }
-    assert.deepEqual(normalize([]), { mode: "expanded", collapsedRegions: [] });
-    assert.deepEqual(normalize(["context-rail", "runtime-inspector"]), {
-      mode: "compact",
-      collapsedRegions: ["context-rail", "runtime-inspector"],
-    });
-    assert.deepEqual(normalize(["context-rail"]), {
-      mode: "compact",
-      collapsedRegions: ["context-rail", "runtime-inspector"],
-    });
-    assert.deepEqual(normalize(["runtime-inspector"]), {
-      mode: "compact",
-      collapsedRegions: ["context-rail", "runtime-inspector"],
-    });
-    assert.deepEqual(normalize(["primary-rail"]), {
-      mode: "expanded",
-      collapsedRegions: [],
-    });
-    assert.deepEqual(normalize(regions), { mode: "focus", collapsedRegions: regions });
+    assert.equal(mode([]), "expanded");
+    assert.equal(mode(["context-rail", "runtime-inspector"]), "compact");
+    assert.equal(mode(["primary-rail", "context-rail", "runtime-inspector"]), "focus");
+    // #120: any other combination is a first-class state, not coerced back to a preset.
+    assert.equal(mode(["primary-rail"]), "custom");
+    assert.equal(mode(["context-rail"]), "custom");
+
+    assert.deepEqual(normalize(["context-rail", "unknown", "context-rail"]), ["context-rail"]);
+    assert.deepEqual(normalize([]), []);
   });
 
   it("makes restore buttons switch Compact and Focus to Expanded persistently", () => {
-    for (const initial of ["compact", "focus"] as const) {
-      for (const region of ["context-rail", "runtime-inspector"] as const) {
-        const harness = regionToggleHarness(initial);
-
-        harness.controls.get(`restore:${region}`)!.click();
-
-        assert.equal(harness.api.preferences.mode, "expanded");
-        assert.deepEqual(harness.api.preferences.collapsedRegions, []);
-        assert.equal(harness.targets["primary-rail"].hidden, false);
-        assert.equal(harness.targets["context-rail"].hidden, false);
-        assert.equal(harness.targets["runtime-inspector"].hidden, false);
-        assert.deepEqual(JSON.parse(harness.persisted.at(-1)!), harness.api.preferences);
-      }
-    }
-
+    // Explicit workspace-mode buttons still write a preset...
     for (const region of ["primary-rail", "context-rail", "runtime-inspector"] as const) {
       const harness = regionToggleHarness("focus");
-
       harness.controls.get(`restore:${region}`)!.click();
-
-      assert.equal(harness.api.preferences.mode, "expanded");
-      assert.deepEqual(harness.api.preferences.collapsedRegions, []);
+      // ...but restoring one region must not reopen the other two (#120).
+      assert.deepEqual(
+        harness.api.preferences.collapsedRegions,
+        ["primary-rail", "context-rail", "runtime-inspector"].filter((value) => value !== region),
+      );
+      assert.notEqual(harness.api.preferences.mode, "focus");
+      assert.equal(harness.targets[region].hidden, false);
+      assert.deepEqual(JSON.parse(harness.persisted.at(-1)!), harness.api.preferences);
     }
   });
 
-  it("keeps direct collapse derivation for open regions canonical", () => {
-    const harness = regionToggleHarness("expanded");
+  it("collapses and restores each region without touching the others", () => {
+    const expanded = regionToggleHarness("expanded");
+    expanded.controls.get("collapse:primary-rail")!.click();
+    // #120: this used to snap straight back open because it normalised to the Expanded preset.
+    assert.deepEqual(expanded.api.preferences.collapsedRegions, ["primary-rail"]);
+    assert.equal(expanded.api.preferences.mode, "custom");
+    assert.equal(expanded.targets["primary-rail"].hidden, true);
+    assert.equal(expanded.targets["context-rail"].hidden, false);
+    assert.equal(expanded.targets["runtime-inspector"].hidden, false);
 
-    harness.controls.get("collapse:context-rail")!.click();
+    expanded.controls.get("restore:primary-rail")!.click();
+    assert.deepEqual(expanded.api.preferences.collapsedRegions, []);
+    assert.equal(expanded.api.preferences.mode, "expanded");
 
-    assert.equal(harness.api.preferences.mode, "compact");
-    assert.deepEqual(harness.api.preferences.collapsedRegions, [
-      "context-rail",
-      "runtime-inspector",
-    ]);
-    assert.equal(harness.targets["primary-rail"].hidden, false);
-    assert.equal(harness.targets["context-rail"].hidden, true);
-    assert.equal(harness.targets["runtime-inspector"].hidden, true);
+    const secondary = regionToggleHarness("expanded");
+    secondary.controls.get("collapse:context-rail")!.click();
+    // #120: collapsing the context rail used to take the inspector with it.
+    assert.deepEqual(secondary.api.preferences.collapsedRegions, ["context-rail"]);
+    assert.equal(secondary.targets["context-rail"].hidden, true);
+    assert.equal(secondary.targets["runtime-inspector"].hidden, false);
+    assert.equal(secondary.targets["primary-rail"].hidden, false);
   });
 
   it("repairs restored preferences with inconsistent modes and region visibility", () => {
@@ -1662,6 +1881,254 @@ describe("Control UI Shell Contract", () => {
       }).collapsedPanels,
       ["usage"],
     );
+  });
+
+  it("restores per-session drafts on load and on every conversation switch", async () => {
+    const harness = chatViewHarness();
+    harness.drafts({
+      "agent:main:main": { text: "unsent thought", requestId: "web:1" },
+      "agent:main:chat-1": { text: "side-chat draft", requestId: "web:2" },
+    });
+
+    await harness.view.setActive(true);
+    // #120: the first load used to run before a session was chosen, so no draft was ever restored.
+    assert.equal(harness.el("chat-input").value, "unsent thought");
+    assert.equal(harness.el("chat-draft-note").textContent, "Draft restored");
+
+    harness.el("chat-session-select").value = "agent:main:chat-1";
+    harness.el("chat-session-select").dispatch("change");
+    assert.equal(harness.el("chat-input").value, "side-chat draft");
+
+    harness.el("chat-session-select").value = "agent:main:main";
+    harness.el("chat-session-select").dispatch("change");
+    assert.equal(harness.el("chat-input").value, "unsent thought");
+    await harness.settle();
+  });
+
+  it("renders collapsed tool output as a real disclosure with the full output", async () => {
+    const harness = chatViewHarness();
+    harness.setEntries([
+      {
+        id: "tool-1",
+        role: "tool",
+        source: "browser",
+        toolName: "bash",
+        text: "line one\nline two\nline three",
+      },
+    ]);
+    await harness.view.setActive(true);
+
+    const row = harness.el("chat-transcript").children[0]!;
+    const disclosure = row.children[1]!;
+    const [summary, pre] = disclosure.children;
+    // #120: the pre-fix code appended an empty <details> beside a 160-char teaser.
+    assert.ok(summary, "missing <summary>");
+    assert.ok(pre, "missing <pre>");
+    assert.match(summary!.textContent, /Tool output/);
+    assert.equal(pre!.textContent, "line one\nline two\nline three");
+    await harness.settle();
+  });
+
+  it("renders every pending approval with its own decision buttons", async () => {
+    const harness = chatViewHarness();
+    await harness.view.setActive(true);
+    harness.emitLive({
+      status: "approval",
+      tools: [],
+      approvals: [
+        { requestId: "req-1", toolName: "bash", summary: "run tests" },
+        { requestId: "req-2", toolName: "write", summary: "edit file" },
+      ],
+    });
+    await harness.settle();
+
+    const list = harness.el("chat-live").children.find((child) => child.children.length === 2);
+    assert.ok(list, "approval list missing");
+    assert.equal(list!.children.length, 2);
+    // #120: only approvals[0] used to be rendered.
+    const secondRow = list!.children[1]!;
+    assert.match(secondRow.textContent, /edit file/);
+    secondRow.children[0]!.click();
+    await harness.settle();
+    assert.match(harness.requests.at(-1)!.path, /\/approvals\/req-2$/);
+  });
+
+  it("guards chat mutations against double submits", async () => {
+    const harness = chatViewHarness();
+    await harness.view.setActive(true);
+    harness.el("chat-input").value = "hello";
+    const submit = { preventDefault() {} };
+    harness.el("chat-composer").dispatch("submit", submit);
+    harness.el("chat-composer").dispatch("submit", submit);
+    await harness.settle();
+
+    const prompts = harness.requests.filter((request) => request.path.endsWith("/prompt"));
+    assert.equal(prompts.length, 1, "a double submit queued two prompts");
+    assert.equal(harness.el("chat-composer").getAttribute("aria-busy"), "false");
+  });
+
+  it("creates a conversation from a dialog instead of window.prompt", async () => {
+    const harness = chatViewHarness();
+    await harness.view.setActive(true);
+    const client = renderDashboardClient();
+    assert.doesNotMatch(client, /window\.prompt/);
+
+    harness.el("chat-new-session").click();
+    // FakeElement.showModal records `open`, so the click really opened the dialog.
+    assert.equal(harness.el("new-chat-dialog").getAttribute("open"), "");
+
+    harness.el("new-chat-name").value = "Fresh chat";
+    harness.el("new-chat-dialog").returnValue = "create";
+    harness.el("new-chat-dialog").dispatch("close");
+    await harness.settle();
+
+    const create = harness.requests.find(
+      (request) => request.path.endsWith("/sessions") && request.init?.method === "POST",
+    );
+    assert.ok(create, "no create request");
+    assert.deepEqual(JSON.parse(create!.init!.body!), { title: "Fresh chat" });
+  });
+
+  it("announces a bootstrap failure once and retries it with backoff", async () => {
+    const harness = bootstrapFailureHarness();
+    await harness.fail();
+    assert.equal(harness.assertive.length, 1, "expected exactly one assertive alert");
+    assert.equal(harness.polite.length, 5);
+
+    const delay = clientFunctions(
+      "      function nextBootstrapDelay(",
+      "      function scheduleBootstrapRetry(",
+    );
+    const next = new Function(`${delay}; return nextBootstrapDelay;`)() as (
+      attempts: number,
+    ) => number;
+    assert.equal(next(1), 1000);
+    assert.equal(next(2), 2000);
+    assert.equal(next(3), 4000);
+    assert.equal(next(10), 30000);
+
+    const client = renderDashboardClient();
+    assert.match(client, /scheduleBootstrapRetry\(\);/);
+    assert.match(client, /els\.retryButton\.addEventListener/);
+    assert.match(renderDashboardShell(), /id="btn-bootstrap-retry"/);
+  });
+
+  it("filters, clears, and copies the live log view", () => {
+    const filter = clientFunctions(
+      "      function filterLogLines(",
+      "      function visibleLogLines(",
+    );
+    const apply = new Function(`${filter}; return filterLogLines;`)() as (
+      lines: string[],
+      value: string,
+    ) => string[];
+    assert.deepEqual(apply(["boot ok", "crash log", "ready"], "crash"), ["crash log"]);
+    assert.deepEqual(apply(["boot ok", "ready"], "  "), ["boot ok", "ready"]);
+    assert.deepEqual(apply(["a", "b"], "nothing"), []);
+
+    const shell = renderDashboardShell();
+    for (const id of ["logs-filter", "btn-logs-copy", "btn-logs-clear", "logs-note"]) {
+      assert.match(shell, new RegExp(`id="${id}"`));
+    }
+  });
+
+  it("keeps a custom OpenCode model selectable instead of silently replacing it", () => {
+    const block = clientFunctions(
+      "      function selectConfiguredModel(",
+      "      async function loadOpenCodeAuth(",
+    );
+    type FakeOption = { value: string; textContent: string };
+    const options: FakeOption[] = [
+      { value: "deepseek-v4.1-flash", textContent: "deepseek-v4.1-flash" },
+    ];
+    const select = {
+      options,
+      value: "",
+      append(option: FakeOption) {
+        options.push(option);
+      },
+    };
+    const run = new Function("document", `${block}; return selectConfiguredModel;`)({
+      createElement: () => new FakeElement(),
+    }) as (target: typeof select, modelId: string) => boolean;
+
+    assert.equal(run(select, "deepseek-v4.1-flash"), true);
+    assert.equal(select.options.length, 1);
+    assert.equal(run(select, "my-private-model"), true);
+    assert.equal(select.options.length, 2);
+    assert.equal(select.options[1]!.value, "my-private-model");
+    assert.equal(select.value, "my-private-model");
+    assert.equal(run(select, ""), false);
+  });
+
+  it("wires the Context and Runtime Inspector rails to the live snapshot", () => {
+    const client = snapshotRuntimeClient();
+    const snapshot = validSnapshot();
+    snapshot.lastCrashLog = "boom";
+    client.renderSnapshot(snapshot);
+
+    assert.match(elementText(client.els.contextKv), /Active slot.*blue/);
+    assert.match(elementText(client.els.contextKv), /Last known good.*green/);
+    assert.match(elementText(client.els.inspectorKv), /PID.*1234/);
+    // The crash-log sentence is a link now, not prose in the Attention summary.
+    assert.match(elementText(client.els.attentionSummary), /crash log is available/);
+    assert.ok(
+      client.els.attentionSummary.children.some(
+        (child) => child.attributes.href === "#route-runtime",
+      ),
+      "crash log mention is not a link",
+    );
+    assert.equal(client.els.inspectorCrash.hidden, false);
+  });
+
+  it("offers Open in Chat for main and chat sessions only", async () => {
+    const harness = sessionsViewHarness();
+    await harness.view.setActive(true);
+    harness.el("sessions-list").children[0]!.children[0]!.click();
+    await new Promise(setImmediate);
+    assert.equal(harness.el("session-open-chat").hidden, false);
+
+    harness.el("session-open-chat").click();
+    assert.deepEqual(harness.opened, [mainSession.key]);
+
+    harness.el("sessions-list").children[1]!.children[0]!.click();
+    await new Promise(setImmediate);
+    // Worker sessions have no chat composer.
+    assert.equal(harness.el("session-open-chat").hidden, true);
+    await harness.view.setActive(false);
+  });
+
+  it("uses a single-column mobile nav and a decluttered sticky toolbar", () => {
+    const styles = renderDashboardStyles();
+    const narrow = styles.slice(styles.indexOf("@media (max-width: 760px)"));
+    assert.match(
+      narrow,
+      /#primary-navigation\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/,
+    );
+    assert.doesNotMatch(narrow, /repeat\(3, minmax\(0, 1fr\)\)/);
+    assert.match(
+      narrow,
+      /\.workspace-toolbar\s*>\s*#workspace-mode-controls[\s\S]{0,200}display:\s*none/,
+    );
+    assert.match(narrow, /\.workspace-toolbar\s*>\s*#theme-controls[\s\S]{0,200}display:\s*none/);
+  });
+
+  it("uses an h2 in dialogs and moves focus when the route changes", () => {
+    const shell = renderDashboardShell();
+    assert.match(shell, /<dialog id="confirm-dialog"[\s\S]*?<h2 id="confirm-title">/);
+    assert.doesNotMatch(shell, /<h1 id="confirm-title">/);
+    assert.match(shell, /<dialog id="new-chat-dialog"[\s\S]*?<h2 id="new-chat-title">/);
+    assert.match(renderDashboardStyles(), /dialog h2\s*\{/);
+
+    const client = renderDashboardClient();
+    assert.match(client, /heading\.tabIndex = -1;/);
+    assert.match(client, /heading\.focus\(\);/);
+  });
+
+  it("surfaces the noVNC desktop from Runtime", () => {
+    const runtime = routeHtml(renderDashboardHtml(), "runtime");
+    assert.match(runtime, /href="\/desktop\/vnc\.html"/);
+    assert.match(runtime, /id="btn-oc-disconnect"/);
   });
 
   it("composes the split renderer sections into one document", () => {
