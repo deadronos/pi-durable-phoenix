@@ -89,7 +89,11 @@ describe("loop guard (#70)", () => {
     const guards = new LoopGuardSet({ softAfter: 3, hardAfter: 6, ignore: [] });
     // Three identical calls, but two from one conversation and one from another: neither is a loop.
     for (let index = 0; index < 2; index += 1) {
-      assert.equal(guards.begin("conv-a", "read", { path: "/tmp/x" }).action, "allow", "index");
+      assert.equal(
+        guards.begin("conv-a", "read", { path: "/tmp/x" }).action,
+        "allow",
+        `call ${String(index)} of conversation a is below the soft threshold`,
+      );
       guards.settle("conv-a", "read", { path: "/tmp/x" }, "same");
     }
     const other = guards.begin("conv-b", "read", { path: "/tmp/x" });

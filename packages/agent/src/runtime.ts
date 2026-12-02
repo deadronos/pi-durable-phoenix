@@ -263,7 +263,14 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   /** Activity bookkeeping for the session owning a conversation (#126). */
   noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
-  toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
+  toolExposure(): {
+    offered: number;
+    deferred: number;
+    removed: number;
+    codemode: boolean;
+    /** Every registered tool name (offered, deferred and removed), for the classification sweep. */
+    names: string[];
+  };
   toolUsage(): Promise<string | null>;
   /** `{ soft, hard }` when the loop guard fired in this process, else null. */
   loopGuardStats(): { soft: number; hard: number } | null;
@@ -1387,6 +1394,12 @@ export async function createPhoenixRuntime(
         deferred: exposure.deferred.length,
         removed: exposure.removed.length,
         codemode: codemodeSandbox !== undefined,
+        // Every name the registry holds, whatever the exposure policy did with it: the role gate
+        // classifies names, not exposures, so a tool removed from the model surface is still a name
+        // a conversation could reach through `codemode` (#114).
+        names: [
+          ...new Set([...exposure.offered, ...exposure.deferred, ...exposure.removed]),
+        ].toSorted(),
       };
     },
 

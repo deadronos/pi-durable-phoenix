@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
@@ -74,11 +74,16 @@ export function resolveUserAccess(
  *
  * `realpathSync` resolves every symlink on the path, but only for a path that exists — and the target
  * of a `write` usually does not. So the longest existing prefix is canonicalised and the rest is
- * appended lexically: a path that does not exist yet cannot itself be a symlink, while a symlinked
- * *directory* above it (`workspace/link -> /etc`) is resolved and therefore caught.
+ * appended lexically, while a symlinked *directory* above it (`workspace/link -> /etc`) is resolved
+ * and therefore caught.
+ *
+ * A component that does not resolve is not proof of absence: the component itself can be a symlink
+ * whose target is missing (`ws/escape -> ~/.ssh/newkey`), which `realpathSync` reports as `ENOENT`
+ * and `open(2)` then follows — creating the file outside the tree (#114 review P2-1). So every
+ * component along the unresolvable tail is `lstat`ed, and a symlink there fails closed.
  *
  * Returns `undefined` when the prefix cannot be resolved for any reason other than "not there yet"
- * (a symlink loop, a permission error on a parent): such a path is treated as outside.
+ * (a symlink loop, a dangling symlink, a permission error on a parent): such a path is outside.
  */
 function canonicalPath(target: string): string | undefined {
   let current = target;
@@ -90,11 +95,29 @@ function canonicalPath(target: string): string | undefined {
     } catch (error) {
       const code = (error as { code?: unknown }).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+      if (isDanglingSymlink(current)) return undefined;
       const parent = dirname(current);
       if (parent === current) return tail.length === 0 ? current : undefined;
       tail.push(basename(current));
       current = parent;
     }
+  }
+}
+
+/**
+ * Is this existing path entry a symlink whose target does not resolve?
+ *
+ * `lstat` (not `stat`) is what tells a link from a directory, and it is the only way to see a link
+ * whose target is missing: `realpathSync` fails `ENOENT` for both "nothing here" and "a link to
+ * nothing here", and the two must not be treated alike. Anything other than a plain `ENOENT` is
+ * treated as a symlink (fail closed) — an unreadable component is not evidence of absence.
+ */
+function isDanglingSymlink(component: string): boolean {
+  try {
+    return lstatSync(component).isSymbolicLink();
+  } catch (error) {
+    const code = (error as { code?: unknown }).code;
+    return code !== "ENOENT" && code !== "ENOTDIR";
   }
 }
 
@@ -169,6 +192,58 @@ const NON_OWNER_TOOLS: ReadonlySet<string> = new Set([
   "skill_show",
 ]);
 
+/**
+ * How the access rules treat one tool name (#114).
+ *
+ * The point of naming the classes is that *every* registered tool falls into one of them: a tool
+ * whose name no rule knows is owner-only by the closed default, which is right for an MCP server or a
+ * plugin but wrong for a Phoenix tool somebody renamed — it would silently disappear for `trusted`
+ * and `guest` with only "requires role owner" to explain it. `tool-classification.test.ts` asserts
+ * the registry contains no `"unclassified"` name.
+ */
+export type ToolAccessClass =
+  /** Managed by the per-role blocks below: `read`, `write`, `edit`, `bash`, `codemode`, … */
+  | "role-scoped"
+  /** An owner-only family (`phoenix_*`, `cron_*`, `subagent_*`, …): never reaches a non-owner. */
+  | "owner-family"
+  /** A built-in that is deliberately owner-only although its name has no family prefix. */
+  | "owner-builtin"
+  /** No rule knows this name; the closed default makes it owner-only. */
+  | "unclassified";
+
+/** Prefixes (and two exact names) whose tools belong to the owner alone. */
+const OWNER_ONLY_FAMILY_PREFIXES = [
+  "phoenix_",
+  "cron_",
+  "subagent_",
+  "session_",
+  "memory_",
+  "desktop_",
+];
+const OWNER_ONLY_FAMILY_NAMES: ReadonlySet<string> = new Set(["skill_invoke", "skill_drafts"]);
+
+/**
+ * Built-ins that are owner-only without belonging to a family (and therefore would otherwise be
+ * covered only by the closed default). They are *named* rather than left to that default: `powershell`
+ * is a shell, and the codemode model bridges spend money — neither may reach a `trusted` or `guest`
+ * user by accident of a name the rules happen not to recognise. `tool-classification.test.ts` is what
+ * keeps this list honest against the registry.
+ */
+const OWNER_ONLY_BUILTINS: ReadonlySet<string> = new Set([
+  "powershell",
+  "pi.codemode.models.classify",
+  "pi.codemode.models.generateImages",
+]);
+
+export function classifyToolName(toolName: string): ToolAccessClass {
+  if (OWNER_ONLY_FAMILY_NAMES.has(toolName)) return "owner-family";
+  if (OWNER_ONLY_FAMILY_PREFIXES.some((prefix) => toolName.startsWith(prefix)))
+    return "owner-family";
+  if (NON_OWNER_TOOLS.has(toolName)) return "role-scoped";
+  if (OWNER_ONLY_BUILTINS.has(toolName)) return "owner-builtin";
+  return "unclassified";
+}
+
 export function evaluateToolPermission(ctx: ToolAccessContext): string | undefined {
   const { role, toolName, behavior } = ctx;
 
@@ -197,25 +272,15 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
   }
 
   // Administration, delegation, scheduling and private memory tools are owner-only.
+  const accessClass = classifyToolName(toolName);
   if (
-    (toolName.startsWith("phoenix_") ||
-      toolName.startsWith("cron_") ||
-      toolName.startsWith("subagent_") ||
-      // Talking to another session is delegation: a guest must not address one (#128 review P2-8).
-      toolName.startsWith("session_") ||
-      toolName.startsWith("memory_") ||
-      // A guest who can drive the shared desktop can read the owner's persisted browser session.
-      toolName.startsWith("desktop_") ||
-      toolName === "skill_invoke" ||
-      toolName === "skill_drafts") &&
-    role !== "owner"
+    role !== "owner" &&
+    (accessClass === "owner-family" ||
+      accessClass === "owner-builtin" ||
+      // Everything that is not an allowlisted non-owner tool is owner-only: MCP (`mcp__*`), plugin and
+      // hot-zone tools, and any extension that registers under a name this file does not know (#114).
+      accessClass === "unclassified")
   ) {
-    return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
-  }
-
-  // Everything that is not an allowlisted non-owner tool is owner-only: MCP (`mcp__*`), plugin and
-  // hot-zone tools, and any extension that registers under a name this file does not know (#114).
-  if (role !== "owner" && !NON_OWNER_TOOLS.has(toolName)) {
     return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
   }
 

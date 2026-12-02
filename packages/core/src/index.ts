@@ -221,6 +221,7 @@ export {
   WORKER_SESSION_KEY,
 } from "./sessions.ts";
 export {
+  classifyToolName,
   ConversationRoleDoc,
   evaluateToolPermission,
   getOrCreateUserConversationId,
@@ -228,6 +229,7 @@ export {
   type ResolvedUserAccess,
   resolveUserAccess,
   roleCwd,
+  type ToolAccessClass,
   type ToolAccessContext,
   UserConversationsDoc,
 } from "./roles.ts";

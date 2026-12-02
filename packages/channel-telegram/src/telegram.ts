@@ -226,7 +226,13 @@ export interface PhoenixChannelRuntime {
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
   thinking?(): { requested: string; effective: string; supported: string[]; clamped: boolean };
-  toolExposure?(): { offered: number; deferred: number; removed: number; codemode: boolean };
+  toolExposure?(): {
+    offered: number;
+    deferred: number;
+    removed: number;
+    codemode: boolean;
+    names?: string[];
+  };
   toolUsage?(): Promise<string | null>;
   leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{

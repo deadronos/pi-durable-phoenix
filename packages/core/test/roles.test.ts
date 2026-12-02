@@ -1,10 +1,18 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { createDefaultPhoenixConfig } from "../src/phoenix-config.ts";
-import { evaluateToolPermission, isWithinDir } from "../src/roles.ts";
+import { classifyToolName, evaluateToolPermission, isWithinDir } from "../src/roles.ts";
 
 function tempRoot(): string {
   return mkdtempSync(join(tmpdir(), "phoenix-roles-"));
@@ -69,6 +77,48 @@ describe("isWithinDir resolves symlinks (#114)", () => {
         false,
         "a plain sibling is still outside",
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a *dangling* symlink at the final component (#114 review P2-1)", () => {
+    const root = tempRoot();
+    try {
+      const workspace = join(root, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      // The link exists; its target does not. `realpathSync` says ENOENT for both "nothing here" and
+      // "a link to nothing here", so the old branch treated this as a file-to-be-created, and
+      // `open(2)` then followed the link and created the target outside the tree.
+      const outsideKey = join(root, "dot-ssh", "newkey");
+      symlinkSync(outsideKey, join(workspace, "escape"));
+      assert.equal(
+        isWithinDir(join(workspace, "escape"), workspace),
+        false,
+        "a dangling link is an escape, not an absence",
+      );
+      // Written through the link, `workspace/escape` would become the outside file.
+      assert.equal(existsSync(outsideKey), false, "nothing was written outside");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a *dangling* directory symlink above the new file (#114 review P2-1)", () => {
+    const root = tempRoot();
+    try {
+      const workspace = join(root, "workspace");
+      mkdirSync(workspace, { recursive: true });
+      // `escape-dir -> <outside>/newtree`, and the target does not exist: creating
+      // `workspace/escape-dir/file.txt` would `mkdir -p` the outside tree first.
+      const outsideTree = join(root, "outside", "newtree");
+      symlinkSync(outsideTree, join(workspace, "escape-dir"));
+      assert.equal(
+        isWithinDir(join(workspace, "escape-dir", "file.txt"), workspace),
+        false,
+        "the loop must catch a dangling link one level up, not just at the end",
+      );
+      assert.equal(existsSync(join(root, "outside")), false, "no outside tree was created");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -214,5 +264,32 @@ describe("MCP, plugin and unknown tools are owner-only (#114)", () => {
   it("still explains the built-in denials in the role's own words", () => {
     assert.match(reason("guest", "bash") ?? "", /not permitted for role "guest"/);
     assert.match(reason("trusted", "write") ?? "", /not permitted for role "trusted"/);
+  });
+});
+
+describe("tool names are classified exactly once (#114 review, 006)", () => {
+  it("names every class, and reports a renamed tool instead of absorbing it", () => {
+    // The three deliberate classes…
+    for (const [name, expected] of [
+      ["phoenix_status", "owner-family"],
+      ["cron_add", "owner-family"],
+      ["memory_write", "owner-family"],
+      ["desktop_screenshot", "owner-family"],
+      ["skill_invoke", "owner-family"],
+      ["skill_drafts", "owner-family"],
+      ["read", "role-scoped"],
+      ["bash", "role-scoped"],
+      ["codemode", "role-scoped"],
+      ["skill_show", "role-scoped"],
+      ["powershell", "owner-builtin"],
+      ["pi.codemode.models.classify", "owner-builtin"],
+    ] as const) {
+      assert.equal(classifyToolName(name), expected, name);
+    }
+    // …and the one that must stay visible: a tool nobody classified is refused for non-owners by the
+    // closed default, which is correct for an MCP server and wrong for a renamed Phoenix tool — so it
+    // reports *itself* rather than pretending to be an owner-only family member.
+    assert.equal(classifyToolName("search_tools"), "unclassified");
+    assert.equal(classifyToolName("mcp__github__list_issues"), "unclassified");
   });
 });
