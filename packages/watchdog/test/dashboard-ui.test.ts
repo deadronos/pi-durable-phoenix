@@ -27,6 +27,7 @@ class FakeElement {
   title = "";
   scrollTop = 0;
   scrollHeight = 0;
+  clientHeight = 0;
   dataset: Record<string, string> = {};
   children: FakeElement[] = [];
   attributes: Record<string, string> = {};
@@ -48,6 +49,10 @@ class FakeElement {
     for (const child of children) {
       child.ownerDocument = this.ownerDocument;
     }
+  }
+
+  removeChild(child: FakeElement): void {
+    this.children = this.children.filter((candidate) => candidate !== child);
   }
 
   contains(element: FakeElement): boolean {
@@ -385,6 +390,8 @@ type RuntimeElementName = (typeof runtimeElementNames)[number];
 function snapshotRuntimeClient(): {
   renderSnapshot: (snapshot: unknown) => void;
   renderLiveSnapshot: (snapshot: unknown) => void;
+  handleLiveLogEvent: (data: string) => boolean;
+  setSelection: (value: FakeSelection | null) => void;
   els: Record<RuntimeElementName, FakeElement>;
 } {
   const client = renderDashboardClient();
@@ -400,20 +407,42 @@ function snapshotRuntimeClient(): {
     target.dataset.asyncState = state;
     target.textContent = safeMessage;
   };
+  let selection: FakeSelection | null = null;
+  const documentStub = {
+    createElement: () => new FakeElement(),
+    getSelection: () => selection,
+  };
   const evaluate = new Function(
     "els",
     "document",
     "renderAsyncState",
     `let logLines = [];
+     let renderedLogLines = [];
+     let logRenderPending = false;
      let lastValidSnapshot = null;
      ${functions}
-     return { renderSnapshot, renderLiveSnapshot };`,
+     return { renderSnapshot, renderLiveSnapshot, handleLiveLogEvent, getLogLines: () => logLines };`,
   );
   return {
-    ...evaluate(els, { createElement: () => new FakeElement() }, renderAsyncState),
+    ...(evaluate(els, documentStub, renderAsyncState) as {
+      renderSnapshot: (snapshot: unknown) => void;
+      renderLiveSnapshot: (snapshot: unknown) => void;
+      handleLiveLogEvent: (data: string) => boolean;
+      getLogLines: () => string[];
+    }),
     els,
+    setSelection(value: FakeSelection | null) {
+      selection = value;
+    },
   };
 }
+
+/** Enough of the Selection API for the log viewer's "do not delete the selection" guard. */
+type FakeSelection = {
+  isCollapsed: boolean;
+  rangeCount: number;
+  getRangeAt: (index: number) => { startContainer: FakeElement; endContainer: FakeElement } | null;
+};
 
 function validSnapshot() {
   return {
@@ -610,6 +639,12 @@ function sessionsViewHarness() {
       return resolve;
     },
     timers,
+    /** Runs every queued timer (search debounce, retries) in insertion order. */
+    runTimers() {
+      const pending = [...timers];
+      timers.clear();
+      for (const callback of pending) callback();
+    },
     async runRetry() {
       const next = timers.values().next().value;
       assert.ok(next, "no retry queued");
@@ -1190,6 +1225,97 @@ describe("Control UI Shell Contract", () => {
     );
   });
 
+  it("appends log lines as nodes and prunes the oldest instead of rewriting the view (#118)", () => {
+    const client = snapshotRuntimeClient();
+    client.els.autoscroll.checked = true;
+    client.els.logsView.scrollHeight = 400;
+    client.els.logsView.scrollTop = 360;
+    client.els.logsView.clientHeight = 40;
+
+    client.renderSnapshot(validSnapshot());
+    assert.deepEqual(
+      client.els.logsView.children.map((child) => child.textContent),
+      ["started"],
+    );
+    const original = client.els.logsView.children[0];
+
+    // The same snapshot again must not touch the DOM at all.
+    client.renderSnapshot(validSnapshot());
+    assert.equal(client.els.logsView.children.length, 1);
+    assert.equal(client.els.logsView.children[0], original, "unchanged render kept the node");
+
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: ["started", "watching"] });
+    assert.deepEqual(
+      client.els.logsView.children.map((child) => child.textContent),
+      ["started", "watching"],
+    );
+    assert.equal(
+      client.els.logsView.children[0],
+      original,
+      "the old node was reused, not replaced",
+    );
+    assert.equal(
+      client.els.logsView.scrollTop,
+      client.els.logsView.scrollHeight,
+      "the reader was at the bottom, so autoscroll follows",
+    );
+
+    // A full 200-line window, then the same window shifted by one: one node appended, the oldest
+    // pruned, and the surviving nodes keep their identity (a textContent rewrite replaced all of them).
+    const window = Array.from({ length: 200 }, (_, index) => `line-${index}`);
+    const pruned = snapshotRuntimeClient();
+    pruned.els.autoscroll.checked = false;
+    pruned.renderSnapshot({ ...validSnapshot(), recentLogs: window });
+    assert.equal(pruned.els.logsView.children.length, 200);
+    const survivor = pruned.els.logsView.children[1];
+    pruned.renderSnapshot({
+      ...validSnapshot(),
+      recentLogs: [...window.slice(1), "line-200"],
+    });
+    assert.equal(pruned.els.logsView.children.length, 200, "the view stays bounded");
+    assert.equal(pruned.els.logsView.children[0], survivor, "surviving nodes were reused");
+    assert.equal(pruned.els.logsView.children.at(-1)?.textContent, "line-200");
+  });
+
+  it("never removes a node the reader's selection is anchored in (#118)", () => {
+    const client = snapshotRuntimeClient();
+    client.els.autoscroll.checked = false;
+    const lines = Array.from({ length: 199 }, (_, index) => `line-${index}`);
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: lines });
+    const anchor = client.els.logsView.children[0] as FakeElement;
+    client.setSelection({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: anchor,
+        endContainer: client.els.logsView.children[5] as FakeElement,
+      }),
+    });
+
+    // The update wants to prune the oldest node — the one the range starts in.
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: [...lines, "line-199"] });
+    assert.equal(client.els.logsView.children[0], anchor, "a copy in progress keeps its nodes");
+
+    // Once the selection is cleared, the next update prunes back to the cap.
+    client.setSelection(null);
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: [...lines, "line-199", "line-200"] });
+    assert.equal(client.els.logsView.children.length, 200);
+    assert.notEqual(client.els.logsView.children[0], anchor);
+  });
+
+  it("batches live log events into one frame instead of one render per line (#118)", async () => {
+    const client = snapshotRuntimeClient();
+    client.els.autoscroll.checked = false;
+    assert.equal(client.handleLiveLogEvent('{"line":"one","ts":1}'), true);
+    assert.equal(client.handleLiveLogEvent('{"line":"two","ts":2}'), true);
+    assert.equal(client.els.logsView.children.length, 0, "nothing renders synchronously");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(
+      client.els.logsView.children.map((child) => child.textContent),
+      ["one", "two"],
+    );
+  });
+
   it("appends live log lines without deduplicating repeated events", () => {
     const functions = clientFunctions(
       "      function appendLiveLogLine(",
@@ -1257,7 +1383,7 @@ describe("Control UI Shell Contract", () => {
     const handle = new Function(
       "state",
       `let logLines = state.logLines;
-       function renderLogs() { state.renders += 1; }
+       function scheduleLogRender() { state.renders += 1; }
        ${functions}
        return function handle(data) {
          handleLiveLogEvent(data);
@@ -1570,13 +1696,16 @@ describe("Control UI Shell Contract", () => {
   });
 
   it("searches session metadata and reads a bounded transcript window and live state", async () => {
-    const { view, el, streams, requests } = sessionsViewHarness();
+    const harness = sessionsViewHarness();
+    const { view, el, streams, requests } = harness;
     await view.setActive(true);
     assert.match(elementText(el("sessions-list")), /Shared Main .*Build worker/);
     assert.match(elementText(el("session-transcript")), /Telegram .*main output/);
 
     el("sessions-search").value = "build";
     el("sessions-search").dispatch("input");
+    // #118: the input handler is debounced by 150 ms.
+    harness.runTimers();
     assert.doesNotMatch(elementText(el("sessions-list")), /Shared Main/);
     el("sessions-list").children[0]!.children[0]!.click();
     await new Promise(setImmediate);
@@ -1614,6 +1743,82 @@ describe("Control UI Shell Contract", () => {
     el("session-transcript-newer").click();
     await new Promise(setImmediate);
     assert.match(elementText(el("session-transcript")), /newest output/);
+  });
+
+  it("compares session snapshots field by field, not by serialising them (#118)", async () => {
+    const harness = sessionsViewHarness();
+    const { view, el, streams } = harness;
+    await view.setActive(true);
+    const originalRow = el("sessions-list").children[0];
+
+    // The stream re-sends the identical list: no rebuild, so the node identity survives.
+    streams.at(-1)!.send("snapshot", { sessions: [mainSession, workerSession] });
+    await new Promise(setImmediate);
+    assert.equal(
+      el("sessions-list").children[0],
+      originalRow,
+      "identical snapshot rebuilt the list",
+    );
+
+    // A changed field that the view renders (worker state) must still rebuild and show it.
+    streams.at(-1)!.send("snapshot", {
+      sessions: [mainSession, { ...workerSession, state: "done", updatedAt: 3 }],
+    });
+    await new Promise(setImmediate);
+    assert.match(elementText(el("sessions-list")), /Build worker Worker · Done/);
+
+    // A field the view renders through liveness (in-flight tools) must not be missed.
+    streams.at(-1)!.send("snapshot", {
+      sessions: [mainSession, { ...workerSession, state: "done", updatedAt: 3, inFlightTools: 2 }],
+    });
+    await new Promise(setImmediate);
+    assert.match(elementText(el("sessions-list")), /2 tools in flight/);
+  });
+
+  it("ignores a repeated transcript page and re-renders a changed one (#118)", async () => {
+    const harness = sessionsViewHarness();
+    const { view, el, streams } = harness;
+    await view.setActive(true);
+    const originalEntry = el("session-transcript").children[0];
+    assert.match(elementText(el("session-transcript")), /main output/);
+
+    const page = transcriptPage("main output", "older+page");
+    streams.at(-1)!.send("transcript", page);
+    await new Promise(setImmediate);
+    assert.equal(
+      el("session-transcript").children[0],
+      originalEntry,
+      "an unchanged page must not rebuild the transcript",
+    );
+
+    // A streamed assistant entry keeps its id and grows its text: that must re-render.
+    streams.at(-1)!.send("transcript", {
+      entries: [{ ...page.entries[0]!, text: "main output, still streaming" }],
+      nextBefore: "older+page",
+    });
+    await new Promise(setImmediate);
+    assert.match(elementText(el("session-transcript")), /still streaming/);
+    assert.notEqual(el("session-transcript").children[0], originalEntry);
+  });
+
+  it("debounces the session search input (#118)", async () => {
+    const harness = sessionsViewHarness();
+    const { view, el } = harness;
+    await view.setActive(true);
+
+    el("sessions-search").value = "bu";
+    el("sessions-search").dispatch("input");
+    el("sessions-search").value = "bui";
+    el("sessions-search").dispatch("input");
+    el("sessions-search").value = "build";
+    el("sessions-search").dispatch("input");
+    // Nothing has been filtered yet and only one timer is pending.
+    assert.match(elementText(el("sessions-list")), /Shared Main/);
+    assert.equal(harness.timers.size, 1);
+
+    harness.runTimers();
+    assert.doesNotMatch(elementText(el("sessions-list")), /Shared Main/);
+    assert.match(elementText(el("sessions-list")), /Build worker/);
   });
 
   it("retains the last valid session data on disconnect and invalid live frames", async () => {

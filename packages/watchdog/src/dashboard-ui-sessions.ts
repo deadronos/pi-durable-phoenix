@@ -196,6 +196,56 @@ export function renderDashboardSessionsClient(): string {
           return selection?.history.length ? selection.historical : selection?.latest;
         }
 
+        // #118: JSON.stringify(previous) !== JSON.stringify(next) allocated a string of the whole
+        // session list on every SSE event. Compare the fields the view renders instead and stop at
+        // the first difference; updatedAt already moves on every mutation, so the honest check is
+        // "would the rendered UI differ?".
+        const renderedSessionFields = [
+          "title", "kind", "state", "phase", "parentKey", "lastSummary", "lastError",
+          "createdAt", "updatedAt", "lastCompactedAt", "usedTokens", "costUsd", "costKnown",
+          "turns", "budgetTokens", "usdBudget", "maxTurns", "lastActivityAt",
+          "inFlightTools", "nudges", "wedged",
+        ];
+        function sameSession(previous, next) {
+          if (previous === next) return true;
+          if (!previous || !next || previous.key !== next.key) return false;
+          if (previous.model?.provider !== next.model?.provider) return false;
+          if (previous.model?.modelId !== next.model?.modelId) return false;
+          for (const field of renderedSessionFields) {
+            if (previous[field] !== next[field]) return false;
+          }
+          return true;
+        }
+        function sameSessionList(previous, next) {
+          if (previous === next) return true;
+          if (!previous || !next || previous.length !== next.length) return false;
+          for (let index = 0; index < next.length; index += 1) {
+            if (!sameSession(previous[index], next[index])) return false;
+          }
+          return true;
+        }
+
+        // #118: the transcript event repeats the current page on every live turn, and serialising it
+        // was the per-event cost. Entry ids are stable and the streaming assistant entry updates its
+        // text in place, so compare the rendered fields — no allocation.
+        function sameEntry(previous, next) {
+          if (previous === next) return true;
+          return Boolean(previous && next) &&
+            previous.id === next.id && previous.text === next.text &&
+            previous.role === next.role && previous.source === next.source &&
+            previous.toolName === next.toolName && previous.timestamp === next.timestamp;
+        }
+        function samePage(previous, next) {
+          if (previous === next) return true;
+          if (!previous || !next) return false;
+          if (previous.nextBefore !== next.nextBefore) return false;
+          if (previous.entries.length !== next.entries.length) return false;
+          for (let index = 0; index < previous.entries.length; index += 1) {
+            if (!sameEntry(previous.entries[index], next.entries[index])) return false;
+          }
+          return true;
+        }
+
         function renderPage() {
           const page = shownPage();
           transcript.textContent = "";
@@ -332,7 +382,7 @@ export function renderDashboardSessionsClient(): string {
           });
           listen("transcript", (page) => {
             if (!capabilities.transcriptRead || !validPage(page)) return;
-            if (JSON.stringify(current.latest) === JSON.stringify(page)) return;
+            if (samePage(current.latest, page)) return;
             current.latest = page;
             if (!current.history.length && !current.request) renderPage();
           });
@@ -358,7 +408,7 @@ export function renderDashboardSessionsClient(): string {
         }
 
         async function applySnapshot(snapshot) {
-          const changed = JSON.stringify(sessions) !== JSON.stringify(snapshot.sessions);
+          const changed = !sameSessionList(sessions, snapshot.sessions);
           if (!changed) return;
           sessions = snapshot.sessions;
           reportWedged();
@@ -430,6 +480,10 @@ export function renderDashboardSessionsClient(): string {
           if (active) {
             await refresh();
           } else {
+            if (searchTimer !== null) {
+              clearTimeout(searchTimer);
+              searchTimer = null;
+            }
             refreshRequest?.abort();
             if (selection?.request) {
               selection.request.abort();
@@ -440,7 +494,19 @@ export function renderDashboardSessionsClient(): string {
           }
         }
 
-        search.addEventListener("input", renderList);
+        // #118: typing rebuilt the whole session list on every keystroke. One render 150 ms after the
+        // last keystroke is the same output with a fraction of the work.
+        const SEARCH_DEBOUNCE_MS = 150;
+        let searchTimer = null;
+        function scheduleRenderList() {
+          if (searchTimer !== null) clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => {
+            searchTimer = null;
+            renderList();
+          }, SEARCH_DEBOUNCE_MS);
+        }
+
+        search.addEventListener("input", scheduleRenderList);
         byId("sessions-refresh").addEventListener("click", () => void refresh());
         if (openChat) {
           openChat.addEventListener("click", () => {

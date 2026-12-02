@@ -623,6 +623,10 @@ export function renderDashboardClient(): string {
       let pendingSpec = null;
       let confirmationRequested = false;
       let logLines = [];
+      // What the <pre> currently shows, in order, plus the lines waiting for the next frame. Keeping
+      // the rendered list is what lets an update append instead of rebuilding (#118).
+      let renderedLogLines = [];
+      let logRenderPending = false;
       let lastValidSnapshot = null;
 
       function safeServerDetail(payload, fallback) {
@@ -909,7 +913,9 @@ export function renderDashboardClient(): string {
         const line = parseLogEvent(data);
         if (line === null) return false;
         logLines = appendLiveLogLine(logLines, line);
-        renderLogs();
+        // #118: one DOM update per animation frame instead of one per line. A burst of output used to
+        // rewrite all 200 lines and force a layout per event.
+        scheduleLogRender();
         return true;
       }
 
@@ -964,16 +970,119 @@ export function renderDashboardClient(): string {
         return filterLogLines(logLines, els.logsFilter ? els.logsFilter.value : "");
       }
 
+      const LOG_LINE_NODE_LIMIT = 200;
+      // #120: follow the tail only when the reader is already at the bottom; scrolling up to read
+      // while output streams in must not yank them back.
+      const LOG_FOLLOW_SLACK_PX = 48;
+
+      function logViewFollows() {
+        if (!els.autoscroll || !els.autoscroll.checked) return false;
+        const distance = els.logsView.scrollHeight - els.logsView.scrollTop - els.logsView.clientHeight;
+        return !(distance > LOG_FOLLOW_SLACK_PX);
+      }
+
+      // A selection that is being dragged or copied must survive an update: never remove a node the
+      // range is anchored in (that collapses the selection mid-copy).
+      function selectionInsideLogs() {
+        const selection =
+          typeof document.getSelection === "function" ? document.getSelection() : null;
+        if (!selection || selection.isCollapsed || !selection.rangeCount) return false;
+        for (let index = 0; index < selection.rangeCount; index += 1) {
+          const range = selection.getRangeAt(index);
+          if (!range) continue;
+          if (
+            els.logsView.contains(range.startContainer) ||
+            els.logsView.contains(range.endContainer)
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      function logLineNode(line) {
+        const node = document.createElement("div");
+        node.className = "log-line";
+        node.textContent = line;
+        return node;
+      }
+
+      // How much of the rendered list the new list still starts with. A null plan means the view
+      // changed shape (filter, reconnect with different history) and has to be rebuilt.
+      function planLogAppend(previous, next) {
+        const maxOverlap = Math.min(previous.length, next.length);
+        for (let length = maxOverlap; length > 0; length -= 1) {
+          const start = previous.length - length;
+          let same = true;
+          for (let index = 0; index < length; index += 1) {
+            if (previous[start + index] !== next[index]) {
+              same = false;
+              break;
+            }
+          }
+          if (same) return { drop: previous.length - length, lines: next.slice(length) };
+        }
+        return previous.length === 0 ? { drop: 0, lines: next } : null;
+      }
+
+      function applyLogAppend(plan) {
+        const follow = logViewFollows();
+        let dropped = 0;
+        while (dropped < plan.drop) {
+          if (selectionInsideLogs()) break;
+          const oldest = els.logsView.children[0];
+          if (!oldest) break;
+          els.logsView.removeChild(oldest);
+          renderedLogLines.shift();
+          dropped += 1;
+        }
+        for (const line of plan.lines) {
+          els.logsView.append(logLineNode(line));
+          renderedLogLines.push(line);
+        }
+        if (follow) els.logsView.scrollTop = els.logsView.scrollHeight;
+      }
+
+      function rebuildLogs(lines) {
+        const follow = logViewFollows();
+        els.logsView.textContent = "";
+        renderedLogLines = [];
+        for (const line of lines) {
+          els.logsView.append(logLineNode(line));
+          renderedLogLines.push(line);
+        }
+        if (follow) els.logsView.scrollTop = els.logsView.scrollHeight;
+      }
+
       function renderLogs() {
         const lines = visibleLogLines();
-        els.logsView.textContent =
-          lines.length > 0
-            ? lines.join("\\n")
-            : logLines.length > 0
-              ? "No log lines match that filter."
-              : "No logs yet.";
-        if (els.autoscroll.checked) {
-          els.logsView.scrollTop = els.logsView.scrollHeight;
+        if (lines.length === 0) {
+          renderedLogLines = [];
+          els.logsView.textContent =
+            logLines.length > 0 ? "No log lines match that filter." : "No logs yet.";
+          return;
+        }
+        // The first render clears the shell's "Waiting for logs..." placeholder.
+        if (renderedLogLines.length === 0) {
+          els.logsView.textContent = "";
+          renderedLogLines = [];
+        }
+        const plan = planLogAppend(renderedLogLines, lines);
+        if (plan === null) rebuildLogs(lines);
+        else applyLogAppend(plan);
+      }
+
+      function scheduleLogRender() {
+        if (logRenderPending) return;
+        logRenderPending = true;
+        const run = () => {
+          logRenderPending = false;
+          renderLogs();
+        };
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(run);
+        } else {
+          setTimeout(run, 16);
         }
       }
 
