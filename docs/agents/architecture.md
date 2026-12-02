@@ -19,7 +19,9 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   `runtime/agent-change.ts` builds the per-turn agent change; `runtime/tooling.ts` owns model
   thinking/compaction resolution and the tool-exposure surface; `runtime/backup.ts` owns the backup
   set (sources, worker-thread copy, 60 s schedule); `runtime/control.ts` the deploy/rebuild/view
-  surface; and the returned object's remaining surfaces are built by
+  surface; `runtime/conversation.ts` the turn path (`prepareConversation`, `prompt`,
+  abort/reset/compact) and the Telegram user ↔ conversation mapping — which is why the factory now
+  hands `prepareConversation` to `runtime/control-ui.ts` instead of defining it itself; and the returned object's remaining surfaces are built by
   `runtime/{skills,approvals,plugins,mcp,sessions,control-ui}.ts` — each a
   `(deps) => Pick<PhoenixRuntime, …>` constructor, so the interface keeps typing every member and
   its parameters. `runtime.ts` keeps the composition root, and `test/runtime-surface.test.ts` pins
