@@ -67,6 +67,18 @@ export type SessionRecord = {
    * so a read-only worker that writes anyway loses the protection the lease would have given it.
    */
   readOnly?: boolean;
+  /**
+   * The row stopped because a run reached its tool-round cap (#141) — the run's work is in the
+   * conversation and `subagent_continue` can start a fresh run on its boundary.
+   *
+   * Deliberately a *flag* on a `failed` row, not a new `SessionState`: `failed` is terminal for both
+   * supervisor predicates (the tick only looks at `running`, the boot sweep only at active rows), so
+   * a paused session is **not executing** and **not swept away** — which is exactly what a resumable
+   * row must be. A new state value would also be rejected by validators baked into the running
+   * dashboard image (`validSession` enums), which drops the whole snapshot rather than one row.
+   * Read it through `sessionIsContinuable()`.
+   */
+  continuable?: boolean;
   /** Accounting written after each settled run. */
   usedTokens: number;
   costUsd: number;
@@ -119,6 +131,19 @@ export const SessionsDoc = defineDoc<{
 /** Busy states: the only ones where a `phase` means anything. */
 export function isActiveSessionState(state: SessionState): boolean {
   return state === "running" || state === "waiting";
+}
+
+/**
+ * Can `subagent_continue` resume this row (#141)?
+ *
+ * One rule, used by the manager, the tool and every surface that labels a session, so a paused row
+ * can never be offered as resumable by one reader and refused by another. `failed` is required: any
+ * later transition (a continue, a close, a prune) clears the flag or changes the state.
+ */
+export function sessionIsContinuable(
+  record: Pick<SessionRecord, "state" | "continuable">,
+): boolean {
+  return record.state === "failed" && record.continuable === true;
 }
 
 /** Settled states: no further transitions expect a parked position. */
@@ -239,6 +264,12 @@ export type SubagentReport = {
   summary: string;
   createdAt: number;
   deliveredAt: number | null;
+  /**
+   * The run stopped at its tool-round cap and can be resumed (#141). The status stays `failed` so a
+   * stored report written by an older runtime reads the same, but the owner-facing line says
+   * "paused", and the next line names the tool that continues it.
+   */
+  continuable?: boolean;
 };
 
 export const SubagentReportsDoc = defineDoc<{ reports: Record<string, SubagentReport> }>({

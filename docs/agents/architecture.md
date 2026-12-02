@@ -122,12 +122,16 @@ Watchdog and the agent share an OS user in the deployment. The watchdog uses the
 host allowlist and authentication for all four routes, including SSE. It forwards only the request
 fields shown here and does not forward the dashboard token or upstream response headers.
 
-| Dashboard GET                                     | Agent GET                             | Accepted query fields |
-| ------------------------------------------------- | ------------------------------------- | --------------------- |
-| `/api/control/v1/capabilities`                    | `/v1/capabilities`                    | —                     |
-| `/api/control/v1/sessions`                        | `/v1/sessions`                        | —                     |
-| `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before`     |
-| `/api/control/v1/events`                          | `/v1/events`                          | `session`             |
+| Dashboard GET                  | Agent GET          | Accepted query fields |
+| ------------------------------ | ------------------ | --------------------- |
+| `/api/control/v1/capabilities` | `/v1/capabilities` | —                     |
+
+- **Session resume (#141)** — a run that hits its tool-round cap is a _pause_: the row keeps
+  `continuable: true` and `subagent_continue <key>` starts a fresh run on the same context. Detail in
+  [sessions.md](sessions.md).
+  | `/api/control/v1/sessions` | `/v1/sessions` | — |
+  | `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before` |
+  | `/api/control/v1/events` | `/v1/events` | `session` |
 
 The proxy's shared protocol helpers use no package dependencies at runtime. Only the agent reads
 Pi Durable. It resolves public keys against `SessionsDoc` before reading a conversation and applies
@@ -741,7 +745,8 @@ Only model-issued calls are counted; a nested call (`parent` set, from a code-mo
 the script. The detector is a pure class in `packages/core/src/loop-guard.ts`; the hook wiring is
 `packages/agent/src/loop-guard.ts`. Trigger counts land in `ToolUsageDoc.guards` and `/status` shows
 `loop guard: N nudge(s), M block(s)` when it fired. This is not a substitute for `maxTurns`, which
-bounds a run; the guard bounds repetition inside it.
+bounds the tool rounds of a run (one model call plus its tools each, unset by default — see
+[sessions](sessions.md#durable-execution-p2)); the guard bounds repetition inside it.
 
 **State is per conversation (#113).** One `LoopGuardSet` serves the whole process, so each
 conversation gets its own `LoopGuard` — two sessions making the identical call are not a loop — and

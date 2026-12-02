@@ -36,6 +36,7 @@ import {
   redactText,
   type SessionRecord,
   SessionsDoc,
+  sessionIsContinuable,
   sessionIsWedged,
   textOf,
   stripOriginMarker,
@@ -115,6 +116,7 @@ export function projectControlUiSessions(
     inFlightTools: record.inFlightTools ?? 0,
     nudges: record.nudges ?? 0,
     wedged: sessionIsWedged({ ...record, liveRun: live.has(record.key) }, now),
+    continuable: sessionIsContinuable(record),
   }));
 }
 

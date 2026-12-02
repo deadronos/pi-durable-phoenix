@@ -66,6 +66,8 @@ export interface SessionSummaryPayload {
   nudges?: number;
   /** A run is in progress right now, so the session is working even when nothing is in flight. */
   liveRun?: boolean;
+  /** A `failed` row that stopped at its tool-round cap and can be resumed (#141). */
+  continuable?: boolean;
 }
 
 /**
@@ -167,6 +169,10 @@ function describeSessionPosition(session: SessionSummaryPayload): string {
   if (session.state === "running" && session.phase === "awaiting-run") {
     return "running (parked at turn boundary)";
   }
+  // #141: a cap stop is not a failure, and the position column is where the owner looks first.
+  if (session.state === "failed" && session.continuable === true) {
+    return "paused at turn limit — resumable (/resume)";
+  }
   return session.phase === null ? session.state : `${session.state} (${session.phase})`;
 }
 
@@ -234,6 +240,8 @@ export interface PhoenixChannelRuntime {
   /** The supervisor policy in force (#126), so `/agents` renders the configured thresholds. */
   supervisorConfig?(): SessionSupervisorConfig;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  /** Resume a session that stopped at its tool-round cap (#141). */
+  continueSession?(key: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
   thinking?(): ThinkingResolution;
   toolExposure?(): ToolExposure & { codemode: boolean };
@@ -572,6 +580,7 @@ export const TELEGRAM_COMMAND_GROUPS: ReadonlyArray<{
     commands: [
       ["agents", "subagent sessions, staging lease and retention"],
       ["agent", "message a running subagent session"],
+      ["resume", "resume a subagent stopped at its turn limit"],
       ["memory", "list or search long-term memory"],
       ["skill", "list, search, show or invoke reusable skills"],
     ],
@@ -845,6 +854,26 @@ export function createTelegramBridge(
     await replyRedacted(
       ctx,
       result.ok ? `Steered ${key}.` : `Failed: ${result.error ?? "unknown error"}`,
+    );
+  });
+
+  command("resume", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (runtime.continueSession === undefined) {
+      await ctx.reply("Sessions are not available in this build.");
+      return;
+    }
+    const key = (ctx.match ?? "").trim();
+    if (key === "") {
+      await ctx.reply("Usage: /resume <session-key> (see /agents for a row marked resumable)");
+      return;
+    }
+    const result = await runtime.continueSession(key);
+    await replyRedacted(
+      ctx,
+      result.ok
+        ? `▶️ Resumed ${key}. Its report arrives when the run settles.`
+        : `Failed: ${result.error ?? "unknown error"}`,
     );
   });
 

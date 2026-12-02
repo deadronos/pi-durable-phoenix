@@ -7,6 +7,7 @@ import {
   defineTask,
   type EntryId,
   type Harness,
+  LiveDoc,
   type Registry,
   ROOT_CONVERSATION_ID,
   type SubmissionDraft,
@@ -46,6 +47,7 @@ import {
   planSessionPrune,
   sessionActivityAt,
   sessionInFlightTools,
+  sessionIsContinuable,
   type SessionPrunePlan,
   type SessionLease,
   SessionLeaseDoc,
@@ -109,6 +111,12 @@ export interface SessionManagerOptions {
   now?: () => number;
   /** Reads `sessions.supervisor` from the hot-reloaded config (#126). */
   supervisor?: () => SessionSupervisorConfigInput | undefined;
+  /**
+   * Runtime budget defaults, the same ones the durable task's `run` phase falls back to. Needed here
+   * so `continueSession` refuses a resume for exactly the reason the run would refuse to start (#141).
+   */
+  defaultBudgetTokens?: number | null;
+  defaultUsdBudget?: number | null;
   /** Append nudge/reclaim events here (defaults to the deploy history next to the data dir). */
   auditPath?: string;
 }
@@ -172,6 +180,11 @@ export interface SessionActionResult {
   error?: string;
 }
 
+/** `subagent_continue` (#141): a resumed row, or the reason a resume is refused. */
+export type SessionContinueResult =
+  | { ok: true; record: SessionRecord }
+  | { ok: false; error: string };
+
 function toolRegistrations(registry: Registry, names: readonly string[]): ToolRegistration[] {
   const wanted = new Set<string>(names);
   return registry
@@ -217,6 +230,47 @@ export function usageTotals(
   return { tokens, costUsd, costKnown };
 }
 
+/** The hard limits a session is measured against: the row's own, else the runtime defaults. */
+export interface SessionBudgetLimits {
+  tokens: number | null;
+  usd: number | null;
+}
+
+export function sessionBudgetLimits(
+  record: Pick<SessionRecord, "budgetTokens" | "usdBudget">,
+  defaults: SessionBudgetLimits,
+): SessionBudgetLimits {
+  return {
+    tokens: record.budgetTokens ?? defaults.tokens,
+    usd: record.usdBudget ?? defaults.usd,
+  };
+}
+
+/**
+ * Why no further run may start for this row, or `null` (#141).
+ *
+ * One rule for the durable task's `run` phase and for `continueSession`: the tool must refuse a
+ * resume for the same reason the run would refuse to start, or the owner gets "resumed" followed by
+ * "budget exhausted" and a second failure. Round caps are deliberately *not* part of this: they pause
+ * a run (see `continuable`), they do not end a session.
+ */
+export function budgetStopReason(
+  record: Pick<
+    SessionRecord,
+    "usedTokens" | "costUsd" | "costKnown" | "budgetTokens" | "usdBudget"
+  >,
+  defaults: SessionBudgetLimits,
+): string | null {
+  const limits = sessionBudgetLimits(record, defaults);
+  if (limits.tokens !== null && record.usedTokens >= limits.tokens) {
+    return `token budget exhausted (${String(record.usedTokens)}/${String(limits.tokens)})`;
+  }
+  if (limits.usd !== null && record.costKnown && record.costUsd >= limits.usd) {
+    return `USD budget exhausted ($${record.costUsd.toFixed(4)}/$${String(limits.usd)})`;
+  }
+  return null;
+}
+
 const LEASE_TTL_MS = 120_000;
 const LEASE_RECHECK_MS = 15_000;
 const COMPLETED = { status: "terminal", outcome: { status: "completed", result: null } } as const;
@@ -232,13 +286,16 @@ function releaseLease(lease: { lease: SessionLease }, key: string): void {
 }
 
 function reportSubmission(report: SubagentReport): SubmissionDraft {
-  const icon = report.status === "done" ? "🤖" : "⚠️";
+  // A paused run is not a failure (#141): the icon and the word differ, while `status` stays `failed`
+  // so the stored report shape is unchanged.
+  const icon = report.continuable === true ? "⏸️" : report.status === "done" ? "🤖" : "⚠️";
+  const verdict = report.continuable === true ? "paused (resumable)" : report.status;
   const origin: MessageOrigin = { source: "subagent", sessionKey: report.key };
   return {
     type: "input",
     // #76: the model must be able to tell a machine report from an owner turn.
     content: withOriginMarker(
-      `${icon} Subagent ${report.key} ${report.status}:\n${report.summary}`,
+      `${icon} Subagent ${report.key} ${verdict}:\n${report.summary}`,
       origin,
     ),
     requestId: `report:${report.id}`,
@@ -278,9 +335,16 @@ async function leaseHeldByOther(
   return task !== undefined && task.state.status !== "terminal";
 }
 
+/**
+ * The durable task's input. `resume` marks a `subagent_continue` run (#141): it admits a `continue`
+ * instead of the task text, so the new run starts on the boundary the capped run left behind.
+ * Optional, so tasks stored by a runtime that never wrote it still load.
+ */
+export type SubagentTaskInput = { key: string; resume?: boolean };
+
 /** Run and account for one worker submission. All task state stays in the harness. */
 export function createSubagentTask(deps: SubagentTaskDeps) {
-  return defineTask<{ key: string }, SubagentCheckpoint, null>({
+  return defineTask<SubagentTaskInput, SubagentCheckpoint, null>({
     name: "phoenix.subagent",
     version: 1,
     initial: () => ({ phase: "run" }),
@@ -304,19 +368,14 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           }
           const now = runtime.now();
 
-          const tokenBudget = record.budgetTokens ?? deps.defaultBudgetTokens;
-          const usdBudget = record.usdBudget ?? deps.defaultUsdBudget;
-          const overTokens = tokenBudget !== null && record.usedTokens >= tokenBudget;
-          const overUsd = usdBudget !== null && record.costKnown && record.costUsd >= usdBudget;
-          const overTurns = record.maxTurns !== null && record.turns >= record.maxTurns;
-          if (overTokens || overUsd || overTurns || conversation === undefined) {
-            const reason = overTokens
-              ? `token budget exhausted (${String(record.usedTokens)}/${String(tokenBudget)})`
-              : overUsd
-                ? `USD budget exhausted ($${record.costUsd.toFixed(4)}/$${String(usdBudget)})`
-                : overTurns
-                  ? `turn limit reached (${String(record.turns)}/${String(record.maxTurns)})`
-                  : "conversation missing";
+          // Budgets end a session hard; a round cap does not (#141, which used to compare the
+          // *run count* `turns` against a cap that is applied as the conversation's tool rounds).
+          const budgetStop = budgetStopReason(record, {
+            tokens: deps.defaultBudgetTokens,
+            usd: deps.defaultUsdBudget,
+          });
+          if (budgetStop !== null || conversation === undefined) {
+            const reason = budgetStop ?? "conversation missing";
             const report: SubagentReport = {
               id: `${record.key}:task:${taskId}`,
               key: record.key,
@@ -327,11 +386,31 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             };
             await admitReport(tx, main, report, now);
             record.state = "failed";
+            // A budget stop is final: resuming it would fail on the same gate again.
+            record.continuable = false;
             normalizeSessionPhase(record);
             record.lastError = reason;
             record.updatedAt = now;
             releaseLease(lease, record.key);
             return COMPLETED;
+          }
+
+          // A resume continues the conversation, and the harness only accepts a `continue` while the
+          // conversation is idle (`ConversationBusy` otherwise) — a steer or a queued follow-up can
+          // hold it at this instant. Wait the way the lease wait does instead of faulting the task
+          // with a run that a retry would have survived (#141).
+          if (task.input.resume === true) {
+            const live = await tx.doc(LiveDoc, record.conversationId);
+            if (live.run !== undefined) {
+              record.state = "waiting";
+              record.lastError = "waiting for the conversation's current run to finish";
+              record.updatedAt = now;
+              return {
+                status: "sleeping",
+                until: now + LEASE_RECHECK_MS,
+                checkpoint: { phase: "run" },
+              };
+            }
           }
 
           // Read-only workers never take the write lease: the lease stops two *writers* colliding, and
@@ -352,14 +431,25 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
 
           // Use the existing IDs so a stored v1 task can find an input admitted by the old runtime.
           const runKey = `run:${taskId}:${String(record.turns)}`;
-          await conversation.admit(tx, {
-            type: "input",
-            content: record.task,
-            requestId: `subagent:${record.key}:${taskId}:${String(record.turns)}`,
-            entry: controlUiInputEntry("subagent"),
-            whenBusy: "followUp",
-            notify: { taskId: runtime.taskId, key: runKey },
-          });
+          if (task.input.resume === true) {
+            // #141: a continue starts a run on the context as it stands, so the tool results of the
+            // round that hit the cap are what the model answers — no user message is invented, and
+            // the harness carries the failed run's `first` entry into this run's history.
+            await conversation.admit(tx, {
+              type: "continue",
+              requestId: `subagent:${record.key}:${taskId}:resume:${String(record.turns)}`,
+              notify: { taskId: runtime.taskId, key: runKey },
+            });
+          } else {
+            await conversation.admit(tx, {
+              type: "input",
+              content: record.task,
+              requestId: `subagent:${record.key}:${taskId}:${String(record.turns)}`,
+              entry: controlUiInputEntry("subagent"),
+              whenBusy: "followUp",
+              notify: { taskId: runtime.taskId, key: runKey },
+            });
+          }
           if (record.readOnly !== true) {
             lease.lease = {
               holder: record.key,
@@ -370,6 +460,8 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           }
           record.state = "running";
           record.lastError = null;
+          // The row is executing again, so the pause flag must not survive into this run (#141).
+          record.continuable = false;
           record.updatedAt = now;
           // No tool from a previous run can be in flight here (#126 review P1-4): the harness drops
           // the `afterTool` hook past `settings.restartLimit` and on a non-salvageable cut-off, so a
@@ -400,14 +492,24 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           );
           let summary = "Run did not settle before the task resumed";
           let failed = true;
+          // #141: a run that stopped at its tool-round cap is paused, not broken. The conversation
+          // still holds its work and the harness's `continue` resumes on the round's results, so the
+          // row says so and keeps the resume path open instead of reporting a failure.
+          let continuable = false;
           if (settledState?.kind === "value") {
             const settled = settledState.value;
-            if (settled.status === "done" && settled.type === "input") {
+            // A `continue` settles like an input: `done` with an answer, `unanswered` otherwise.
+            if (settled.status === "done") {
               failed = false;
               summary =
                 settled.answer === undefined
                   ? ""
                   : await deps.readAssistantText(conversationId, settled.answer, context);
+            } else if (settled.status === "unanswered" && settled.reason === "turn_limit") {
+              // `detail` is the harness's own count ("1 turn" / "12 turns") — do not guess one.
+              const rounds = typeof settled.detail === "string" ? settled.detail : "its turn cap";
+              continuable = true;
+              summary = `Stopped at ${rounds} — resumable: subagent_continue ${task.input.key}`;
             } else if (settled.status === "unanswered") {
               summary = `Run ended unanswered (${settled.reason})`;
             }
@@ -436,16 +538,20 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
               summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
               createdAt: now,
               deliveredAt: null,
+              ...(continuable ? { continuable: true } : {}),
             };
             await admitReport(tx, main, report, now);
             record.state = report.status;
+            record.continuable = continuable;
             normalizeSessionPhase(record);
             record.turns += 1;
             record.usedTokens = totals.tokens;
             record.costUsd = totals.costUsd;
             record.costKnown = totals.costKnown;
             record.lastSummary = report.summary;
-            record.lastError = failed ? report.summary : null;
+            // A pause is not a failure: the dashboard labels `lastError` as "Failure", and the pause
+            // already speaks through `lastSummary` (#141).
+            record.lastError = failed && continuable !== true ? report.summary : null;
             record.updatedAt = now;
             releaseLease(lease, record.key);
             settledKey = record.key;
@@ -485,6 +591,7 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           releaseLease(await tx.doc(SessionLeaseDoc), record.key);
           if (isActive(record.state)) {
             record.state = "done";
+            record.continuable = false;
             normalizeSessionPhase(record);
             record.lastSummary = "closed";
             record.lastError = null;
@@ -515,6 +622,7 @@ export class SessionManager {
   private readonly compactionThresholdTokens: number;
   private readonly clock: () => number;
   private readonly supervisorConfig: () => SessionSupervisorConfigInput | undefined;
+  private readonly budgetDefaults: SessionBudgetLimits;
   private readonly auditPath: string | undefined;
   /** `(holder, expiresAt)` pairs already reported; one alarm per stale lease, not one per tick. */
   private readonly raisedAlarms = new Set<string>();
@@ -532,6 +640,10 @@ export class SessionManager {
     this.compactionThresholdTokens = options.compactionThresholdTokens ?? 20_000;
     this.clock = options.now ?? (() => Date.now());
     this.supervisorConfig = options.supervisor ?? (() => undefined);
+    this.budgetDefaults = {
+      tokens: options.defaultBudgetTokens ?? null,
+      usd: options.defaultUsdBudget ?? null,
+    };
     this.auditPath = options.auditPath;
   }
 
@@ -1076,6 +1188,8 @@ export class SessionManager {
         );
       }
       current.state = "failed";
+      // A reclaim is a wedge, not a cap stop: it must not offer a resume (#141).
+      current.continuable = false;
       current.lastError = reason;
       current.inFlightTools = 0;
       current.updatedAt = nowMs;
@@ -1172,6 +1286,8 @@ export class SessionManager {
           reports += 1;
         }
         record.state = "failed";
+        // An interrupted row is a failure, not a cap stop: no resume path (#141).
+        record.continuable = false;
         normalizeSessionPhase(record);
         record.lastError = `${reason} while ${previous}`;
         record.inFlightTools = 0;
@@ -1408,7 +1524,7 @@ export class SessionManager {
 
   private async updateState(
     key: string,
-    patch: Partial<Pick<SessionRecord, "state" | "lastSummary" | "lastError">>,
+    patch: Partial<Pick<SessionRecord, "state" | "lastSummary" | "lastError" | "continuable">>,
   ): Promise<void> {
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
@@ -1494,8 +1610,130 @@ export class SessionManager {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    await this.updateState(key, { state: "running" });
+    // A steer starts a run on a row that may have been *paused* (`continuable: true`, #141). The
+    // flag has to die with the pause: while it lingers on a `running` row, `continueSession()` will
+    // happily start a second run on a session that is already executing.
+    await this.updateState(key, { state: "running", continuable: false });
     return { ok: true };
+  }
+
+  /**
+   * Resume a session that stopped at its tool-round cap (#141).
+   *
+   * The mechanism is the harness's own: a `continue` submission starts a run on the context as it
+   * stands, so the model answers the tool results of the round that hit the cap instead of being
+   * handed the task description again. Its round counter restarts at zero (`LiveRun.turns`), which is
+   * the "one more turn budget" — the cap stays exactly where the caller put it, because silently
+   * raising it would erode a limit they chose.
+   *
+   * Every refusal here mirrors a gate the run itself applies, so the owner is never told "resumed"
+   * and then handed a second failure in the same breath: not continuable, a durable task that can
+   * still settle, a budget that is exhausted, a staging lease held by a live writer, or the
+   * concurrency cap.
+   */
+  async continueSession(key: string): Promise<SessionContinueResult> {
+    if (parseSessionKey(key) === undefined) {
+      return {
+        ok: false,
+        error: `Invalid session key "${key}". Expected agent:<agent>:<session>.`,
+      };
+    }
+    if (key === MAIN_SESSION_KEY) {
+      return {
+        ok: false,
+        error:
+          "The main session has no durable task to continue — a normal turn already resumes it.",
+      };
+    }
+    const record = await this.get(key);
+    if (record === undefined) return { ok: false, error: `Unknown session "${key}".` };
+    if (!sessionIsContinuable(record)) {
+      return {
+        ok: false,
+        error: `Session "${key}" is not resumable (state ${record.state}). Only a session that stopped at its tool-round cap can continue; a budget stop or a real failure is final.`,
+      };
+    }
+    // A pause is only resumable when nothing else can still settle the row: a task that is parked,
+    // sleeping or completing would race the new run for the same lease and the same conversation.
+    const status = await this.taskStatusOf(record);
+    if (taskMayResume(status)) {
+      return {
+        ok: false,
+        error: `Session "${key}" still has a ${status} durable task; wait for it to settle before resuming.`,
+      };
+    }
+    const conversation = await this.conversationFor(key);
+    if (conversation === undefined) {
+      return { ok: false, error: `Session "${key}" has no conversation to resume.` };
+    }
+    const now = this.clock();
+    const outcome = await this.harness.commit(async (tx): Promise<SessionContinueResult> => {
+      const sessions = await tx.doc(SessionsDoc);
+      const current = sessions.sessions[key];
+      // Re-read inside the commit: the row may have been closed, pruned or settled since the reads above.
+      if (current === undefined) return { ok: false, error: `Unknown session "${key}".` };
+      if (!sessionIsContinuable(current)) {
+        return {
+          ok: false,
+          error: `Session "${key}" is not resumable anymore (state ${current.state}).`,
+        };
+      }
+      const budgetStop = budgetStopReason(current, this.budgetDefaults);
+      if (budgetStop !== null) {
+        return { ok: false, error: `Cannot resume "${key}": ${budgetStop}.` };
+      }
+      const lease = await tx.doc(SessionLeaseDoc);
+      if (
+        current.readOnly !== true &&
+        (await leaseHeldByOther(tx, lease.lease, sessions.sessions, key, now))
+      ) {
+        return {
+          ok: false,
+          error: `Cannot resume "${key}": the staging lease is held by ${lease.lease.holder ?? "another session"}. Wait for it to finish, or clear a wedged one with subagent_lease_break.`,
+        };
+      }
+      const active = Object.values(sessions.sessions).filter(
+        (row) => row.kind !== "main" && isActive(row.state),
+      );
+      if (active.length >= this.maxConcurrent) {
+        return {
+          ok: false,
+          error: `Cannot resume "${key}": concurrency cap reached (${String(active.length)}/${String(this.maxConcurrent)} sessions active). Close one with subagent_close first.`,
+        };
+      }
+      const taskId = await tx.createTask(
+        this.subagentTask,
+        { key, resume: true },
+        {
+          conversationId: ROOT_CONVERSATION_ID,
+          ownership: { kind: "conversation" },
+          background: true,
+        },
+      );
+      current.taskId = String(taskId);
+      current.state = "running";
+      current.phase = "awaiting-run";
+      current.continuable = false;
+      current.lastError = null;
+      current.inFlightTools = 0;
+      // A resumed run has not been idle since "forever": the supervisor's nudge count belongs to the
+      // previous run and would otherwise let it reclaim this one at its first idle window.
+      current.nudges = 0;
+      current.lastNudgedAt = null;
+      current.lastActivityAt = now;
+      current.updatedAt = now;
+      return { ok: true, record: { ...current } };
+    }, BACKGROUND_CONTEXT);
+    if (outcome.ok) {
+      this.auditSession("continue", `Resumed ${key} after a turn-limit stop`, {
+        key,
+        taskId: outcome.record.taskId,
+        turns: outcome.record.turns,
+        usedTokens: outcome.record.usedTokens,
+        costUsd: outcome.record.costUsd,
+      });
+    }
+    return outcome;
   }
 
   /**
@@ -1622,6 +1860,8 @@ export class SessionManager {
         lastNudgedAt: null,
         lastSummary: null,
         lastError: null,
+        // A fresh task on the warm worker: whatever the previous run left paused does not apply (#141).
+        continuable: false,
         updatedAt: now,
       };
       // A warm run is never read-only: the same conversation is reused for a writing task next, and
@@ -1724,6 +1964,7 @@ export class SessionManager {
         return;
       releaseLease(await tx.doc(SessionLeaseDoc), key);
       current.state = "done";
+      current.continuable = false;
       normalizeSessionPhase(current);
       current.lastSummary = options.reason?.trim() || "closed";
       current.lastError = null;
