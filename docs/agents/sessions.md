@@ -226,7 +226,9 @@ turn writes.
 `telegram.showThinking: "off" | "live" | "final"` (default `off`, hot-reloaded):
 
 - `live` — appends a redacted ~400-char tail of the newest `thinking` part to the progress line.
-- `final` — appends the full reasoning to the answer text under a `🧠 Reasoning` heading.
+- `final` — appends the full reasoning to the answer text under a `🧠 Reasoning` heading. Read it
+  from the answer entry's `model[0]` (the assistant message), never from the entry itself: an
+  entry has no `content`, so the old read returned `""` and the mode was a silent no-op (#113).
 - Parts with `redacted: true` (provider safety filtering) are always skipped; all output still goes
   through the Telegram redaction choke point.
 
