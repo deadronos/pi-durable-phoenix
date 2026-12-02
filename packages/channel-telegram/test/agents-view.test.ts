@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { DEFAULT_SESSION_SUPERVISOR } from "@pi-phoenix/core";
 import { formatSessionBlocks, type SessionSummaryPayload } from "../src/telegram.ts";
 
 function session(over: Partial<SessionSummaryPayload> = {}): SessionSummaryPayload {
@@ -89,6 +90,35 @@ describe("/agents liveness (#126)", () => {
     assert.match(block, /last activity 18m ago/);
     assert.match(block, /nudge 2\/2/);
     assert.match(block, /wedged/);
+  });
+
+  it("renders the configured nudge cap and never badges an interactive session", () => {
+    const now = 10_000_000;
+    const supervisor = { ...DEFAULT_SESSION_SUPERVISOR, minNudges: 3 };
+    const [block] = formatSessionBlocks(
+      [session({ state: "running", lastActivityAt: now - 30 * 60_000, nudges: 3 })],
+      now,
+      supervisor,
+    );
+    assert.ok(block !== undefined);
+    assert.match(block, /nudge 3\/3/, "the cap comes from config, not a hardcoded 2");
+
+    // `main` is `running` whenever the owner is talking to it; it has no report channel to reclaim
+    // into, so the badge must never fire for it (#126 review P2: a permanently wrong surface).
+    const [main] = formatSessionBlocks(
+      [session({ kind: "main", state: "running", lastActivityAt: now - 60 * 60_000 })],
+      now,
+      supervisor,
+    );
+    assert.doesNotMatch(main ?? "", /wedged/);
+
+    // Nor while a run is live: the hooks only fire at a stream's edges.
+    const [live] = formatSessionBlocks(
+      [session({ state: "running", lastActivityAt: now - 60 * 60_000, liveRun: true })],
+      now,
+      supervisor,
+    );
+    assert.doesNotMatch(live ?? "", /wedged/);
   });
 
   it("never calls a long tool call wedged", () => {

@@ -1,6 +1,7 @@
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import {
+  DEFAULT_SESSION_SUPERVISOR,
   type AgentConfig,
   type BackupEntry,
   type DeployReport,
@@ -14,7 +15,9 @@ import {
   type PhoenixConfigStore,
   type ResolvedUserAccess,
   sanitizePersonaName,
+  sessionIsWedged,
   type UserRole,
+  type SessionSupervisorConfig,
 } from "@pi-phoenix/core";
 import { Bot, type Context as GrammyContext, GrammyError, InlineKeyboard } from "grammy";
 import type { TelegramDeliveryQueue, TelegramInput } from "./delivery.ts";
@@ -53,6 +56,8 @@ export interface SessionSummaryPayload {
   lastActivityAt?: number;
   inFlightTools?: number;
   nudges?: number;
+  /** A run is in progress right now, so the session is working even when nothing is in flight. */
+  liveRun?: boolean;
 }
 
 /**
@@ -63,6 +68,7 @@ export interface SessionSummaryPayload {
 export function formatSessionBlocks(
   sessions: readonly SessionSummaryPayload[],
   now = Date.now(),
+  supervisor: SessionSupervisorConfig = DEFAULT_SESSION_SUPERVISOR,
 ): string[] {
   return sessions.map((session) => {
     const model =
@@ -78,7 +84,7 @@ export function formatSessionBlocks(
       work.push(`$${session.costUsd.toFixed(3)}`);
     }
     const kind = session.readOnly === true ? `${session.kind} · read-only` : session.kind;
-    const liveness = describeLiveness(session, now);
+    const liveness = describeLiveness(session, now, supervisor);
     return [
       `• ${session.key}`,
       `  ${describeSessionPosition(session)} · ${kind} · ${model} · ${String(age)}m ago`,
@@ -96,7 +102,11 @@ export function formatSessionBlocks(
  * session is visible before the supervisor reclaims it — `last activity 12m ago`, `nudge 1/2`, and
  * an explicit `wedged` marker once a reclaim is imminent.
  */
-function describeLiveness(session: SessionSummaryPayload, now: number): string | null {
+function describeLiveness(
+  session: SessionSummaryPayload,
+  now: number,
+  supervisor: SessionSupervisorConfig,
+): string | null {
   const lastActivityAt = session.lastActivityAt;
   const idleMs = lastActivityAt === undefined ? 0 : Math.max(0, now - lastActivityAt);
   const parts: string[] = [];
@@ -105,20 +115,12 @@ function describeLiveness(session: SessionSummaryPayload, now: number): string |
     parts.push(`${String(session.inFlightTools)} tool(s) in flight`);
   }
   if ((session.nudges ?? 0) > 0) {
-    parts.push(`nudge ${String(session.nudges)}/2`);
+    // The configured cap, not a hardcoded 2 (#126 review P2): `minNudges` is hot-reloadable, and a
+    // view that disagrees with the policy is how an operator learns to distrust the view.
+    parts.push(`nudge ${String(session.nudges)}/${String(supervisor.minNudges)}`);
   }
-  if (session.state === "running" && lastActivityAt !== undefined && isWedged(session, idleMs)) {
-    parts.push("⚠️ wedged");
-  }
+  if (sessionIsWedged(session, now, supervisor)) parts.push("⚠️ wedged");
   return parts.length === 0 ? null : parts.join(" · ");
-}
-
-/** Idle long enough that the supervisor is about to reclaim: 15 min is `DEFAULT_SESSION_SUPERVISOR`. */
-const WEDGED_IDLE_MS = 15 * 60_000;
-
-function isWedged(session: SessionSummaryPayload, idleMs: number): boolean {
-  if ((session.inFlightTools ?? 0) > 0) return false;
-  return idleMs >= WEDGED_IDLE_MS;
 }
 
 function formatIdleAgo(ms: number): string {
@@ -219,6 +221,8 @@ export interface PhoenixChannelRuntime {
     errors: string[];
   };
   sessions?(): Promise<SessionSummaryPayload[]>;
+  /** The supervisor policy in force (#126), so `/agents` renders the configured thresholds. */
+  supervisorConfig?(): SessionSupervisorConfig;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
   thinking?(): { requested: string; effective: string; supported: string[]; clamped: boolean };
@@ -654,7 +658,11 @@ export function createTelegramBridge(
       }`,
     );
 
-    const lines = formatSessionBlocks(sessions);
+    const lines = formatSessionBlocks(
+      sessions,
+      Date.now(),
+      runtime.supervisorConfig?.() ?? DEFAULT_SESSION_SUPERVISOR,
+    );
     await sendChunked((chunk) => ctx.reply(chunk), `${header.join("\n")}\n\n${lines.join("\n\n")}`);
   });
 
