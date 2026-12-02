@@ -7,6 +7,7 @@ import {
   defineTask,
   type EntryId,
   type Harness,
+  LiveDoc,
   type Registry,
   ROOT_CONVERSATION_ID,
   type SubmissionDraft,
@@ -334,7 +335,6 @@ async function leaseHeldByOther(
   return task !== undefined && task.state.status !== "terminal";
 }
 
-/** Run and account for one worker submission. All task state stays in the harness. */
 /**
  * The durable task's input. `resume` marks a `subagent_continue` run (#141): it admits a `continue`
  * instead of the task text, so the new run starts on the boundary the capped run left behind.
@@ -342,6 +342,7 @@ async function leaseHeldByOther(
  */
 export type SubagentTaskInput = { key: string; resume?: boolean };
 
+/** Run and account for one worker submission. All task state stays in the harness. */
 export function createSubagentTask(deps: SubagentTaskDeps) {
   return defineTask<SubagentTaskInput, SubagentCheckpoint, null>({
     name: "phoenix.subagent",
@@ -392,6 +393,24 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             record.updatedAt = now;
             releaseLease(lease, record.key);
             return COMPLETED;
+          }
+
+          // A resume continues the conversation, and the harness only accepts a `continue` while the
+          // conversation is idle (`ConversationBusy` otherwise) — a steer or a queued follow-up can
+          // hold it at this instant. Wait the way the lease wait does instead of faulting the task
+          // with a run that a retry would have survived (#141).
+          if (task.input.resume === true) {
+            const live = await tx.doc(LiveDoc, record.conversationId);
+            if (live.run !== undefined) {
+              record.state = "waiting";
+              record.lastError = "waiting for the conversation's current run to finish";
+              record.updatedAt = now;
+              return {
+                status: "sleeping",
+                until: now + LEASE_RECHECK_MS,
+                checkpoint: { phase: "run" },
+              };
+            }
           }
 
           // Read-only workers never take the write lease: the lease stops two *writers* colliding, and
