@@ -1,5 +1,8 @@
-import { defineDoc } from "@earendil-works/pi-durable";
-
+// This module is imported by `packages/watchdog` (dashboard renderer and control proxy), so it must
+// stay free of *value* imports outside node builtins and type-only relative imports — the watchdog
+// has to boot and serve the dashboard when the agent's dependency tree is broken. In particular the
+// `defineDoc` value import that used to live here is gone: `ControlUiPromptDoc` moved to
+// `control-ui-prompt-doc.ts`, which only the agent imports (#139 review).
 import type { SessionKind, SessionModelRef, SessionPhase, SessionState } from "./sessions.ts";
 
 export const CONTROL_UI_TRANSCRIPT_LIMIT = 50;
@@ -99,14 +102,6 @@ export type ControlUiPromptRecord = {
   createdAt: number;
   settledAt: number | null;
 };
-
-export const ControlUiPromptDoc = defineDoc<{ requests: Record<string, ControlUiPromptRecord> }>({
-  kind: "phoenix.control_ui_prompts",
-  version: 1,
-  scope: "session",
-  initial: () => ({ requests: {} }),
-  checkpointWhen: () => false,
-});
 
 /** Settled prompt records kept for retry dedupe and owner mirroring before the oldest are dropped. */
 export const CONTROL_UI_PROMPT_KEEP_SETTLED = 200;
