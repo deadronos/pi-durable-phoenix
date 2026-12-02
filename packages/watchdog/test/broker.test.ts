@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -12,6 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 import {
   acquireDeployLock,
@@ -39,6 +41,22 @@ function writeRequest(dir: string, changes: Partial<BrokerRebuildRequest> = {}) 
 }
 
 describe("Host Deploy Broker", () => {
+  it("loads extracted sibling modules through the normal host entry point", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-entry-"));
+    try {
+      const brokerPath = fileURLToPath(
+        new URL("../../../deploy/host-deploy-broker.ts", import.meta.url),
+      );
+      const output = execFileSync(process.execPath, [brokerPath, "--once"], {
+        encoding: "utf8",
+        env: { ...process.env, PHOENIX_BROKER_DIR: dir },
+      });
+      assert.equal(output, "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("cleans up its temp file when an atomic JSON rename fails", () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-atomic-"));
     try {

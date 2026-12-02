@@ -1,8 +1,5 @@
-import { type ChildProcess, spawn } from "node:child_process";
 import {
-  accessSync,
   chmodSync,
-  constants,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 // The credential resolver and audit writer live in core's node-only surface, so the supervisor can
 // share the agent's one implementation (#131/#132) without dragging agent code into its boot path —
 // see `core/src/node.ts` and docs/agents/architecture.md.
@@ -19,204 +16,32 @@ import {
   appendAuthAuditEvent,
   fingerprintOpenCodeKey,
   getOpenCodeAuthPath,
-  getPiAuthPath,
   readKeyFromStore,
   removeKeyEntries,
   resolveOpenCodeKey,
-  storeHasProviderKeys,
   summarizeOpenCodeKey,
-  type OpenCodeKeySource,
+  storeHasProviderKeys,
   type OpenCodeStoreRemoval,
 } from "../../core/src/node.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 
-export { getOpenCodeAuthPath };
-
-export interface ModelConfigOverride {
-  provider: string;
-  modelId: string;
-  updatedAt: number;
-}
-
-export interface OpenCodeAuthStatus {
-  configured: boolean;
-  /** Which store answered: `env`, Phoenix's `auth.json`, or the pi CLI's file (#131). */
-  source: OpenCodeKeySource | null;
-  /** `sha256:<8 hex> len:<n>` of the winning key — never the key itself. */
-  fingerprint: string | null;
-  /**
-   * Whether **our** store holds a key, regardless of what wins precedence. `configured` can be true
-   * for a key this dashboard cannot touch (env, pi store); this is the "can Disconnect do anything"
-   * answer (#140). There is deliberately no masked key on the wire (P2-1): the fingerprint already
-   * identifies the credential, and a mask was eight characters of the live key on an unauthenticated
-   * surface.
-   */
-  storeConfigured: boolean;
-  /** Entry names and fingerprints a clear removed; present on a clear response only (#140 P1-1). */
-  removedEntries?: OpenCodeStoreRemoval[];
-  authFilePath: string;
-  piAuthFilePath: string;
-  /** Every store consulted, in precedence order, with what it held. */
-  checked: string[];
-  /** Loud operator-facing notices: nothing configured, pi fallback, env precedence, disagreement. */
-  warnings: string[];
-  cliAvailable: boolean;
-  modelConfig: ModelConfigOverride | null;
-}
+export { getOpenCodeAuthPath } from "../../core/src/node.ts";
+export {
+  createOpenCodeAuthRuntime,
+  isOpenCodeCliAvailable,
+  openCodeAuth,
+} from "./opencode-auth-cli.ts";
+export type { OpenCodeAuthRuntime } from "./opencode-auth-cli.ts";
+export { getModelConfigPath, getOpenCodeAuthStatus } from "./opencode-auth-status.ts";
+export type { ModelConfigOverride, OpenCodeAuthStatus } from "./opencode-auth-status.ts";
+import { getModelConfigPath, getOpenCodeAuthStatus } from "./opencode-auth-status.ts";
+import type { ModelConfigOverride, OpenCodeAuthStatus } from "./opencode-auth-status.ts";
+import { openCodeAuth } from "./opencode-auth-cli.ts";
 
 type OpenCodeAuthStore = Record<
   string,
   { type?: string; key?: string; apiKey?: string; access?: string } | undefined
 >;
-
-export function getModelConfigPath(dataDir: string): string {
-  return join(dataDir, "model-config.json");
-}
-
-const CLI_CACHE_TTL_MS = 60_000;
-
-/**
- * The two pieces of mutable state this module used to keep as module-level singletons — the PATH
- * probe cache and the running `opencode auth` child — now live in one instance (#122). Process-wide
- * state leaked across tests: a cached "CLI is present" answer from one test decided the next one's
- * result, and a child started by one test was still "running" for every later test in the process.
- *
- * {@link createOpenCodeAuthRuntime} is the seam: a caller that wants isolation (a test, or a second
- * dashboard in the same process) creates its own. The instance below is the dashboard's.
- */
-export interface OpenCodeAuthRuntime {
-  /** PATH probe, cached for {@link CLI_CACHE_TTL_MS} per instance. */
-  isCliAvailable(): boolean;
-  /** Start `opencode auth <subcommand>`, refusing while this instance's previous child still runs. */
-  startCli(
-    subcommand: "login" | "list",
-    onLine: (line: string) => void,
-  ): { started: boolean; statusCode?: number; error?: string };
-}
-
-export function createOpenCodeAuthRuntime(
-  options: { env?: NodeJS.ProcessEnv; now?: () => number } = {},
-): OpenCodeAuthRuntime {
-  const env = options.env ?? process.env;
-  const now = options.now ?? Date.now;
-  let cachedCliAvailable: { value: boolean; checkedAt: number } | undefined;
-  let activeCliChild: ChildProcess | undefined;
-
-  function isCliAvailable(): boolean {
-    const checkedAt = now();
-    if (
-      cachedCliAvailable !== undefined &&
-      checkedAt - cachedCliAvailable.checkedAt < CLI_CACHE_TTL_MS
-    ) {
-      return cachedCliAvailable.value;
-    }
-    const pathDirs = (env.PATH ?? "").split(delimiter).filter(Boolean);
-    let available = false;
-    for (const dir of pathDirs) {
-      const candidate = join(dir, "opencode");
-      try {
-        accessSync(candidate, constants.X_OK);
-        available = true;
-        break;
-      } catch {
-        // Not in this PATH directory
-      }
-    }
-    cachedCliAvailable = { value: available, checkedAt };
-    return available;
-  }
-
-  function startCli(
-    subcommand: "login" | "list",
-    onLine: (line: string) => void,
-  ): { started: boolean; statusCode?: number; error?: string } {
-    if (activeCliChild !== undefined && activeCliChild.exitCode === null) {
-      return {
-        started: false,
-        statusCode: 409,
-        error: "An `opencode auth` process is already running.",
-      };
-    }
-
-    if (!isCliAvailable()) {
-      return {
-        started: false,
-        statusCode: 400,
-        error:
-          "The `opencode` CLI is not installed in this container. Either paste your OpenCode API key above, or install it via `curl -fsSL https://opencode.ai/install | bash`.",
-      };
-    }
-
-    const child = spawn("opencode", ["auth", subcommand], {
-      stdio: ["ignore", "pipe", "pipe"],
-      env,
-    });
-    activeCliChild = child;
-
-    const timeout = setTimeout(() => {
-      if (activeCliChild === child && child.exitCode === null) {
-        onLine("[opencode-auth] Timed out after 120s; terminating process.");
-        child.kill("SIGKILL");
-      }
-    }, 120_000);
-    timeout.unref();
-
-    onLine(`[opencode-auth] Running: opencode auth ${subcommand}`);
-
-    const forward = (chunk: Buffer) => {
-      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-        if (line.length > 0) onLine(`[opencode-auth] ${line}`);
-      }
-    };
-
-    child.stdout?.on("data", forward);
-    child.stderr?.on("data", forward);
-    child.once("exit", (code) => {
-      clearTimeout(timeout);
-      if (activeCliChild === child) {
-        activeCliChild = undefined;
-      }
-      onLine(`[opencode-auth] Process exited with code ${String(code)}.`);
-    });
-
-    return { started: true };
-  }
-
-  return { isCliAvailable, startCli };
-}
-
-/** The dashboard's process-wide instance; a test that needs isolation calls the factory instead. */
-export const openCodeAuth = createOpenCodeAuthRuntime();
-
-export function isOpenCodeCliAvailable(): boolean {
-  return openCodeAuth.isCliAvailable();
-}
-
-export function getOpenCodeAuthStatus(
-  dataDir: string,
-  env: NodeJS.ProcessEnv = process.env,
-): OpenCodeAuthStatus {
-  const resolution = resolveOpenCodeKey(env);
-  const summary = summarizeOpenCodeKey(resolution, env);
-  const modelConfig = readJsonIfExists<ModelConfigOverride>(getModelConfigPath(dataDir)) ?? null;
-  const authFilePath = getOpenCodeAuthPath(env);
-
-  return {
-    configured: summary.configured,
-    source: summary.source,
-    fingerprint: summary.fingerprint,
-    // #140 P2-1: the masked key used to send the first and last four characters of the live key to
-    // `GET /api/auth/opencode`, which has no auth by default. The fingerprint identifies the same
-    // credential without carrying any of it, so the mask is gone rather than merely shortened.
-    storeConfigured: readKeyFromStore(authFilePath).key !== null,
-    authFilePath,
-    piAuthFilePath: getPiAuthPath(env),
-    checked: summary.checked,
-    warnings: summary.warnings,
-    cliAvailable: isOpenCodeCliAvailable(),
-    modelConfig,
-  };
-}
 
 /** Active slot and generation, stamped on a dashboard-recorded audit event. */
 export interface AuthEventContext {

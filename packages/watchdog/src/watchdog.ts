@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { appendWatchdogAudit } from "./audit-backups.ts";
 import { bootstrapSlots, isSlotSeeded } from "./bootstrap.ts";
 import { createDashboardServer, type DashboardServer } from "./dashboard.ts";
+import { projectWatchdogSnapshot, type WatchdogSnapshot } from "./watchdog-status.ts";
 import {
   type DeployState,
   getWatchdogPaths,
@@ -37,25 +38,7 @@ export interface WatchdogConfig {
   silent?: boolean;
 }
 
-export interface WatchdogSnapshot {
-  deployState: DeployState;
-  process: {
-    pid: number | null;
-    healthy: boolean;
-    startedAt: number | null;
-    uptimeMs: number;
-    consecutiveCrashes: number;
-  };
-  heartbeat: (HeartbeatPayload & { ageMs: number }) | null;
-  pendingSwap: { fromSlot: SlotName; toSlot: SlotName; reason: string; generation: number } | null;
-  slots: {
-    blue: { exists: boolean; path: string };
-    green: { exists: boolean; path: string };
-  };
-  lastCrashLog: string | null;
-  recentLogs: string[];
-  serverTime: number;
-}
+export type { WatchdogSnapshot } from "./watchdog-status.ts";
 
 export type WatchdogEvent =
   | { type: "status"; snapshot: WatchdogSnapshot }
@@ -184,26 +167,19 @@ export class WatchdogSupervisor {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
     const now = Date.now();
     const lastCrashLog = this.readLastCrashLog();
-
-    return {
-      deployState: { ...this.state },
-      process: {
-        pid: this.child?.pid ?? null,
-        healthy: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb),
-        startedAt: this.childStartedAt,
-        uptimeMs: this.childStartedAt !== null ? Math.max(0, now - this.childStartedAt) : 0,
-        consecutiveCrashes: this.consecutiveCrashes,
-      },
-      heartbeat: hb !== undefined ? { ...hb, ageMs: Math.max(0, now - hb.ts) } : null,
-      pendingSwap: this.pendingSwap !== undefined ? { ...this.pendingSwap } : null,
-      slots: {
-        blue: { exists: existsSync(this.paths.blueDir), path: this.paths.blueDir },
-        green: { exists: existsSync(this.paths.greenDir), path: this.paths.greenDir },
-      },
+    return projectWatchdogSnapshot({
+      state: this.state,
+      pid: this.child?.pid ?? null,
+      healthy: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb),
+      startedAt: this.childStartedAt,
+      consecutiveCrashes: this.consecutiveCrashes,
+      heartbeat: hb,
+      pendingSwap: this.pendingSwap ?? null,
+      paths: this.paths,
       lastCrashLog,
-      recentLogs: [...this.recentLogs],
-      serverTime: now,
-    };
+      now,
+      recentLogs: this.recentLogs,
+    });
   }
 
   subscribe(listener: (event: WatchdogEvent) => void): () => void {
