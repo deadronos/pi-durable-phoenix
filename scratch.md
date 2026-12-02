@@ -29,7 +29,7 @@ Fix durable task idempotency, state-loss bugs, concurrency races, and role/path 
 
 **Execution note:** Land `#113` before `#112` (both touch `packages/agent/src/runtime.ts`); `#114` can run in parallel.
 
-**Status: in review** — #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 are implemented in PR #134, one commit per finding, each with a test that fails on the pre-fix code. Two findings were already fixed and are reported rather than re-fixed: subagent `steer` on a finished session (#130) and `spawnWarm`'s `turns`/`inFlightTools`/`nudges` reset (#130).
+**Status: ✅ done** — deployed on slot blue gen 42 (PR #134, merge `85cf650`). #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 are implemented in PR #134, one commit per finding, each with a test that fails on the pre-fix code. Two findings were already fixed and are reported rather than re-fixed: subagent `steer` on a finished session (#130) and `spawnWarm`'s `turns`/`inFlightTools`/`nudges` reset (#130).
 
 ---
 
