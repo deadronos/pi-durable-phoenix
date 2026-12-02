@@ -45,7 +45,8 @@ export const DOC_DRIFT_RULES: readonly DocDriftRule[] = [
       /^docker-compose.*\.yml$/.test(p) ||
       p.startsWith("deploy/") ||
       p === "packages/watchdog/src/bootstrap.ts" ||
-      p === "packages/core/src/deploy-report.ts",
+      p === "packages/core/src/deploy-report.ts" ||
+      p.startsWith("packages/core/src/deploy/"),
     expectedDocs: ["docs/agents/deploy-and-runtime.md"],
     learningsTopics: ["docs/agents/learnings/deploy.md"],
   },
