@@ -225,23 +225,37 @@ See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and re
 `state` is a claim, not evidence: it moves only on lifecycle transitions, so a run that never settles
 is frozen at `running` and looks exactly like healthy long work. `SessionRecord.lastActivityAt` and
 `inFlightTools` are the evidence layer — written by the `phoenix-session-activity` extension from
-`ToolTask` `beforeTool`/`afterTool` (the latter runs for error, blocked, interrupted and aborted
-results too, so a counter cannot leak a call) and from `GenerationTask` `beforeRequest`/`afterResponse`
-(a long model stream is activity, not silence). `SessionManager.noteActivity()` stamps them and renews
-the staging write lease, which used to be written once with a 120 s TTL and never renewed.
+`ToolTask` `beforeTool`/`afterTool` and from `GenerationTask` `beforeRequest`/`afterResponse`.
+`SessionManager.noteActivity()` stamps them and renews the staging write lease, which used to be
+written once with a 120 s TTL and never renewed.
+
+Neither hook is a complete signal on its own, and the design depends on knowing that:
+
+- `afterTool` is **not** guaranteed (the harness drops the hooks past `settings.restartLimit` and on a
+  non-salvageable cut-off), so the counter is zeroed when a run starts and on `spawnWarm` instead of
+  being trusted to decrement.
+- `beforeRequest`/`afterResponse` bracket **one provider attempt**, so a long stream, a retry backoff
+  or a deferred poll emits nothing in between. Idleness therefore needs harness evidence, not just a
+  stale `lastActivityAt`.
 
 Three consumers, one policy (`decideSupervisorAction`, pure, in `core/src/session-supervisor.ts`):
 
-- **Boot sweep** — anything still `running`/`waiting` at boot belonged to a process that is gone. It
-  is marked `failed`, keeps its accounting, releases its lease and admits the report a settle would
-  have delivered. Idempotent by state, so a second sweep writes nothing.
+- **Boot sweep** — decides on the **task**, not on the absence of a driver: a durable task that is not
+  `terminal` (or `missing`) can still resume and settle its row, so it is left alone; only a terminal
+  or missing task is proof that nothing will settle the row. Outside that, `harness.resume()` would
+  finish the run and its `afterRun` would find a row the sweep had already marked `failed`, losing the
+  accounting. Idempotent by state, gated by `sessions.supervisor.enabled`.
 - **Supervisor tick** — a `setInterval` started next to the backup pass (not a durable task: a task
   phase cannot commit, and every supervisor action is a commit). Idle past T1 with no tool in flight
-  → nudge; still idle past T2 with `minNudges` delivered → reclaim, which admits a `failed` report in
-  the same commit as the state change. A tool in flight suppresses both, however long it runs.
-- **Surfaces** — `/agents` and the Control UI session projection show `last activity`, `nudge n/2` and
-  a `wedged` marker; nudge/reclaim/lease-stale/refused-message events go to `deploy-history.jsonl`
-  with `type: "session"`.
+  and no live run → nudge; still idle past T2 with `minNudges` delivered → reclaim, which admits a
+  `failed` report in the same commit as the state change and then aborts **both** the durable task and
+  the conversation run (the pair `close()` uses). A tool in flight suppresses both, however long it
+  runs; so does a live run, which is the only way to avoid reclaiming a session that is waiting on a
+  silent provider stream.
+- **Surfaces** — `/agents` and the Control UI session projection show `last activity`,
+  `nudge n/<minNudges>` and a `wedged` marker from the same `sessionIsWedged()` predicate the reclaim
+  uses; nudge/reclaim/lease-stale/refused-message events go to `deploy-history.jsonl` with
+  `type: "session"`.
 
 Config lives in `sessions.supervisor` (every key optional, resolved by `resolveSessionSupervisorConfig`
 because `sessions` is excluded from section-default merging).
@@ -416,13 +430,17 @@ lowering an explicitly larger reserve. The effective trigger is printed at boot 
 
 ## Inter-session messaging (#128)
 
-`session_send` / `session_inbox` let a session talk to its parent, a sibling or `main` while it is
-still running. Delivery is a durable admission into the target conversation (`requestId:
+`session_send` / `session_inbox` let a session talk to its parent, a sibling task or `main` while it
+is still running. Delivery is a durable admission into the target conversation (`requestId:
 msg:<from>:<seq>`, so a replay delivers once) with the origin stamped by the admit path
 (`{ source: "subagent", sessionKey }`) — a child-authored message can therefore never render as an
-owner turn. `replyWithinMs` is capped at 60 s and a timeout is a normal result, so no cross-session
-deadlock is representable. Guardrails (hop limit 3, 20 messages and 20k estimated tokens per sender,
-4000 chars per message) live in one pure function (`checkMessageGate`) and refusals are audited.
+owner turn. `subagent_steer` follows the same rule: it stamps the caller's origin (a steer used to
+arrive as a plain `pi.user` input, i.e. as the owner typing). `replyWithinMs` is capped at 60 s and a
+timeout is a normal result, so no cross-session deadlock is representable. Guardrails (hop limit 3 from
+the **furthest** inbound, 3 messages per minute per sender, 20 messages and 20k estimated tokens per
+sender, 4000 chars per message) live in one pure function (`checkMessageGate`) and refusals are
+audited. The body is fenced with `markUntrusted(...)` and has marker-shaped lines defanged, so a child
+cannot launder a fetched page into `main` unfenced or forge a second provenance claim.
 
 A tool runs inside its own call's task and may not call `harness.commit`, so these paths take an
 injected `SessionIo` built from the tool's `api.commit`/`api.snapshot`.
