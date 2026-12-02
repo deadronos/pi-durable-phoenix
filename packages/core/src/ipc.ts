@@ -1,6 +1,8 @@
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -137,23 +139,21 @@ export function oppositeSlot(slot: SlotName): SlotName {
  *
  * The temp name carries a `randomUUID()` and the file is opened with `{ flag: "wx" }`
  * (`O_CREAT | O_EXCL`). A pid+timestamp name could collide for two writes inside the same
- * millisecond, and a plain `writeFileSync` on an existing temp path would truncate the other
- * writer's bytes mid-flight; with `wx` the second writer fails loudly instead (#123).
+ * millisecond, and a plain write on an existing temp path would truncate the other writer's bytes
+ * mid-flight; exclusive open makes the second writer fail loudly instead (#123).
  */
 export function writeFileAtomic(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const fd = openSync(tmpPath, "wx");
   try {
-    writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx" });
-  } catch (error) {
-    rmSync(tmpPath, { force: true });
-    throw error;
-  }
-  try {
+    try {
+      writeFileSync(fd, content, { encoding: "utf8" });
+    } finally {
+      closeSync(fd);
+    }
     renameSync(tmpPath, filePath);
   } catch (error) {
-    // #146 review P2-2: a failed rename used to leave the temp file behind (in the target's
-    // directory, so it accumulated next to the live file rather than in /tmp).
     rmSync(tmpPath, { force: true });
     throw error;
   }

@@ -1,17 +1,16 @@
-import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
   mkdirSync,
-  readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
   symlinkSync,
   unlinkSync,
-  writeFileSync,
 } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
+import { readJsonIfExists, removeFileIfExists, writeJsonAtomic } from "../../core/src/node.ts";
+
+export { readJsonIfExists, removeFileIfExists, writeJsonAtomic };
 
 export type SlotName = "blue" | "green";
 
@@ -96,44 +95,6 @@ export function slotDirFor(paths: WatchdogPaths, slot: SlotName): string {
 
 export function oppositeSlot(slot: SlotName): SlotName {
   return slot === "blue" ? "green" : "blue";
-}
-
-/**
- * Duplicated from `@pi-phoenix/core` on purpose: the watchdog may import node builtins only
- * (`builtin-imports.test.ts`), because it has to boot when the workspace packages are broken.
- *
- * The temp name carries a `randomUUID()` and the file is opened with `{ flag: "wx" }` so two
- * writes in the same millisecond cannot share a temp path or truncate each other (#123).
- */
-export function writeJsonAtomic(filePath: string, value: unknown): void {
-  mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-  } catch (error) {
-    rmSync(tmpPath, { force: true });
-    throw error;
-  }
-  renameSync(tmpPath, filePath);
-}
-
-export function readJsonIfExists<T>(filePath: string): T | undefined {
-  if (!existsSync(filePath)) return undefined;
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as T;
-  } catch {
-    return undefined;
-  }
-}
-
-export function removeFileIfExists(filePath: string): void {
-  if (existsSync(filePath)) {
-    try {
-      unlinkSync(filePath);
-    } catch {
-      // Ignore if already removed.
-    }
-  }
 }
 
 /**
