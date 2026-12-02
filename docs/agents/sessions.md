@@ -170,6 +170,11 @@ Each spawned session is driven by a durable task (`phoenix.subagent`, registered
 - `afterRun` — reads the settled answer, sums the conversation's `pi.usage` (`UsageDoc`) into
   `usedTokens` / `costUsd` / `turns`, marks the session `done` or `failed`, and writes a
   `SubagentReportsDoc` entry.
+- `abort` — terminal (`aborted`).
+
+Two numbers that read alike: the row's `turns` counts **settled runs**, while "Stopped at N turns"
+names the **tool rounds** of the run that hit the cap (`RunFailure.detail`, e.g. `"1 turn"`). A
+resumed run adds one settled run and starts a fresh round window.
 
 **A turn-limit stop is a pause, not a failure (#141).** `pi.live` ends a run at the conversation's
 `maxTurns` with `unanswered` + `reason: "turn_limit"`, and documents that "a continue resumes on its
@@ -191,10 +196,11 @@ running dashboard image, which drops the _whole_ snapshot rather than one row.
 durable task that can still settle (`taskMayResume`), an exhausted `budgetTokens`/`usdBudget`, a
 staging lease held by another live writer (read-only rows skip the lease), or the concurrency cap.
 Every refusal mirrors a gate the run itself would apply, so "resumed" is never followed by the same
-failure. It is in `DELEGATION_RESERVED_TOOLS`: a delegate that could resume would hand itself (or a
-sibling) a fresh round window past the cap its owner set.
-
-- `abort` — terminal (`aborted`).
+failure. For the warm worker (`kind: "worker"`) it applies the same per-run reset as
+`subagent_spawn({ warm: true })` — cumulative conversation usage would otherwise refuse a healthy
+session, and the previous task's round cap would apply to the resumed run. It is in
+`DELEGATION_RESERVED_TOOLS`: a delegate that could resume would hand itself (or a sibling) a fresh
+round window past the cap its owner set.
 
 **Reports** become `followUp` inputs in `agent:main:main`, keyed by their originating task.
 The harness stores model admission, accounting, lease release and task settlement together.

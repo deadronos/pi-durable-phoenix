@@ -10,7 +10,12 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type JsonObject, type TaskId, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import {
+  AgentDoc,
+  type JsonObject,
+  ROOT_CONVERSATION_ID,
+  type TaskId,
+} from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
   decideSupervisorAction,
@@ -194,6 +199,14 @@ describe("A turn-limit stop is a pause, not a failure (#141)", () => {
           "a continue starts a new durable task",
         );
 
+        // A second call while the resumed run is executing must not start another run.
+        const twice = await runtime.continueSession(spawned.key);
+        assert.equal(twice.ok, false);
+        if (!twice.ok) {
+          assert.match(twice.error, /not resumable/);
+          assert.match(twice.error, /state running/);
+        }
+
         const finished = await waitForRecord(
           runtime,
           spawned.key,
@@ -362,6 +375,11 @@ describe("A turn-limit stop is a pause, not a failure (#141)", () => {
         const tokenRefused = await runtime.continueSession(spawned.key);
         assert.equal(tokenRefused.ok, false);
         if (!tokenRefused.ok) assert.match(tokenRefused.error, /token budget exhausted/);
+        assert.equal(
+          (await recordOf(runtime, spawned.key))?.continuable,
+          true,
+          "a refused resume must leave the pause in place, so the owner can fix the budget and retry",
+        );
 
         await runtime.harness.commit(async (tx) => {
           const record = (await tx.doc(SessionsDoc)).sessions[spawned.key];
@@ -428,6 +446,99 @@ async function seedPaused(
   return record;
 }
 
+describe("The resume path on rows the tasks did not create (#141 review)", () => {
+  it("a steer clears the resume flag, so a running row is never advertised as continuable", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-continue-steer-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = makeModels();
+      faux.setResponses([
+        toolRound(),
+        fauxAssistantMessage("report received"),
+        fauxAssistantMessage("kept going after the steer"),
+      ]);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const spawned = await runtime.spawnSubagent({ task: "Capped task", maxTurns: 1 });
+        await settleTask(runtime, spawned.taskId);
+        await waitForRecord(runtime, spawned.key, (row) => row.continuable === true);
+
+        const steered = await runtime.steerSession(spawned.key, "keep going from here");
+        assert.equal(steered.ok, true, steered.error ?? "steer failed");
+        const row = await waitForRecord(runtime, spawned.key, (r) => r.state === "running");
+        assert.equal(
+          row.continuable,
+          false,
+          "a running row must not keep advertising a resume it cannot honour",
+        );
+        const second = await runtime.continueSession(spawned.key);
+        assert.equal(second.ok, false, "a steer woke the row; a second run would run twice");
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("resumes a paused warm worker with per-run accounting and its cap intact", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-continue-warm-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = makeModels();
+      faux.setResponses([
+        toolRound(),
+        fauxAssistantMessage("report received"),
+        fauxAssistantMessage("warm run resumed"),
+        fauxAssistantMessage("report received again"),
+      ]);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const warm = await runtime.spawnWarmSubagent({ task: "Warm capped task", maxTurns: 1 });
+        await settleTask(runtime, warm.taskId);
+        await waitForRecord(runtime, warm.key, (row) => row.continuable === true);
+        assert.equal((await recordOf(runtime, warm.key))?.kind, "worker");
+
+        // The warm conversation's usage is cumulative, so a resume must reset it per run (#114) —
+        // otherwise this row would be refused for a budget the *previous* task spent.
+        await runtime.harness.commit(async (tx) => {
+          const record = (await tx.doc(SessionsDoc)).sessions[warm.key];
+          assert.ok(record !== undefined);
+          record.budgetTokens = 1_000;
+          record.usedTokens = 999_999;
+        }, BACKGROUND_CONTEXT);
+
+        const resumed = await runtime.continueSession(warm.key);
+        assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.error);
+        if (!resumed.ok) return;
+        assert.equal(resumed.record.usedTokens, 0, "a warm resume starts a fresh run's accounting");
+        const agent = await runtime.harness.snapshot(
+          AgentDoc,
+          warm.conversationId,
+          BACKGROUND_CONTEXT,
+        );
+        assert.equal(agent?.maxTurns, 1, "the caller's round cap survives the resume");
+
+        const finished = await waitForRecord(runtime, warm.key, (row) => row.state !== "running");
+        assert.equal(finished.state, "done", finished.lastSummary ?? "warm resume failed");
+        assert.match(finished.lastSummary ?? "", /warm run resumed/);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("The supervisor ignores a paused session (#141)", () => {
   it("is not a supervisor candidate: the tick neither nudges nor reclaims it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-paused-supervisor-"));
@@ -493,6 +604,16 @@ describe("The supervisor ignores a paused session (#141)", () => {
         // rows that claim to be busy, so a paused row is neither kept nor swept — it is left alone.
         const swept = await rebooted.sweepOrphanedSessions();
         assert.deepEqual(swept, { swept: [], reports: 0 });
+
+        // The sweep's write also drops a flag that survived on a *busy* row: an interrupted run is a
+        // failure, not the pause a resume needs (#141 review — the assertion that proves that line).
+        const stale = "agent:main:subagent-stale-flag";
+        await seedPaused(rebooted, stale, { state: "running", phase: "awaiting-run" });
+        const staleSwept = await rebooted.sweepOrphanedSessions();
+        assert.deepEqual(staleSwept.swept, [stale]);
+        const staleRow = await recordOf(rebooted, stale);
+        assert.equal(staleRow?.state, "failed");
+        assert.equal(staleRow?.continuable, false, "an interrupted row must not offer a resume");
 
         const after = await recordOf(rebooted, key);
         assert.equal(after?.state, "failed");

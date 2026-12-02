@@ -1678,6 +1678,16 @@ export class SessionManager {
           error: `Session "${key}" is not resumable anymore (state ${current.state}).`,
         };
       }
+      if (current.kind === "worker") {
+        // The warm worker's conversation is reused across tasks, so its accounting is per run, not
+        // per conversation (#114). A resume without the same reset would read the previous task's
+        // cumulative usage against this run's budget and refuse a session that has nothing wrong with
+        // it, and the previous task's round cap would apply to the resumed run.
+        await configure(tx, current.conversationId, { maxTurns: current.maxTurns ?? null });
+        current.usedTokens = 0;
+        current.costUsd = 0;
+        current.costKnown = true;
+      }
       const budgetStop = budgetStopReason(current, this.budgetDefaults);
       if (budgetStop !== null) {
         return { ok: false, error: `Cannot resume "${key}": ${budgetStop}.` };
@@ -1958,10 +1968,12 @@ export class SessionManager {
       }
     }
     await conversation.abort(BACKGROUND_CONTEXT, { background: true });
-    await this.harness.commit(async (tx) => {
+    const closed = await this.harness.commit(async (tx) => {
       const current = (await tx.doc(SessionsDoc)).sessions[key];
+      // #141 review: a `subagent_continue` can replace the task between the read above and this
+      // commit. Reporting success then would claim a session is closed while its new run keeps going.
       if (current?.taskId !== record.taskId || current.conversationId !== record.conversationId)
-        return;
+        return false;
       releaseLease(await tx.doc(SessionLeaseDoc), key);
       current.state = "done";
       current.continuable = false;
@@ -1969,7 +1981,14 @@ export class SessionManager {
       current.lastSummary = options.reason?.trim() || "closed";
       current.lastError = null;
       current.updatedAt = Date.now();
+      return true;
     }, BACKGROUND_CONTEXT);
+    if (!closed) {
+      return {
+        ok: false,
+        error: `Session "${key}" changed while it was being closed (a resume started a run); close it again.`,
+      };
+    }
     return { ok: true };
   }
 }
