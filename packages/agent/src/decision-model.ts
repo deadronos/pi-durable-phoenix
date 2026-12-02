@@ -7,6 +7,7 @@ import {
   type DecisionRequest,
   type PhoenixBehaviorConfig,
 } from "@pi-phoenix/core";
+import { createKevDecisionProvider } from "./decision-model-kev.ts";
 
 type ProviderSettings = { baseUrl: string; model: string };
 
@@ -70,6 +71,24 @@ export function createOpenAiDecisionProvider(
 
 type DecisionConfig = PhoenixBehaviorConfig["decisionModel"];
 
+/**
+ * Provider selection, most specific first: a workspace plugin can replace any id, `kev` speaks the
+ * local classifier's native protocol (not OpenAI-shaped), and any other id is an OpenAI-compatible
+ * endpoint from `providers`.
+ */
+function selectProvider(
+  id: string,
+  endpoint: ProviderSettings | undefined,
+  plugin: DecisionProvider | undefined,
+): DecisionProvider | undefined {
+  if (plugin !== undefined) return plugin;
+  if (endpoint === undefined) return undefined;
+  if (id === "kev") {
+    return createKevDecisionProvider(id, { baseUrl: endpoint.baseUrl, model: endpoint.model });
+  }
+  return createOpenAiDecisionProvider(id, endpoint);
+}
+
 export function createDecisionService(
   settings: () => DecisionConfig,
   pluginProvider: (id: string) => DecisionProvider | undefined,
@@ -102,18 +121,19 @@ export function createDecisionService(
     const key = JSON.stringify([
       config.provider,
       config.timeoutMs,
+      config.confidenceThreshold ?? 0,
       plugin === undefined ? endpoint : null,
     ]);
     if (current?.key !== key || current.provider !== plugin) {
-      const provider =
-        plugin ??
-        (endpoint === undefined
-          ? { id: config.provider, classify: async () => undefined, probe: async () => false }
-          : createOpenAiDecisionProvider(config.provider, endpoint));
+      const provider = selectProvider(config.provider, endpoint, plugin) ?? {
+        id: config.provider,
+        classify: async () => undefined,
+        probe: async () => false,
+      };
       current = {
         key,
         provider: plugin,
-        model: createDecisionModel(provider, config.timeoutMs),
+        model: createDecisionModel(provider, config.timeoutMs, config.confidenceThreshold ?? 0),
         hits: 0,
         fallbacks: 0,
         latencyMs: null,

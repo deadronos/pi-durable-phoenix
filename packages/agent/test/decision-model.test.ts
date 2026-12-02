@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createDecisionModel, type DecisionRequest } from "@pi-phoenix/core";
-import { createOpenAiDecisionProvider } from "../src/decision-model.ts";
+import { createDecisionService, createOpenAiDecisionProvider } from "../src/decision-model.ts";
 
 const request: DecisionRequest<"run" | "skip"> = {
   task: "cron.gate",
@@ -198,5 +198,81 @@ test("the heartbeat loads a workspace provider and runs normally when that provi
   } finally {
     await instance?.runtime.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("decision service selects the native kev adapter for provider id kev", async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const paths: string[] = [];
+  const server = createServer((incoming, response) => {
+    paths.push(incoming.url ?? "");
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ answers: { decision: { choice: "skip", confidence: 0.93 } } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  try {
+    const service = createDecisionService(
+      () => ({
+        enabled: true,
+        provider: "kev",
+        timeoutMs: 1_500,
+        providers: {
+          kev: { baseUrl: `http://127.0.0.1:${String(address.port)}`, model: "kev-latest" },
+        },
+      }),
+      () => undefined,
+    );
+    const result = await service.decide({
+      task: "cron.gate",
+      choices: ["run", "skip"],
+      fallback: "run",
+      context: { checklist: "- check the maintenance window" },
+    });
+    assert.equal(result.source, "model");
+    assert.equal(result.choice, "skip");
+    assert.deepEqual(paths, ["/v1/systemone"], "kev must not be spoken to as OpenAI");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("decision service applies the configured confidence threshold", async () => {
+  const { createServer } = await import("node:http");
+  const { once } = await import("node:events");
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ answers: { decision: { choice: "skip", confidence: 0.3 } } }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  try {
+    const baseUrl = `http://127.0.0.1:${String(address.port)}`;
+    const service = createDecisionService(
+      () => ({
+        enabled: true,
+        provider: "kev",
+        confidenceThreshold: 0.6,
+        providers: { kev: { baseUrl, model: "kev-latest" } },
+      }),
+      () => undefined,
+    );
+    const result = await service.decide({
+      task: "cron.gate",
+      choices: ["run", "skip"],
+      fallback: "run",
+      context: {},
+    });
+    assert.equal(result.source, "fallback");
+    assert.equal(result.choice, "run", "0.3 < 0.6 must run the heartbeat");
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
