@@ -225,6 +225,19 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  /** Send a message from one session to another (#128). */
+  sendSessionMessage(input: {
+    fromConversationId: ConversationId;
+    to: string;
+    body: string;
+    replyWithinMs?: number;
+  }): ReturnType<SessionManager["sendMessage"]>;
+  /** Read a session's inbox (#128). */
+  readSessionInbox(input: {
+    conversationId: ConversationId;
+    since?: number;
+    markRead?: boolean;
+  }): ReturnType<SessionManager["readInbox"]>;
   /** Run one supervisor pass with an explicit clock (#126); used by tests and the timer. */
   supervisorTick(nowMs?: number): Promise<{ nudged: string[]; reclaimed: string[] }>;
   /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
@@ -600,6 +613,14 @@ export async function createPhoenixRuntime(
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
         : sessionManagerRef.steer(key, message),
+    sendMessage: async (input) =>
+      sessionManagerRef === undefined
+        ? { ok: false, error: "Sessions are not ready yet." }
+        : sessionManagerRef.sendMessage(input),
+    readInbox: async (input) =>
+      sessionManagerRef === undefined
+        ? { key: null, messages: [] }
+        : sessionManagerRef.readInbox(input),
     close: async (key, closeOptions) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -1237,6 +1258,14 @@ export async function createPhoenixRuntime(
 
     pruneSessions(pruneOptions) {
       return sessionManager.pruneSessions(pruneOptions);
+    },
+
+    sendSessionMessage(input) {
+      return sessionManager.sendMessage(input);
+    },
+
+    readSessionInbox(input) {
+      return sessionManager.readInbox(input);
     },
 
     supervisorTick(nowMs) {

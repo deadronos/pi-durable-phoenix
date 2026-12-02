@@ -18,6 +18,15 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   appendAuditEvent,
+  capReplyWait,
+  checkMessageGate,
+  estimateMessageTokens,
+  hopCountFor,
+  inboxMessages,
+  MAX_MESSAGE_HOPS,
+  resolveMessageTarget,
+  type SessionMessage,
+  SessionMessagesDoc,
   DEFAULT_SESSION_RETENTION,
   decideLease,
   decideSupervisorAction,
@@ -116,6 +125,25 @@ function nextChatKey(sessions: Record<string, SessionRecord>, title: string): st
   }
   return `${base}-${String(Date.now())}`;
 }
+
+/**
+ * Where an inter-session operation commits and reads.
+ *
+ * A tool cannot use `harness.commit`: it runs inside its own call's task, so it passes
+ * `api.commit`/`api.snapshot` instead (the same rule that keeps task phases on `runtime.commit`).
+ * `SessionManager` defaults to the harness, which is what the boot/timer paths want.
+ */
+export type SessionIo = {
+  commit: <T>(change: (tx: Tx) => T | Promise<T>) => Promise<T>;
+  snapshotSessions: () => Promise<Record<string, SessionRecord>>;
+  snapshotMessages: () => Promise<
+    { messages: Record<string, SessionMessage>; nextSeq: number } | undefined
+  >;
+};
+
+export type SessionSendResult =
+  | { ok: true; id: string; to: string; hops: number; reply: string | null }
+  | { ok: false; error: string };
 
 export interface SessionActionResult {
   ok: boolean;
@@ -562,6 +590,183 @@ export class SessionManager {
       );
     }
     return repaired;
+  }
+
+  /** The session that owns a conversation, or null for a conversation this runtime does not track. */
+  async sessionKeyForConversation(
+    conversationId: ConversationId,
+    io?: SessionIo,
+  ): Promise<string | null> {
+    const sessions = io === undefined ? await this.readAll() : await io.snapshotSessions();
+    const record = Object.values(sessions).find((row) => row.conversationId === conversationId);
+    return record?.key ?? null;
+  }
+
+  /**
+   * Send a durable message from one session to another (#128).
+   *
+   * The message is an **admission** into the target's conversation — the same mechanism
+   * `subagent_steer` uses — so it survives a restart exactly like the target's own input, and its
+   * `requestId` (`msg:<from>:<seq>`) makes a replay deliver it once. The origin is stamped at the
+   * admission, not by the tool: a child-authored message renders as a subagent message and can
+   * never appear as an owner turn.
+   */
+  async sendMessage(
+    input: {
+      fromConversationId: ConversationId;
+      to: string;
+      body: string;
+      replyWithinMs?: number | undefined;
+    },
+    io?: SessionIo,
+  ): Promise<SessionSendResult> {
+    const commit = io?.commit ?? ((change) => this.harness.commit(change, BACKGROUND_CONTEXT));
+    const snapshotMessages =
+      io?.snapshotMessages ??
+      (async () => this.harness.snapshot(SessionMessagesDoc, BACKGROUND_CONTEXT));
+    const readSessions = io?.snapshotSessions ?? (async () => this.readAll());
+    const fromKey = await this.sessionKeyForConversation(input.fromConversationId);
+    if (fromKey === null) {
+      return {
+        ok: false,
+        error: "This conversation is not a registered session, so it has no address to send from.",
+      };
+    }
+    const sessions = await readSessions();
+    const sender = sessions[fromKey];
+    if (sender === undefined) return { ok: false, error: `Unknown session "${fromKey}".` };
+    const target = resolveMessageTarget(
+      input.to,
+      { key: sender.key, parentKey: sender.parentKey },
+      new Set(Object.keys(sessions)),
+      MAIN_SESSION_KEY,
+    );
+    if (!target.ok) return { ok: false, error: target.reason };
+    const targetRecord = sessions[target.key];
+    const conversation =
+      targetRecord === undefined
+        ? undefined
+        : await this.harness.conversation(targetRecord.conversationId, BACKGROUND_CONTEXT);
+    if (conversation === undefined) {
+      return {
+        ok: false,
+        error: `Session "${target.key}" has no conversation to admit a message into.`,
+      };
+    }
+
+    const sentAt = this.clock();
+    const outcome = await commit(async (tx) => {
+      const doc = await tx.doc(SessionMessagesDoc);
+      const own = Object.values(doc.messages).filter((message) => message.from === fromKey);
+      const gate = checkMessageGate({
+        body: input.body,
+        hops: hopCountFor(doc.messages, fromKey),
+        sent: own.length,
+        tokens: own.reduce((sum, message) => sum + estimateMessageTokens(message.body), 0),
+      });
+      if (!gate.ok) return { ok: false as const, error: gate.reason };
+      const seq = doc.nextSeq;
+      const id = `${fromKey}:${String(seq)}`;
+      const hops = hopCountFor(doc.messages, fromKey);
+      const origin: MessageOrigin = { source: "subagent", sessionKey: fromKey };
+      await conversation.admit(tx, {
+        type: "input",
+        content: withOriginMarker(
+          `✉️ Message from ${fromKey} (hop ${String(hops)}/${String(MAX_MESSAGE_HOPS)}):\n${input.body.trim()}`,
+          origin,
+        ),
+        requestId: `msg:${id}`,
+        entry: originEntry(origin),
+        whenBusy: "followUp",
+      });
+      doc.messages[id] = {
+        id,
+        from: fromKey,
+        to: target.key,
+        body: input.body.trim(),
+        hops,
+        createdAt: sentAt,
+        deliveredAt: sentAt,
+        readAt: null,
+      };
+      doc.nextSeq = seq + 1;
+      return { ok: true as const, id, hops };
+    });
+    if (!outcome.ok) {
+      this.auditSession("message-blocked", `Refused a message from ${fromKey}: ${outcome.error}`, {
+        from: fromKey,
+        to: target.key,
+      });
+      return { ok: false, error: outcome.error };
+    }
+
+    const waitMs = capReplyWait(input.replyWithinMs);
+    const reply =
+      waitMs === 0 ? null : await this.waitForReply(outcome.id, waitMs, snapshotMessages);
+    this.auditSession("message", `${fromKey} → ${target.key} (hop ${String(outcome.hops)})`, {
+      from: fromKey,
+      to: target.key,
+      id: outcome.id,
+      hops: outcome.hops,
+    });
+    return { ok: true, id: outcome.id, to: target.key, hops: outcome.hops, reply };
+  }
+
+  /**
+   * Wait for the target to answer, at most `waitMs`. Real time on purpose: this waits for another
+   * session's work, not for a policy decision, and the caller only ever waits a capped amount.
+   */
+  private async waitForReply(
+    messageId: string,
+    waitMs: number,
+    snapshotMessages: SessionIo["snapshotMessages"],
+  ): Promise<string | null> {
+    const deadline = Date.now() + waitMs;
+    const original = await snapshotMessages();
+    const sent = original?.messages[messageId];
+    if (sent === undefined) return null;
+    for (;;) {
+      const doc = await snapshotMessages();
+      const reply = Object.values(doc?.messages ?? {}).find(
+        (message) =>
+          message.from === sent.to &&
+          message.to === sent.from &&
+          message.createdAt >= sent.createdAt,
+      );
+      if (reply !== undefined) return reply.body;
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  /** Messages addressed to a session, oldest first; marks them read unless asked not to. */
+  async readInbox(
+    input: {
+      conversationId: ConversationId;
+      since?: number | undefined;
+      markRead?: boolean | undefined;
+    },
+    io?: SessionIo,
+  ): Promise<{ key: string | null; messages: SessionMessage[] }> {
+    const key = await this.sessionKeyForConversation(input.conversationId);
+    if (key === null) return { key: null, messages: [] };
+    const commit = io?.commit ?? ((change) => this.harness.commit(change, BACKGROUND_CONTEXT));
+    const snapshotMessages =
+      io?.snapshotMessages ??
+      (async () => this.harness.snapshot(SessionMessagesDoc, BACKGROUND_CONTEXT));
+    const doc = await snapshotMessages();
+    const messages = inboxMessages(doc?.messages ?? {}, key, input.since);
+    if (input.markRead !== false && messages.length > 0) {
+      await commit(async (tx) => {
+        const current = await tx.doc(SessionMessagesDoc);
+        const now = this.clock();
+        for (const message of messages) {
+          const stored = current.messages[message.id];
+          if (stored !== undefined && stored.readAt === null) stored.readAt = now;
+        }
+      });
+    }
+    return { key, messages };
   }
 
   /** Audit one supervisor decision (nudge/reclaim/lease alarm); best effort, never fatal. */

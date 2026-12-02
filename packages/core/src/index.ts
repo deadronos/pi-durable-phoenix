@@ -1,5 +1,22 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  capReplyWait,
+  checkMessageGate,
+  estimateMessageTokens,
+  hopCountFor,
+  inboxMessages,
+  MAX_MESSAGE_CHARS,
+  MAX_MESSAGE_HOPS,
+  MAX_MESSAGES_PER_SESSION,
+  MAX_MESSAGE_TOKENS_PER_SESSION,
+  MAX_REPLY_WAIT_MS,
+  resolveMessageTarget,
+  type MessageGateInput,
+  type MessageGateVerdict,
+  type SessionMessage,
+  SessionMessagesDoc,
+} from "./session-messages.ts";
+export {
   decideSupervisorAction,
   DEFAULT_SESSION_SUPERVISOR,
   describeWedge,

@@ -122,7 +122,9 @@ describe("Session activity signal (#126)", () => {
   it("counts a real tool round and returns the counter to zero", async () => {
     await withRuntime(async (runtime, faux) => {
       faux.setResponses([
-        fauxAssistantMessage([fauxToolCall("bash", { command: "echo liveness" })]),
+        fauxAssistantMessage(fauxToolCall("bash", { command: "echo liveness" }), {
+          stopReason: "toolUse",
+        }),
         fauxAssistantMessage("worker done"),
         fauxAssistantMessage("main acknowledged"),
       ]);
@@ -135,6 +137,16 @@ describe("Session activity signal (#126)", () => {
       const record = (await runtime.sessions()).find((row) => row.key === spawned.key);
       assert.equal(record?.state, "done", record?.lastError ?? "worker failed");
       assert.equal(record?.inFlightTools, 0, "the tool counter must not leak a finished call");
+      const conversation = await runtime.harness.conversation(
+        spawned.conversationId,
+        BACKGROUND_CONTEXT,
+      );
+      const page = await conversation?.entries({}, 20, undefined, BACKGROUND_CONTEXT);
+      const kinds = (page?.items ?? []).map((item) => item.kind);
+      assert.ok(
+        kinds.includes("pi.tool-result"),
+        "the round must have executed a real tool, not only produced a message",
+      );
       assert.ok(
         (record?.lastActivityAt ?? 0) > spawned.createdAt,
         "the hooks must record activity during the run",

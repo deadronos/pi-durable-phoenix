@@ -5,12 +5,17 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
   MAIN_SESSION_KEY,
   readAuditEvents,
+  SessionMessagesDoc,
   type SessionRecord,
   SessionLeaseDoc,
   SessionsDoc,
@@ -67,6 +72,15 @@ async function seedRecord(
     assert.ok(template);
     doc.sessions[key] = { ...template, key, kind: "task", ...over };
   }, BACKGROUND_CONTEXT);
+}
+
+async function waitFor(check: () => Promise<boolean>, timeoutMs = 8_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  return false;
 }
 
 async function recordOf(runtime: Runtime, key: string): Promise<SessionRecord | undefined> {
@@ -300,6 +314,179 @@ describe("Session supervisor tick (#126)", () => {
       const busy = await recordOf(runtime, busyKey);
       assert.equal(busy?.state, "running", "work in flight is not a wedge");
       assert.equal(busy?.nudges, 0);
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Inter-session messaging (#128)", () => {
+  it("lets a child message its parent mid-run, attributed as a subagent message", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-session-message-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = makeModels();
+      faux.setResponses([
+        // The child speaks mid-run, before its run settles.
+        fauxAssistantMessage(
+          fauxToolCall("session_send", { to: "parent", message: "Two ways to fix this: which?" }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("worker done"),
+        fauxAssistantMessage("main answered the worker"),
+        fauxAssistantMessage("main acknowledged"),
+      ]);
+      const runtime = await open(config, models);
+      const spawned = await runtime.spawnSubagent({ task: "Ask before choosing" });
+      const settled = await waitFor(async () => {
+        const current = await recordOf(runtime, spawned.key);
+        return current?.state === "done" || current?.state === "failed";
+      });
+      assert.ok(settled, "the worker must settle");
+
+      await runtime.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionMessagesDoc);
+        const sent = Object.values(doc.messages).filter((message) => message.from === spawned.key);
+        assert.equal(sent.length, 1, "one message per send");
+        const message = sent[0]!;
+        assert.equal(message.to, MAIN_SESSION_KEY);
+        assert.equal(message.hops, 1);
+        assert.equal(message.body, "Two ways to fix this: which?");
+        assert.ok(message.deliveredAt, "delivery must be recorded in the same commit");
+        // Idempotent delivery: the request id is derived from sender + sequence.
+        assert.equal(message.id, `${spawned.key}:1`);
+        const submission = await tx.submissionByRequest(ROOT_CONVERSATION_ID, `msg:${message.id}`);
+        assert.ok(submission, "the message must be admitted into the parent conversation");
+        assert.ok(submission.entry !== undefined);
+        const entry = await tx.entry(submission.entry);
+        // #128 rule 3: the origin is stamped by the admit path, so a child cannot forge a turn.
+        assert.deepEqual(
+          {
+            source: (entry?.data as { source?: string } | undefined)?.source,
+            sessionKey: (entry?.data as { sessionKey?: string } | undefined)?.sessionKey,
+          },
+          { source: "subagent", sessionKey: spawned.key },
+        );
+      }, BACKGROUND_CONTEXT);
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("returns 'no reply yet' on a timeout instead of blocking, and can read an inbox", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-session-message-reply-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { models } = makeModels();
+      const runtime = await open(config, models);
+      const spawned = await runtime.spawnSubagent({ task: "Wait quietly" });
+      const mainRecord = (await runtime.sessions()).find((row) => row.key === MAIN_SESSION_KEY);
+      assert.ok(mainRecord);
+
+      // Sibling → sibling, with a 120 ms reply wait that nobody answers.
+      const started = Date.now();
+      const sent = await runtime.sendSessionMessage({
+        fromConversationId: spawned.conversationId,
+        to: "agent:main:main",
+        body: "ping",
+        replyWithinMs: 120,
+      });
+      assert.equal(sent.ok, true, sent.ok ? "" : sent.error);
+      if (!sent.ok) return;
+      assert.equal(sent.reply, null, "a timeout is a normal return value, not an error");
+      assert.ok(Date.now() - started < 5_000, "the wait is capped");
+
+      const inbox = await runtime.readSessionInbox({ conversationId: mainRecord.conversationId });
+      assert.equal(inbox.key, MAIN_SESSION_KEY);
+      assert.deepEqual(
+        inbox.messages.map((message) => message.body),
+        ["ping"],
+      );
+      const again = await runtime.readSessionInbox({ conversationId: mainRecord.conversationId });
+      assert.equal(again.messages.length, 0, "reading the inbox marks messages read");
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a hop-limited or over-budget message and audits the refusal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-session-message-budget-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { models } = makeModels();
+      const runtime = await open(config, models);
+      const spawned = await runtime.spawnSubagent({ task: "Talk too much" });
+      const mainRecord = (await runtime.sessions()).find((row) => row.key === MAIN_SESSION_KEY);
+      assert.ok(mainRecord);
+
+      // A chain that already used up the hop budget.
+      await runtime.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionMessagesDoc);
+        doc.messages["chain"] = {
+          id: "chain",
+          from: MAIN_SESSION_KEY,
+          to: spawned.key,
+          body: "third hop",
+          hops: 3,
+          createdAt: Date.now() - 1_000,
+          deliveredAt: Date.now() - 1_000,
+          readAt: null,
+        };
+      }, BACKGROUND_CONTEXT);
+      const hopBlocked = await runtime.sendSessionMessage({
+        fromConversationId: spawned.conversationId,
+        to: "parent",
+        body: "one more hop",
+      });
+      assert.equal(hopBlocked.ok, false);
+      assert.match(hopBlocked.ok ? "" : hopBlocked.error, /Hop limit reached/);
+
+      // A sender that spent its message budget (a second session: the hop chain above would
+      // shadow the budget check, and each refusal must be proven on its own).
+      const chatty = await runtime.spawnSubagent({ task: "Talk too much" });
+      await runtime.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionMessagesDoc);
+        for (let seq = 0; seq < 20; seq += 1) {
+          const id = `${chatty.key}:bulk-${String(seq)}`;
+          doc.messages[id] = {
+            id,
+            from: chatty.key,
+            to: MAIN_SESSION_KEY,
+            body: "chatter",
+            hops: 1,
+            createdAt: Date.now(),
+            deliveredAt: Date.now(),
+            readAt: null,
+          };
+        }
+      }, BACKGROUND_CONTEXT);
+      const budgetBlocked = await runtime.sendSessionMessage({
+        fromConversationId: chatty.conversationId,
+        to: "parent",
+        body: "still talking",
+      });
+      assert.equal(budgetBlocked.ok, false);
+      assert.match(budgetBlocked.ok ? "" : budgetBlocked.error, /Message budget exhausted/);
+
+      const audit = readAuditEvents(join(config.dataDir, "deploy-history.jsonl"), 10).filter(
+        (event) => (event.details as { action?: string } | undefined)?.action === "message-blocked",
+      );
+      assert.equal(audit.length, 2, "each refusal is audited");
+
+      // A conversation that is not a session has no address to send from.
+      const outsider = await runtime.sendSessionMessage({
+        fromConversationId: (mainRecord.conversationId +
+          500_000) as typeof mainRecord.conversationId,
+        to: spawned.key,
+        body: "hello",
+      });
+      assert.equal(outsider.ok, false);
 
       await runtime.close();
     } finally {
