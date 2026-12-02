@@ -1,4 +1,15 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 // `core/src/backups.ts` imports node builtins only, so the supervisor can use the *same* backup
 // implementation as the agent instead of a second one that drifts (#92). It must never import
@@ -33,6 +44,13 @@ export interface WatchdogBackupEntry {
 /** Only single-file names may be downloaded; sets are downloaded per file, by name. */
 const SAFE_BACKUP_NAME = /^[a-zA-Z0-9._-]+\.sqlite$/;
 
+/** The audit log is append-only and never rotated by anyone else, so it grows forever (#118). */
+const AUDIT_MAX_BYTES = 1024 * 1024;
+/** Keep this much of the newest history when the file is compacted (newest last, line aligned). */
+const AUDIT_KEEP_BYTES = 256 * 1024;
+/** Reads only need the newest events; the dashboard shows 50 and never anything older than this. */
+const AUDIT_READ_TAIL_BYTES = 256 * 1024;
+
 export function getAuditLogPath(dataDir: string): string {
   return join(dataDir, "deploy-history.jsonl");
 }
@@ -44,10 +62,60 @@ export function getBackupsDir(runtimeDir: string): string {
 export function appendWatchdogAudit(dataDir: string, event: WatchdogAuditEvent): void {
   try {
     mkdirSync(dataDir, { recursive: true });
-    appendFileSync(getAuditLogPath(dataDir), `${JSON.stringify(event)}\n`, "utf8");
+    const path = getAuditLogPath(dataDir);
+    appendFileSync(path, `${JSON.stringify(event)}\n`, "utf8");
+    compactAuditLogIfNeeded(path);
   } catch {
     // Audit logging must never crash the watchdog supervisor
   }
+}
+
+/**
+ * Read the newest `maxBytes` of a file and return its complete lines.
+ *
+ * A tail read usually begins mid-line (and possibly mid-UTF-8-sequence), so the first fragment is
+ * dropped unless the read started at byte 0. Never loads the whole file: `deploy-history.jsonl` is
+ * append-only and unbounded.
+ */
+function readTailLines(path: string, maxBytes: number): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, maxBytes);
+    const start = size - length;
+    const buffer = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const chunk = readSync(fd, buffer, read, length - read, start + read);
+      if (chunk === 0) break;
+      read += chunk;
+    }
+    const lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    if (start > 0) lines.shift();
+    return lines.map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Bound the audit file by bytes, newest last (#118). A rewrite is atomic (temp file + rename), so a
+ * reader never sees a half-written log.
+ *
+ * The agent appends to this same file (`packages/agent/src/runtime.ts`), which opens with `O_APPEND`
+ * per write. An event appended in the few milliseconds between our read and the rename is lost; the
+ * threshold is 1 MiB (~4 000 events), so this runs rarely and the trade-off is one lost line at most.
+ */
+function compactAuditLogIfNeeded(path: string): void {
+  if (statSync(path).size <= AUDIT_MAX_BYTES) return;
+  const kept = readTailLines(path, AUDIT_KEEP_BYTES);
+  if (kept.length === 0) return;
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${kept.join("\n")}\n`, "utf8");
+  renameSync(temp, path);
 }
 
 export function readWatchdogAudit(dataDir: string, limit = 50): WatchdogAuditEvent[] {
@@ -56,10 +124,7 @@ export function readWatchdogAudit(dataDir: string, limit = 50): WatchdogAuditEve
     return [];
   }
   try {
-    const lines = readFileSync(path, "utf8")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const lines = readTailLines(path, AUDIT_READ_TAIL_BYTES);
     const slice = lines.slice(-Math.max(1, limit));
     const events: WatchdogAuditEvent[] = [];
     for (const line of slice) {

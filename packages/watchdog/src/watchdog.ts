@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendWatchdogAudit } from "./audit-backups.ts";
@@ -98,6 +98,13 @@ export class WatchdogSupervisor {
     | undefined;
   private logBuffer = "";
   private recentLogs: string[] = [];
+  /**
+   * `getSnapshot()` runs on every `/api/status` **and** on every SSE status broadcast (every few
+   * seconds), so reading `last-crash.log` there meant a synchronous disk read per subscriber per tick
+   * (#118). The file only changes when a crash is captured or an operator replaces it, which the
+   * mtime/size pair detects.
+   */
+  private crashLogCache: { text: string | null; mtimeMs: number; size: number } | undefined;
   private listeners = new Set<(event: WatchdogEvent) => void>();
   private pollTimer: NodeJS.Timeout | undefined;
   private bootTimer: NodeJS.Timeout | undefined;
@@ -167,9 +174,7 @@ export class WatchdogSupervisor {
   getSnapshot(): WatchdogSnapshot {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
     const now = Date.now();
-    const lastCrashLog = existsSync(this.paths.lastCrashLogPath)
-      ? readFileSync(this.paths.lastCrashLogPath, "utf8").slice(-8_000)
-      : null;
+    const lastCrashLog = this.readLastCrashLog();
 
     return {
       deployState: { ...this.state },
@@ -352,6 +357,44 @@ export class WatchdogSupervisor {
   private captureCrashLog(header: string): void {
     const content = `${header}\nTimestamp: ${new Date().toISOString()}\n\n${this.logBuffer.trim() || "(no output captured)"}\n`;
     writeFileSync(this.paths.lastCrashLogPath, content, "utf8");
+    // Cache it right here: the crash is exactly when every dashboard subscriber starts polling for
+    // the log, and re-reading it on each broadcast would be the most expensive moment to do it.
+    this.crashLogCache = this.describeCrashLog(content);
+  }
+
+  /** Tail of the crash log for the snapshot; `last-crash.log` can grow with a long boot trace. */
+  private describeCrashLog(content: string): { text: string; mtimeMs: number; size: number } {
+    try {
+      const stat = statSync(this.paths.lastCrashLogPath);
+      return { text: content.slice(-8_000), mtimeMs: stat.mtimeMs, size: stat.size };
+    } catch {
+      return { text: content.slice(-8_000), mtimeMs: 0, size: 0 };
+    }
+  }
+
+  private readLastCrashLog(): string | null {
+    try {
+      const stat = statSync(this.paths.lastCrashLogPath);
+      // A 2 ms tolerance, not an exact compare: a writer that *restores* a timestamp (`utimes`, a
+      // backup restore, some copy tools) loses the sub-millisecond fraction, and a strict compare
+      // would then re-read on every snapshot. The only case this can miss is a rewrite of identical
+      // length inside 2 ms, which a crash log never does.
+      const cached = this.crashLogCache;
+      if (
+        cached !== undefined &&
+        cached.size === stat.size &&
+        Math.abs(cached.mtimeMs - stat.mtimeMs) <= 2
+      ) {
+        return cached.text;
+      }
+      const text = readFileSync(this.paths.lastCrashLogPath, "utf8").slice(-8_000);
+      this.crashLogCache = { text, mtimeMs: stat.mtimeMs, size: stat.size };
+      return text;
+    } catch {
+      // Missing/unreadable: there is no crash log to show, and a later file must not hit the cache.
+      this.crashLogCache = undefined;
+      return null;
+    }
   }
 
   private executeSwap(fromSlot: SlotName, toSlot: SlotName, reason: string): void {

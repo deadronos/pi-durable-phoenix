@@ -6,6 +6,8 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -154,6 +156,8 @@ describe("WatchdogSupervisor (Blue/Green Swap & Rollback)", () => {
 
       const crashLog = readFileSync(paths.lastCrashLogPath, "utf8");
       assert.match(crashLog, /BOOM: broken self-edit in staging slot!/);
+      // #118: captured crashes are cached, so the snapshot subscribers read has the same text.
+      assert.match(supervisor.getSnapshot().lastCrashLog ?? "", /BOOM: broken self-edit/);
     } finally {
       await supervisor.stop();
       rmSync(runtimeDir, { recursive: true, force: true });
@@ -199,6 +203,41 @@ describe("WatchdogSupervisor (Blue/Green Swap & Rollback)", () => {
       assert.match(crashLog, /Boot grace timeout/);
     } finally {
       await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Crash-log caching (#118)", () => {
+  it("serves last-crash.log from cache until its mtime or size changes", () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-wd-crashlog-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    try {
+      assert.equal(supervisor.getSnapshot().lastCrashLog, null);
+
+      writeFileSync(paths.lastCrashLogPath, "first crash\n", "utf8");
+      assert.equal(supervisor.getSnapshot().lastCrashLog, "first crash\n");
+
+      // Same size, restored mtime, different bytes: only a cache can still return the first text, so
+      // this is what proves `getSnapshot()` is not hitting the disk on every call. (`utimes` truncates
+      // the sub-millisecond fraction, which is why the cache compares mtime with a 2 ms tolerance.)
+      const before = statSync(paths.lastCrashLogPath);
+      writeFileSync(paths.lastCrashLogPath, "SECONDcrash\n", "utf8");
+      utimesSync(paths.lastCrashLogPath, before.atime, before.mtime);
+      assert.equal(supervisor.getSnapshot().lastCrashLog, "first crash\n");
+
+      // A real rewrite changes the size (or the mtime) and is picked up.
+      writeFileSync(paths.lastCrashLogPath, "third crash, longer\n", "utf8");
+      assert.equal(supervisor.getSnapshot().lastCrashLog, "third crash, longer\n");
+
+      // Deleting the file clears the cache instead of resurrecting stale text.
+      rmSync(paths.lastCrashLogPath);
+      assert.equal(supervisor.getSnapshot().lastCrashLog, null);
+      writeFileSync(paths.lastCrashLogPath, "after delete\n", "utf8");
+      assert.equal(supervisor.getSnapshot().lastCrashLog, "after delete\n");
+    } finally {
+      supervisor.stop();
       rmSync(runtimeDir, { recursive: true, force: true });
     }
   });
