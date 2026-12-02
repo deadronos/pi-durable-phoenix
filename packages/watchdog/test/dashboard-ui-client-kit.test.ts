@@ -21,6 +21,110 @@ describe("shared Control UI client kit (#162)", () => {
     assert.equal(kit.sessionStateLabel("future-state"), "Unknown");
   });
 
+  it("renders Chat tool cards and keeps the reader near the bottom", () => {
+    const nodes: Array<{
+      tag: string;
+      textContent: string;
+      className: string;
+      children: unknown[];
+      scrollTop: number;
+      scrollHeight: number;
+      clientHeight: number;
+      append: (...children: unknown[]) => void;
+    }> = [];
+    const kit = createControlUiKit({
+      document: {
+        getElementById: () => null,
+        createElement: (tag) => {
+          const node = {
+            tag,
+            textContent: "",
+            className: "",
+            children: [] as unknown[],
+            scrollTop: 0,
+            scrollHeight: 100,
+            clientHeight: 50,
+            append(...children: unknown[]) {
+              node.children.push(...children);
+            },
+          };
+          nodes.push(node);
+          return node;
+        },
+      },
+    });
+    const transcript = {
+      textContent: "old",
+      scrollTop: 0,
+      scrollHeight: 100,
+      clientHeight: 50,
+      children: [] as typeof nodes,
+      append(...children: (typeof nodes)[number][]) {
+        this.children.push(...children);
+      },
+    };
+    kit.renderChatTranscript(
+      transcript,
+      [{ role: "tool", source: "browser", text: "one\ntwo", id: "1" }],
+      false,
+      new Intl.DateTimeFormat("en-US"),
+    );
+    assert.equal(transcript.children.length, 1);
+    const disclosure = transcript.children[0]!.children[1] as (typeof nodes)[number];
+    assert.equal(disclosure.tag, "details");
+    assert.match(String((disclosure.children[0] as (typeof nodes)[number]).textContent), /2 lines/);
+    assert.equal((disclosure.children[1] as (typeof nodes)[number]).textContent, "one\ntwo");
+    assert.equal(transcript.scrollTop, transcript.scrollHeight);
+  });
+
+  it("renders Sessions pages and compares transcript entries without serialization", () => {
+    const kit = createControlUiKit({
+      document: {
+        getElementById: () => null,
+        createElement: (tag) => {
+          const node = {
+            tag,
+            textContent: "",
+            className: "",
+            children: [] as unknown[],
+            append(...children: unknown[]) {
+              node.children.push(...children);
+            },
+          };
+          return node;
+        },
+      },
+    });
+    const transcript = {
+      textContent: "old",
+      children: [] as Array<{ textContent: string; children: unknown[] }>,
+      append(...children: Array<{ textContent: string; children: unknown[] }>) {
+        this.children.push(...children);
+      },
+    };
+    const page = {
+      nextBefore: "before",
+      entries: [{ id: "one", role: "assistant", source: "browser", text: "hello", timestamp: 10 }],
+    };
+    kit.renderSessionsTranscript(transcript, page, (value) => "time " + value);
+    assert.equal(transcript.children.length, 1);
+    const info = transcript.children[0]!.children[0] as { textContent: string };
+    assert.match(info.textContent, /Assistant · Browser · time 10/);
+    assert.equal(
+      kit.sameTranscriptPage(page, structuredClone(page)),
+      true,
+      "an equivalent live page should not rebuild the DOM",
+    );
+    assert.equal(
+      kit.sameTranscriptPage(page, {
+        ...structuredClone(page),
+        entries: [{ ...page.entries[0]!, text: "updated" }],
+      }),
+      false,
+      "a changed streaming entry should render",
+    );
+  });
+
   it("shares control JSON fetch and rejects non-success responses", async () => {
     const kit = createControlUiKit({
       document: { getElementById: () => null, createElement: () => null },

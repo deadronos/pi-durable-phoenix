@@ -326,46 +326,9 @@ function createSessionsView({
     return true;
   }
 
-  // #118: the transcript event repeats the current page on every live turn, and serialising it
-  // was the per-event cost. Entry ids are stable and the streaming assistant entry updates its
-  // text in place, so compare the rendered fields — no allocation.
-  function sameEntry(previous, next) {
-    if (previous === next) return true;
-    return (
-      Boolean(previous && next) &&
-      previous.id === next.id &&
-      previous.text === next.text &&
-      previous.role === next.role &&
-      previous.source === next.source &&
-      previous.toolName === next.toolName &&
-      previous.timestamp === next.timestamp
-    );
-  }
-  function samePage(previous, next) {
-    if (previous === next) return true;
-    if (!previous || !next) return false;
-    if (previous.nextBefore !== next.nextBefore) return false;
-    if (previous.entries.length !== next.entries.length) return false;
-    for (let index = 0; index < previous.entries.length; index += 1) {
-      if (!sameEntry(previous.entries[index], next.entries[index])) return false;
-    }
-    return true;
-  }
-
   function renderPage() {
     const page = shownPage();
-    transcript.textContent = "";
-    for (const entry of page?.entries || []) {
-      const row = element("li", "");
-      const information = [label(entry.role), label(entry.source)];
-      if (entry.toolName) information.push(entry.toolName);
-      if (entry.timestamp != null) information.push(date(entry.timestamp));
-      row.append(
-        element("div", information.join(" · "), "muted"),
-        element("p", entry.text, "session-output"),
-      );
-      transcript.append(row);
-    }
+    ui.renderSessionsTranscript(transcript, page, date);
     renderAsyncState(
       transcriptStatus,
       page?.entries.length ? "ready" : "empty",
@@ -493,7 +456,7 @@ function createSessionsView({
         });
         listen("transcript", (page) => {
           if (!capabilities.transcriptRead || !validPage(page)) return;
-          if (samePage(current.latest, page)) return;
+          if (ui.sameTranscriptPage(current.latest, page)) return;
           current.latest = page;
           if (!current.history.length && !current.request) renderPage();
         });

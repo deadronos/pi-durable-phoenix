@@ -157,44 +157,7 @@ function createChatView({ ui, apiFetch, withTokenQuery, renderAsyncState, preset
   // #120: a collapsed tool card used to render an empty <details> next to a 160-char
   // teaser, so the triangle opened nothing. The disclosure now carries the whole output.
   function renderTranscript() {
-    const previousScrollTop = transcript.scrollTop;
-    const previousScrollHeight = transcript.scrollHeight;
-    transcript.textContent = "";
-    const latest = entries.slice(-50);
-    for (const entry of latest) {
-      const row = element("li", "");
-      const information = [label(entry.role), label(entry.source)];
-      if (entry.toolName) information.push(entry.toolName);
-      if (Number.isFinite(entry.timestamp)) information.push(dateFormat.format(entry.timestamp));
-      row.append(element("div", information.join(" · "), "muted"));
-      if (entry.role === "tool" && !chatDefaults().expandToolOutput) {
-        const disclosure = element("details", "");
-        const lines = entry.text.split("\n").length;
-        disclosure.append(
-          element(
-            "summary",
-            "Tool output · " +
-              entry.text.length +
-              " chars · " +
-              lines +
-              (lines === 1 ? " line" : " lines"),
-          ),
-          element("pre", entry.text, "session-output"),
-        );
-        row.append(disclosure);
-      } else {
-        row.append(element("p", entry.text, "session-output"));
-      }
-      transcript.append(row);
-    }
-    if (!latest.length) transcript.append(element("li", "No messages yet.", "muted"));
-    // #120: keep the newest message in view — but only when the reader is already at the
-    // bottom. Scrolling up to read history while a reply streams in must not yank them back
-    // (#121 review).
-    const distanceFromBottom = previousScrollHeight - previousScrollTop - transcript.clientHeight;
-    if (previousScrollTop === 0 || distanceFromBottom < 48) {
-      transcript.scrollTop = transcript.scrollHeight;
-    }
+    ui.renderChatTranscript(transcript, entries, chatDefaults().expandToolOutput, dateFormat);
   }
 
   function renderLive(value) {

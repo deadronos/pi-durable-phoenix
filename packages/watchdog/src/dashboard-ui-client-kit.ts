@@ -29,4 +29,16 @@ export const createControlUiKit = new Function(
     onError: (stream: unknown) => void,
     onEvent: (listen: (event: string, handler: (value: unknown) => void) => void) => void,
   ) => unknown;
+  renderChatTranscript: (
+    transcript: unknown,
+    entries: unknown[],
+    expandToolOutput: boolean,
+    dateFormat: Intl.DateTimeFormat,
+  ) => void;
+  renderSessionsTranscript: (
+    transcript: unknown,
+    page: unknown,
+    date: (value: number) => string,
+  ) => void;
+  sameTranscriptPage: (previous: unknown, next: unknown) => boolean;
 };
