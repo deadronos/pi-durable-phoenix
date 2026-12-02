@@ -1,13 +1,1 @@
 # Learnings: Toolchain
-
-2026-11-30T17:05Z [preflight, pnpm, oxlint]
-`phoenix_preflight` failed on freshly seeded workspace slots for two independent reasons: (1) `seedSlot()` did not write a root `package.json`, so root devDependencies (`oxlint`, `oxfmt`) were never installed, and in Docker `NODE_ENV=production` caused `pnpm install` to skip devDependencies; (2) `.oxlintrc.json` and `.oxfmtrc.json` used `node_modules/**` instead of `**/node_modules/**`, causing oxlint to scan vendored `packages/*/node_modules` (14k+ errors). Fix (#16/#18): seed a private slot-root `package.json` with `@types/node`, `oxfmt`, `oxlint`, `typescript`, override `NODE_ENV=development` during slot `pnpm install --prefer-offline`, and use recursive `**/node_modules/**`, `**/dist/**`, `**/.git/**` ignores.
-
-2026-12-01T11:50Z [control-ui, template-literals]
-Control UI client/session scripts are template literals in `packages/watchdog/src/dashboard-ui-client.ts` and `dashboard-ui-sessions.ts`, so a single-backslash escape such as `split("\n")` is evaluated at render time and shipped as a raw newline, making the whole inline script fail to parse (dashboard renders but never polls or connects). Fix: write `\\n` in those files, and keep the `renderDashboardHtml()` parse test in `packages/watchdog/test/dashboard-ui.test.ts` green.
-
-2026-12-01T14:20Z [desktop, xdotool]
-Drag is genuinely unreliable through `xdotool` (motion threshold a real WM does not see), so `windowmove` or CDP are the honest alternatives — a model that keeps retrying a drag is not confused, the input is simply not there. Chromium here needs `--no-sandbox` (no user namespaces) and `--disable-dev-shm-usage` (64 MB `/dev/shm`); both are load-bearing, neither is cosmetic.
-
-2026-12-01T14:50Z [config, defaults, backups]
-`opt(...)` sections in `phoenix.config.json` are absent unless someone writes them, and `createDefaultPhoenixConfig()` only ran when the file was missing or invalid — so `backups.enabled` was `undefined` and the scheduler's `if (!cfg?.enabled) return;` disabled backups silently for months (0 audit events, 0 files). The fix that generalises: merge section defaults at load and type the store's return as `ResolvedPhoenixConfig`, so consumers cannot silently read `undefined`. Corollary: a section with **no** documented default must not be injected (here: `sessions.retention`), or the merge becomes a behaviour change that starts pruning data nobody asked to prune. And when auditing this bug class, check how each consumer reads the section: `sessions.retention` and `telegram.progressThrottleMs` both used explicit `??` fallbacks and were fine — only the gate on section existence was broken.
