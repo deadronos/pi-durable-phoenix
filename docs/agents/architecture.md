@@ -859,7 +859,21 @@ Telegram and Control UI prompt entry points share its admission decision.
 
 ## Decision model providers (#135)
 
-Core defines the classifier contract, redaction, deadline, and fallback. The agent resolves the
-configured provider from a loaded workspace plugin's optional `decisionProvider` property or the
-built-in OpenAI-compatible adapter. A plugin attaches a `DecisionProvider` with `id`, `classify`,
-and `probe` to its extension export. Configure the matching provider ID to select it.
+Core defines the classifier contract (`DecisionModel`/`DecisionProvider`), redaction, deadline,
+enum validation and the caller-triggered fallback. `confidenceThreshold` extends that fallback from
+_error_ to _uncertainty_: below it — or with no confidence reported while it is set — the caller's
+fallback wins, so an unsure classifier means "a human decides" rather than a guess (0 disables the
+gate, the default).
+
+The agent resolves the provider by name (`selectProvider` in `agent/src/decision-model.ts`), most
+specific first: a workspace plugin's optional `decisionProvider` export, the built-in **`kev`**
+adapter, or an OpenAI-compatible endpoint from `decisionModel.providers.<id>`. `kev` is _not_
+OpenAI-shaped — it posts to `/v1/systemone` with one `choice` question whose `criteria` are the
+caller's labels and probes `GET /v1/models` — so it cannot be served by the OpenAI adapter; adding a
+backend with a different wire protocol means adding an adapter branch, not a config key.
+
+Every failure path returns `req.fallback` with `source: "fallback"` and has its own test against a
+real `node:http` server: unreachable, non-2xx, deadline, unparsable body, out-of-enum choice, low
+confidence, and a threshold with no confidence. `packages/agent/test/fixtures/decision-model-approval-matrix.json`
+is the live 7-case approval matrix; `pnpm eval:decision-model` prints per-case choice, confidence and
+latency and skips when the endpoint is unreachable (CI has no `host.docker.internal`).
