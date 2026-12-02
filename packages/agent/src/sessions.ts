@@ -33,6 +33,7 @@ import type {
   SessionContinueResult,
   SessionIo,
   SessionManagerOptions,
+  SessionWorktreesOptions,
   SessionSendResult,
   SpawnSessionInput,
 } from "./sessions/types.ts";
@@ -65,6 +66,8 @@ import {
   spawnWarmImpl,
   steerImpl,
 } from "./sessions/lifecycle.ts";
+import { releaseWorktreeImpl, sweepWorktreesImpl } from "./sessions/worktrees.ts";
+import type { WorktreeSweepResult } from "./worktrees.ts";
 import {
   breakLeaseImpl,
   getImpl,
@@ -93,6 +96,7 @@ export type {
   SessionContinueResult,
   SessionIo,
   SessionManagerOptions,
+  SessionWorktreesOptions,
   SessionSendResult,
   SpawnSessionInput,
   SubagentTaskDeps,
@@ -121,6 +125,8 @@ export class SessionManager {
   readonly supervisorConfig: () => SessionSupervisorConfigInput | undefined;
   readonly budgetDefaults: SessionBudgetLimits;
   readonly auditPath: string | undefined;
+  /** Where per-session git worktrees live (#158); undefined in builds without a workspace. */
+  readonly worktrees: SessionWorktreesOptions | undefined;
   /** `(holder, expiresAt)` pairs already reported; one alarm per stale lease, not one per tick. */
   readonly raisedAlarms = new Set<string>();
 
@@ -145,6 +151,7 @@ export class SessionManager {
       usd: options.defaultUsdBudget ?? null,
     };
     this.auditPath = options.auditPath;
+    this.worktrees = options.worktrees;
   }
 
   supervisorSettings(): SessionSupervisorConfig {
@@ -264,6 +271,16 @@ export class SessionManager {
     return taskStatusOfImpl(this, record);
   }
 
+  /** Remove a settled session's worktree, keeping it while the row is still resumable (#158). */
+  async releaseWorktree(key: string): Promise<void> {
+    return releaseWorktreeImpl(this, key);
+  }
+
+  /** Boot sweep for worktrees whose session is gone (#158). */
+  async sweepWorktrees(): Promise<WorktreeSweepResult | undefined> {
+    return sweepWorktreesImpl(this);
+  }
+
   async ensureMain(conversationId: ConversationId): Promise<SessionRecord> {
     return ensureMainImpl(this, conversationId);
   }
@@ -275,8 +292,9 @@ export class SessionManager {
     owner?: TaskId,
     maxTurns?: number | null,
     readOnly?: boolean,
+    cwd?: string,
   ): Promise<ConversationId> {
-    return createWorkerConversationImpl(this, tx, persona, model, owner, maxTurns, readOnly);
+    return createWorkerConversationImpl(this, tx, persona, model, owner, maxTurns, readOnly, cwd);
   }
 
   async createChat(input: ChatSessionInput = {}): Promise<SessionRecord> {

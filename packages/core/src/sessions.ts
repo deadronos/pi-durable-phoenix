@@ -76,6 +76,12 @@ export type SessionRecord = {
   readOnly?: boolean;
   /** A delegated run can continue from its conversation after a cap stop or restart. */
   continuable?: boolean;
+  /**
+   * Absolute path of this session's own git worktree (#158), when it was spawned with
+   * `worktree: true`. The conversation's cwd is switched to it, so two repo-writing sessions cannot
+   * collide on one checkout, and `subagent_close` can tell the owner what it removed — or refused to.
+   */
+  worktreePath?: string;
   /** Recovery information scoped to the task that was active at restart. */
   restartRecovery?: { taskId: string; at: number; uncertainTools: string[] };
   /** Accounting written after each settled run. */

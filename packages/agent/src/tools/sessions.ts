@@ -24,6 +24,8 @@ export interface PhoenixSessionsApi {
     maxTurns?: number;
     /** Skips the staging write lease so several read-only workers run at once (#101). */
     readOnly?: boolean;
+    /** Give the session its own git worktree and run it there (#158). */
+    worktree?: boolean;
   }): Promise<SessionRecord>;
   spawnWarm(input: {
     task: string;
@@ -77,7 +79,34 @@ export interface PhoenixSessionsApi {
       createdAt: number;
     }[];
   }>;
-  close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
+  close(
+    key: string,
+    options?: { reason?: string },
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    worktree?: { path: string; removed: boolean; discarded: string[]; reason?: string };
+  }>;
+}
+
+/**
+ * What a successful `subagent_close` says about the session's worktree (#158).
+ *
+ * Silence is not an option here: a forced removal may have discarded uncommitted work, and the one
+ * thing worse than the collision this feature fixes is losing that work without a word.
+ */
+function closeText(
+  key: string,
+  worktree: { path: string; removed: boolean; discarded: string[]; reason?: string } | undefined,
+): string {
+  if (worktree === undefined) return `Closed ${key}.`;
+  if (!worktree.removed) {
+    return `Closed ${key}. Its worktree was kept at ${worktree.path}: ${worktree.reason ?? "it could not be removed"}.`;
+  }
+  if (worktree.discarded.length > 0) {
+    return `Closed ${key} and removed its worktree, DISCARDING uncommitted work in ${String(worktree.discarded.length)} path(s): ${worktree.discarded.slice(0, 5).join(", ")}${worktree.discarded.length > 5 ? ", …" : ""}.`;
+  }
+  return `Closed ${key} and removed its worktree (${worktree.path}).`;
 }
 
 /**
@@ -147,6 +176,12 @@ export function createSessionTools(sessionsApi: PhoenixSessionsApi | undefined) 
             "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing, and their conversation is created without `write`/`edit`; `bash` stays, and can still write. Do not set it for tasks that edit files or request a swap.",
         }),
       ),
+      worktree: opt(
+        bool({
+          description:
+            "Give the session its own git worktree under <workspace>/worktrees/<slug> and run it there (default false). Use it for any session that writes a repo: the write lease serialises writes but not branch switches or test runs, so two sessions on one checkout collide. The worktree is removed on close, and kept (and reported) when it still holds uncommitted work.",
+        }),
+      ),
     }),
     execute: async (args) => {
       if (sessionsApi === undefined) {
@@ -160,6 +195,17 @@ export function createSessionTools(sessionsApi: PhoenixSessionsApi | undefined) 
         };
       }
       try {
+        if (args.warm === true && args.worktree === true) {
+          return {
+            output: [
+              {
+                type: "text",
+                text: "The warm worker is one reused conversation, so it cannot hold a per-session worktree. Spawn a fresh session with worktree: true instead.",
+              },
+            ],
+            isError: true,
+          };
+        }
         if (args.warm === true) {
           const warm = await sessionsApi.spawnWarm({
             task,
@@ -189,12 +235,13 @@ export function createSessionTools(sessionsApi: PhoenixSessionsApi | undefined) 
           ...(args.usdBudget !== undefined ? { usdBudget: args.usdBudget } : {}),
           ...(args.maxTurns !== undefined ? { maxTurns: args.maxTurns } : {}),
           ...(args.readOnly === true ? { readOnly: true } : {}),
+          ...(args.worktree === true ? { worktree: true } : {}),
         });
         return {
           output: [
             {
               type: "text",
-              text: `Spawned ${record.key} (conversation #${String(record.conversationId)}, state=${record.state}). Use phoenix_sessions to watch it, subagent_steer to correct it, or subagent_continue if it pauses at its round cap.`,
+              text: `Spawned ${record.key} (conversation #${String(record.conversationId)}, state=${record.state}).${record.worktreePath === undefined ? "" : ` It runs in its own worktree: ${record.worktreePath}.`} Use phoenix_sessions to watch it, subagent_steer to correct it, or subagent_continue if it pauses at its round cap.`,
             },
           ],
         };
@@ -345,7 +392,7 @@ export function createSessionTools(sessionsApi: PhoenixSessionsApi | undefined) 
           {
             type: "text",
             text: result.ok
-              ? `Closed ${args.key.trim()}.`
+              ? closeText(args.key.trim(), result.worktree)
               : `Could not close ${args.key.trim()}: ${result.error ?? "unknown error"}`,
           },
         ],

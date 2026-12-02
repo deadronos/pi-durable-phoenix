@@ -80,6 +80,7 @@ const recordKeys: Exact<
   | "inFlightTools"
   | "nudges"
   | "lastNudgedAt"
+  | "worktreePath"
 > = true;
 const reportKeys: Exact<
   keyof SubagentReport,

@@ -247,6 +247,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     maxTurns?: number;
     /** Skips the staging write lease so several read-only workers run at once (#101). */
     readOnly?: boolean;
+    /** Give the session its own git worktree and run it there (#158). */
+    worktree?: boolean;
   }): Promise<SessionRecord>;
   spawnWarmSubagent(input: {
     task: string;
@@ -573,6 +575,16 @@ export async function createPhoenixRuntime(
     settings: () => configStore.get().budget,
     now: options.now ?? Date.now,
     auditPath: join(config.dataDir, "deploy-history.jsonl"),
+    // #158: per-session checkouts, rooted in the writable workspace and outside the clone so a
+    // worktree never shows up in the shared checkout's `git status`.
+    ...(config.workspaceDir === undefined
+      ? {}
+      : {
+          worktrees: {
+            rootDir: join(config.workspaceDir, "worktrees"),
+            workspaceDir: config.workspaceDir,
+          },
+        }),
     telegram: proactiveHandler,
   });
   const approvalManager = new ApprovalManager(() => harness, options.now);
@@ -831,7 +843,12 @@ export async function createPhoenixRuntime(
     defaultBudgetTokens: options.defaultBudgetTokens ?? null,
     defaultUsdBudget: options.defaultUsdBudget ?? null,
     afterSettled: async (key) => {
-      if (sessionManagerRef !== undefined) await sessionManagerRef.maybeCompact(key);
+      if (sessionManagerRef === undefined) return;
+      await sessionManagerRef.maybeCompact(key);
+      // Keeps a worktree when the row can still be resumed, or when it holds uncommitted work (#158).
+      await sessionManagerRef.releaseWorktree(key).catch((error: unknown) => {
+        console.error("[pi-phoenix] Worktree release failed:", error);
+      });
     },
   });
   registry.install(defineExtension({ name: "phoenix-subagent", tasks: [subagentTask] }));
@@ -859,6 +876,16 @@ export async function createPhoenixRuntime(
     defaultBudgetTokens: options.defaultBudgetTokens ?? null,
     defaultUsdBudget: options.defaultUsdBudget ?? null,
     auditPath: join(config.dataDir, "deploy-history.jsonl"),
+    // #158: per-session checkouts, rooted in the writable workspace and outside the clone so a
+    // worktree never shows up in the shared checkout's `git status`.
+    ...(config.workspaceDir === undefined
+      ? {}
+      : {
+          worktrees: {
+            rootDir: join(config.workspaceDir, "worktrees"),
+            workspaceDir: config.workspaceDir,
+          },
+        }),
     retention: () => {
       const retention = configStore.get().sessions?.retention;
       if (retention === undefined) return DEFAULT_SESSION_RETENTION;
@@ -901,6 +928,10 @@ export async function createPhoenixRuntime(
   // #126: anything still busy belongs to a process that is gone — say so before it is forgotten.
   await sessionManager.sweepOrphanedSessions().catch((error: unknown) => {
     console.error("[pi-phoenix] Session boot sweep failed:", error);
+  });
+  // #158: an orphaned worktree is a silent disk-filler; reclaim what is clean, report what is not.
+  await sessionManager.sweepWorktrees().catch((error: unknown) => {
+    console.error("[pi-phoenix] Worktree boot sweep failed:", error);
   });
   await sessionManager.recoverReports();
   // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
@@ -1102,6 +1133,27 @@ export async function createPhoenixRuntime(
   };
 
   /**
+   * The cwd a conversation runs in: its own worktree when it has one (#158), else the role default.
+   *
+   * This runs before *every* turn, so a worktree recorded at spawn would otherwise be silently
+   * reverted to the staging slot by the next `configure` — the model would be told one directory and
+   * the shell would run in another.
+   */
+  const conversationCwd = async (
+    conversationId: ConversationId,
+    role: UserRole,
+  ): Promise<string> => {
+    const base = roleCwd(role, config);
+    // Not gated on the role: a *worker* conversation is stored with the `owner` role, so an
+    // owner-only check would silently revert its worktree to the staging slot on the next turn.
+    const sessions = await harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT).catch(() => undefined);
+    const record = Object.values(sessions?.sessions ?? {}).find(
+      (entry) => entry.conversationId === conversationId && entry.worktreePath !== undefined,
+    );
+    return record?.worktreePath ?? base;
+  };
+
+  /**
    * Everything a turn needs from the hot-reloaded config before it is admitted: the hot-zone
    * mtime scan, the persona dir, the heartbeat cron job and this conversation's agent change.
    * `runtime.prompt()` and `enqueueControlUiPrompt()` share it so a browser turn is configured
@@ -1122,7 +1174,7 @@ export async function createPhoenixRuntime(
     const role = roleSnap?.role ?? (target.id === ROOT_CONVERSATION_ID ? "owner" : "guest");
     const userRule =
       roleSnap?.userId !== undefined ? behavior.roles.users[String(roleSnap.userId)] : undefined;
-    const convCwd = roleCwd(role, config);
+    const convCwd = await conversationCwd(target.id, role);
     await target.configure(
       buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
       BACKGROUND_CONTEXT,

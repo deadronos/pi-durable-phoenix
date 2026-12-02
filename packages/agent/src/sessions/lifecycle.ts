@@ -1,3 +1,5 @@
+import { removeSessionWorktree } from "../worktrees.ts";
+import { createWorktreeFor, removeWorktreeForImpl } from "./worktrees.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   configure,
@@ -101,6 +103,7 @@ export async function createWorkerConversationImpl(
   owner?: TaskId,
   maxTurns?: number | null,
   readOnly?: boolean,
+  cwd?: string,
 ): Promise<ConversationId> {
   const removedTools = [
     ...toolRegistrations(manager.registry, SUBAGENT_FORBIDDEN_TOOLS),
@@ -110,7 +113,8 @@ export async function createWorkerConversationImpl(
     ownership: owner === undefined ? { kind: "ownerless" } : { kind: "task", taskId: owner },
   });
   await configure(tx, id, {
-    cwd: manager.stagingDir,
+    // A session with its own worktree runs there, not in the shared staging slot (#158).
+    cwd: cwd ?? manager.stagingDir,
     ...(model === null ? {} : { model }),
     ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
     // #114: the cap the row promises must also bound turns *inside* one run. The task phase only
@@ -179,67 +183,91 @@ export async function spawnImpl(
   const slug = input.slug?.trim() || slugifySessionName(input.title ?? task);
   const persona = input.persona?.trim() || manager.defaultPersona;
   const model = input.model === undefined ? manager.defaultModel : input.model;
+  // Created before the commit so a failure to branch fails the spawn (and says why) rather than
+  // leaving a session whose cwd does not exist; removed again if the commit refuses the session.
+  const worktreePath = input.worktree === true ? await createWorktreeFor(manager, slug) : undefined;
 
-  return manager.harness.commit(async (tx) => {
-    const doc = await tx.doc(SessionsDoc);
-    const active = Object.values(doc.sessions).filter(
-      (session) => session.kind !== "main" && isActive(session.state),
-    );
-    if (active.length >= manager.maxConcurrent) {
-      throw new Error(
-        `Concurrency cap reached (${String(active.length)}/${String(manager.maxConcurrent)} subagents active). Close one with subagent_close first.`,
+  const spawned = await manager.harness
+    .commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const active = Object.values(doc.sessions).filter(
+        (session) => session.kind !== "main" && isActive(session.state),
       );
-    }
-    const key = nextSessionKey(doc.sessions, SESSION_AGENT, slug);
-    const taskId = await tx.createTask(
-      manager.subagentTask,
-      { key },
-      {
-        conversationId: ROOT_CONVERSATION_ID,
-        ownership: { kind: "conversation" },
-        background: true,
-      },
-    );
-    const conversationId = await manager.createWorkerConversation(
-      tx,
-      persona,
-      model,
-      taskId,
-      input.maxTurns,
-      input.readOnly,
-    );
-    const now = Date.now();
-    const record: SessionRecord = {
-      key,
-      conversationId,
-      parentKey: MAIN_SESSION_KEY,
-      kind: "task",
-      state: "running",
-      phase: "awaiting-run",
-      title: input.title?.trim() || task.slice(0, 80),
-      task,
-      persona,
-      model,
-      createdAt: now,
-      updatedAt: now,
-      lastSummary: null,
-      lastError: null,
-      lastCompactedAt: null,
-      taskId: String(taskId),
-      budgetTokens: input.budgetTokens ?? null,
-      usdBudget: input.usdBudget ?? null,
-      maxTurns: input.maxTurns ?? null,
-      ...(input.readOnly === true ? { readOnly: true } : {}),
-      usedTokens: 0,
-      costUsd: 0,
-      costKnown: true,
-      turns: 0,
-      lastActivityAt: now,
-      inFlightTools: 0,
-    };
-    doc.sessions[key] = record;
-    return record;
-  }, BACKGROUND_CONTEXT);
+      if (active.length >= manager.maxConcurrent) {
+        throw new Error(
+          `Concurrency cap reached (${String(active.length)}/${String(manager.maxConcurrent)} subagents active). Close one with subagent_close first.`,
+        );
+      }
+      const key = nextSessionKey(doc.sessions, SESSION_AGENT, slug);
+      const taskId = await tx.createTask(
+        manager.subagentTask,
+        { key },
+        {
+          conversationId: ROOT_CONVERSATION_ID,
+          ownership: { kind: "conversation" },
+          background: true,
+        },
+      );
+      const conversationId = await manager.createWorkerConversation(
+        tx,
+        persona,
+        model,
+        taskId,
+        input.maxTurns,
+        input.readOnly,
+        // A session with its own worktree runs there from its first turn (#158).
+        worktreePath,
+      );
+      const now = Date.now();
+      const record: SessionRecord = {
+        key,
+        conversationId,
+        parentKey: MAIN_SESSION_KEY,
+        kind: "task",
+        state: "running",
+        phase: "awaiting-run",
+        title: input.title?.trim() || task.slice(0, 80),
+        task,
+        persona,
+        model,
+        createdAt: now,
+        updatedAt: now,
+        lastSummary: null,
+        lastError: null,
+        lastCompactedAt: null,
+        taskId: String(taskId),
+        budgetTokens: input.budgetTokens ?? null,
+        usdBudget: input.usdBudget ?? null,
+        maxTurns: input.maxTurns ?? null,
+        ...(input.readOnly === true ? { readOnly: true } : {}),
+        ...(worktreePath === undefined ? {} : { worktreePath }),
+        usedTokens: 0,
+        costUsd: 0,
+        costKnown: true,
+        turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
+      };
+      doc.sessions[key] = record;
+      return record;
+    }, BACKGROUND_CONTEXT)
+    .catch(async (error: unknown) => {
+      // The worktree exists but no session owns it: remove it now, or it becomes exactly the orphan
+      // the boot sweep has to guess about. Never forced — nothing has written to it yet, so a refusal
+      // here means something unexpected wrote there and that is worth keeping.
+      if (worktreePath !== undefined) {
+        const cleanup = await removeSessionWorktree({ path: worktreePath }).catch(() => undefined);
+        if (cleanup?.removed !== true) {
+          manager.auditSession(
+            "worktree-kept",
+            `Kept a worktree from a refused spawn: ${cleanup?.reason ?? "removal failed"}`,
+            { path: worktreePath },
+          );
+        }
+      }
+      throw error;
+    });
+  return spawned;
 }
 
 export async function conversationForImpl(
@@ -604,7 +632,15 @@ export async function closeImpl(
       current.updatedAt = Date.now();
       return true;
     }, BACKGROUND_CONTEXT);
-    if (closed) return { ok: true };
+    if (closed) {
+      // Closing is the explicit "I am done with this checkout" action, so it may discard: the result
+      // says whether it did, and which paths, so nothing is lost silently (#158).
+      const worktree = await removeWorktreeForImpl(manager, record, {
+        force: true,
+        reason: "after close",
+      });
+      return { ok: true, ...(worktree === undefined ? {} : { worktree }) };
+    }
   }
   // Report what is actually observable rather than the state this call assumed.
   const fresh = await manager.get(key);

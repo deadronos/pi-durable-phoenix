@@ -518,3 +518,23 @@ configured cap, and `wedged` comes from the **same predicate the supervisor recl
 (`sessionIsWedged()` in core), so the badge cannot disagree with the policy — and never fires for
 `main`/`chat` or for a session with a live run. Rendering lives in `formatSessionBlocks()`
 (`packages/channel-telegram/src/telegram.ts`) so it is unit-tested without a bot.
+
+## A session's own worktree (#158)
+
+`subagent_spawn` takes `worktree: true` (default false) for sessions that write a repo. The session
+then runs in `<workspaceDir>/worktrees/<slug>` on branch `session/<slug>`, recorded as
+`SessionRecord.worktreePath` and shown by `phoenix_sessions`, and:
+
+- a **clean** tree is removed when the session settles (the branch ref stays in the repo);
+- a tree with **uncommitted changes** is kept, with a `worktree-kept` audit line — a run that stopped
+  mid-edit is not a session nobody wants;
+- `subagent_close` is the explicit "I am done with this checkout" action: it removes the tree and the
+  result names every discarded path, so nothing disappears without a word;
+- a session paused at its cap, interrupted, or made resumable keeps its checkout, because
+  `subagent_continue` resumes into that cwd;
+- at boot, worktrees whose session row is gone are swept; dirty orphans are reported, never deleted.
+
+The warm worker cannot hold a worktree (it is one reused conversation), so `warm: true` with
+`worktree: true` is refused rather than silently ignored. Two worktrees share the source checkout's
+`node_modules` (linked, not copied), so a session that changes a dependency affects every worktree —
+a per-worktree install costs network and disk per session and is a deliberate non-goal.
