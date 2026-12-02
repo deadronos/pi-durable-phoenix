@@ -564,7 +564,47 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           // The worker already did the work. If settling throws, the run must still be accounted for
           // and the lease released, or the session parks at `running` with turns=0 holding the lease
           // until TTL expiry — exactly what the desktop-demo session did (#101).
+          //
+          // Accounting alone is not enough (#150). The settle commit admits its report *inside* the
+          // commit that threw, so the rollback takes the admission with it and the owner is never
+          // told: the run shows up only on the dashboard row. Every other failure path in this file
+          // reports (the boot sweep, the supervisor reclaim, the budget stop), so this was the one
+          // way a run that spent tokens and wrote to the staging slot vanished without a word.
           const message = err instanceof Error ? err.message : String(err);
+          const taskId = String(runtime.taskId);
+          const reportId = `${task.input.key}:task:${taskId}:settle-failed`;
+          const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
+          // The admission gets its own commit, stored before the accounting one: an admission writes
+          // before the record does, and a commit may not read a table after its first write — so the
+          // admit has to be the first write of its own commit (as in `sweepOrphanedSessions`). One
+          // commit per concern also keeps the two independent: a rejection here must not roll the
+          // accounting back, and must never mask the error being reported, so it is swallowed.
+          await runtime
+            .commit(async (tx) => {
+              const reports = await tx.doc(SubagentReportsDoc);
+              // The catch can run more than once for one task (a retried invocation, a crash between
+              // these two commits), so the report is admitted once, by its own id: a settle that got
+              // as far as writing the normal report never reaches here with a fresh row anyway.
+              if (reports.reports[reportId] !== undefined) return;
+              const now = runtime.now();
+              await admitReport(
+                tx,
+                main,
+                {
+                  id: reportId,
+                  key: task.input.key,
+                  status: "failed",
+                  summary: `Settle failed, so the run's answer is missing: ${message}`.slice(
+                    0,
+                    800,
+                  ),
+                  createdAt: now,
+                  deliveredAt: null,
+                },
+                now,
+              );
+            }, context)
+            .catch(() => undefined);
           await runtime
             .commit(async (tx) => {
               const sessions = await tx.doc(SessionsDoc);
