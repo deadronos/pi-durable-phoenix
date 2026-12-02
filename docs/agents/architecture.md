@@ -741,7 +741,8 @@ Only model-issued calls are counted; a nested call (`parent` set, from a code-mo
 the script. The detector is a pure class in `packages/core/src/loop-guard.ts`; the hook wiring is
 `packages/agent/src/loop-guard.ts`. Trigger counts land in `ToolUsageDoc.guards` and `/status` shows
 `loop guard: N nudge(s), M block(s)` when it fired. This is not a substitute for `maxTurns`, which
-bounds a run; the guard bounds repetition inside it.
+bounds the tool rounds of a run (one model call plus its tools each, unset by default — see
+[sessions](sessions.md#durable-execution-p2)); the guard bounds repetition inside it.
 
 **State is per conversation (#113).** One `LoopGuardSet` serves the whole process, so each
 conversation gets its own `LoopGuard` — two sessions making the identical call are not a loop — and

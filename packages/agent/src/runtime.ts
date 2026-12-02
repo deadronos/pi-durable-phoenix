@@ -104,7 +104,12 @@ import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
-import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
+import {
+  type ChatSessionInput,
+  createSubagentTask,
+  type SessionContinueResult,
+  SessionManager,
+} from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
@@ -251,6 +256,12 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     message: string,
     fromConversationId?: ConversationId,
   ): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Resume a session that stopped at its tool-round cap (#141). Refuses with a reason when the row is
+   * not continuable, its task can still settle, a budget is exhausted, the lease is held or the
+   * concurrency cap is reached.
+   */
+  continueSession(key: string): Promise<SessionContinueResult>;
   /**
    * The object handed to the session tools. Exposed because the tools reach the manager through
    * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
@@ -663,6 +674,10 @@ export async function createPhoenixRuntime(
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
         : sessionManagerRef.steer(key, message, fromConversationId),
+    continue: async (key) =>
+      sessionManagerRef === undefined
+        ? { ok: false, error: "Sessions are not ready yet." }
+        : sessionManagerRef.continueSession(key),
     sendMessage: async (input) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -808,6 +823,8 @@ export async function createPhoenixRuntime(
     stagingDir: config.stagingDir,
     ...(options.now === undefined ? {} : { now: options.now }),
     supervisor: () => configStore.get().sessions?.supervisor,
+    defaultBudgetTokens: options.defaultBudgetTokens ?? null,
+    defaultUsdBudget: options.defaultUsdBudget ?? null,
     auditPath: join(config.dataDir, "deploy-history.jsonl"),
     retention: () => {
       const retention = configStore.get().sessions?.retention;
@@ -1354,6 +1371,10 @@ export async function createPhoenixRuntime(
 
     steerSession(key, message, fromConversationId) {
       return sessionManager.steer(key, message, fromConversationId);
+    },
+
+    continueSession(key) {
+      return sessionManager.continueSession(key);
     },
 
     /**

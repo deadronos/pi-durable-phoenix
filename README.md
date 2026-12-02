@@ -104,6 +104,7 @@ Anything that is not a command is just a message to the agent.
 
 - `/agents [lease [--break] | prune [--dry-run]]` — Sessions with state, kind, model, usage, liveness and retention plan (owner-only)
 - `/agent <session-key> <message>` — Message a running subagent session (owner-only)
+- `/resume <session-key>` — Resume a subagent that stopped at its tool-round cap, on the context it left behind (owner-only)
 - `/memory [query]` — List or full-text search `MEMORY.md` and daily `memory/*.md` notes (owner-only)
 - `/skill list|search <query>|show <name>|invoke <name> [JSON]|drafts|show-draft <id>|approve <id> [name]|reject <id>` — Reusable workflow skills; invocation and draft approval are owner-only
 

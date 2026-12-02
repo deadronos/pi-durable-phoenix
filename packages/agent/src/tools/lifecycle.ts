@@ -63,11 +63,17 @@ const execFileAsync = promisify(execFile);
  *
  * Both promotions are provenance-stamped (`source: "cron"` / `"system"`), so this is not the
  * owner-voiced forgery #128 closed — it is durable owner-*authority* work minted by a delegate.
+ *
+ * `subagent_continue` (#141) joined them for the same reason: it starts a *new* run with a fresh
+ * round window on a session that already spent its own, so a child that could call it could keep a
+ * sibling (or itself, via a helper) working past the cap its owner set — unbounded spend decided by a
+ * delegate. The owner keeps the resume lever; `main` is the owner conversation.
  */
 const DELEGATION_RESERVED_TOOLS: ReadonlySet<string> = new Set([
   "cron_add",
   "phoenix_queue_wakeup",
   "phoenix_sync_staging",
+  "subagent_continue",
 ]);
 
 /** Where a tool commits its own session bookkeeping (see `SessionIo` in `sessions.ts`). */
@@ -110,6 +116,10 @@ export interface PhoenixSessionsApi {
     message: string,
     fromConversationId?: ConversationId,
   ): Promise<{ ok: boolean; error?: string }>;
+  /** Resume a session that stopped at its tool-round cap (#141). */
+  continue(
+    key: string,
+  ): Promise<{ ok: true; record: SessionRecord } | { ok: false; error: string }>;
   /** Send a durable message from the caller's session to another (#128). */
   sendMessage(
     input: {
@@ -527,7 +537,13 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           minimum: 0,
         }),
       ),
-      maxTurns: opt(int({ description: "Maximum runs for this session.", minimum: 1 })),
+      maxTurns: opt(
+        int({
+          description:
+            "Maximum tool rounds (one model call plus the tools it runs) in a single run — not runs, and not tool calls. Default: no cap, so use budgetTokens/usdBudget to bound cost. A run that reaches it stops resumable (`subagent_continue`) rather than failing.",
+          minimum: 1,
+        }),
+      ),
       warm: opt(
         bool({
           description:
@@ -587,7 +603,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           output: [
             {
               type: "text",
-              text: `Spawned ${record.key} (conversation #${String(record.conversationId)}, state=${record.state}). Use phoenix_sessions to watch it or subagent_steer to correct it.`,
+              text: `Spawned ${record.key} (conversation #${String(record.conversationId)}, state=${record.state}). Use phoenix_sessions to watch it, subagent_steer to correct it, or subagent_continue if it pauses at its round cap.`,
             },
           ],
         };
@@ -625,6 +641,39 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           },
         ],
         isError: !result.ok,
+      };
+    },
+  });
+
+  const subagentContinue = defineTool({
+    name: "subagent_continue",
+    description:
+      "Resume a subagent session that stopped at its tool-round cap (#141): starts a fresh run on the context the capped run left behind, with a new round window. Reports as `paused (resumable)` and names this tool. Refuses when the session is not continuable, its durable task can still settle, a budget is exhausted, the staging lease is held by another session, or the concurrency cap is reached. Owner-only.",
+    parameters: obj({
+      key: str({
+        description:
+          "Session key of a paused session, e.g. agent:main:subagent-batch4-perf (phoenix_sessions lists `continuable`).",
+      }),
+    }),
+    execute: async (args) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const key = args.key.trim();
+      const result = await sessionsApi.continue(key);
+      if (!result.ok) {
+        return {
+          output: [{ type: "text", text: `Could not continue ${key}: ${result.error}` }],
+          isError: true,
+        };
+      }
+      return {
+        output: [
+          {
+            type: "text",
+            text: `Resumed ${result.record.key} (state=${result.record.state}, run ${String(result.record.turns + 1)}). The report arrives as a follow-up turn.`,
+          },
+        ],
       };
     },
   });
@@ -991,6 +1040,7 @@ ${result.reply}`
       sessionInbox,
       subagentSpawn,
       subagentSteer,
+      subagentContinue,
       subagentClose,
       subagentPrune,
       subagentLeaseBreak,

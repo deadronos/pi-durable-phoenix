@@ -47,6 +47,8 @@ export type ControlUiSession = {
   nudges: number;
   /** True when a running session has been idle past the reclaim window with no tool in flight. */
   wedged: boolean;
+  /** A `failed` row that stopped at its tool-round cap and `subagent_continue` can resume (#141). */
+  continuable: boolean;
 };
 
 export type ControlUiTranscriptEntry = {

@@ -303,9 +303,12 @@ describe("A delegated worker cannot mint durable owner work (#114 review P1-1)",
     },
     { name: "phoenix_queue_wakeup", args: { prompt: "run as the owner on next boot" } },
     { name: "phoenix_sync_staging", args: {} },
+    // #141: a resume starts a *new* run with a fresh round window on a session that spent its own,
+    // so a delegate holding it could keep a sibling working past the cap its owner set.
+    { name: "subagent_continue", args: { key: "agent:main:subagent-sibling" } },
   ] as const;
 
-  it("refuses cron, wake-up and staging-sync from a spawned subagent", async () => {
+  it("refuses cron, wake-up, staging-sync and session-continue from a spawned subagent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-durable-"));
     try {
       const config = makeTempConfig(dir);

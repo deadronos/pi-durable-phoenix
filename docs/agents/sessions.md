@@ -132,12 +132,13 @@ Telegram. It is not a second transcript store, and the browser never owns conver
 
 ## Operations (P1)
 
-| tool               | command                  | behaviour                                                                    |
-| ------------------ | ------------------------ | ---------------------------------------------------------------------------- |
-| `phoenix_sessions` | `/agents`                | list from the store only — no conversation is loaded                         |
-| `subagent_spawn`   | —                        | creates a conversation + row, then submits the task; **returns immediately** |
-| `subagent_steer`   | `/agent <key> <message>` | `whenBusy: "steer"` into the running session                                 |
-| `subagent_close`   | —                        | aborts the conversation and marks the row `done`                             |
+| tool                | command                  | behaviour                                                                        |
+| ------------------- | ------------------------ | -------------------------------------------------------------------------------- |
+| `phoenix_sessions`  | `/agents`                | list from the store only — no conversation is loaded                             |
+| `subagent_spawn`    | —                        | creates a conversation + row, then submits the task; **returns immediately**     |
+| `subagent_steer`    | `/agent <key> <message>` | `whenBusy: "steer"` into the running session                                     |
+| `subagent_continue` | `/resume <key>`          | a `continue` run on a paused session's context, with a fresh round window (#141) |
+| `subagent_close`    | —                        | aborts the conversation and marks the row `done`                                 |
 
 A new task conversation is owned by a background driver attached to main. Main's normal Stop
 leaves the driver running, while Close explicitly aborts it and its owned work. The warm worker and
@@ -159,13 +160,35 @@ owner-role tools with deploy tools removed. Main keeps deploy authority.
 Each spawned session is driven by a durable task (`phoenix.subagent`, registered through
 `defineExtension({ tasks: [...] })` so the scheduler can resolve it):
 
-- `run` — budget gate first (`budgetTokens` / `usdBudget` / `maxTurns`, falling back to the
-  runtime defaults). Over budget → the session is marked `failed` with the reason, a report is
-  queued, and **the model is never called**. Otherwise the task text is submitted with
-  `notify: { taskId, key }` and the task sleeps on `SubmissionSettled`.
+- `run` — budget gate first (`budgetTokens` / `usdBudget`, falling back to the runtime
+  defaults; `budgetStopReason()` is the one rule, shared with `subagent_continue`). Over budget →
+  the session is marked `failed` with the reason, a report is queued, and **the model is never
+  called**. Otherwise the task text is submitted with `notify: { taskId, key }` and the task sleeps
+  on `SubmissionSettled`. A task created by `subagent_continue` admits `{ type: "continue" }` instead
+  (#141): the run starts on the context as it stands, so the capped run's tool results are what the
+  model answers, and the harness's round counter restarts at zero.
 - `afterRun` — reads the settled answer, sums the conversation's `pi.usage` (`UsageDoc`) into
   `usedTokens` / `costUsd` / `turns`, marks the session `done` or `failed`, and writes a
   `SubagentReportsDoc` entry.
+
+**A turn-limit stop is a pause, not a failure (#141).** `pi.live` ends a run at the conversation's
+`maxTurns` with `unanswered` + `reason: "turn_limit"`, and documents that "a continue resumes on its
+results". Phoenix now uses that: the settle sets `continuable: true` on the row and on the report, the
+summary reads `Stopped at N turns — resumable: subagent_continue <key>`, `lastError` stays `null` (so
+the dashboard does not render it as a Failure), and the report line says `paused (resumable)`. The
+state stays `failed` on purpose — both supervisor predicates already treat it as terminal-but-quiet:
+`decideSupervisorAction()` answers `none/not-running` (the tick asks "is something executing now?")
+and `sweepOrphanedSessions()` only looks at active rows (the boot sweep asks "can anything still
+settle this row?"). A new `SessionState` value would instead be rejected by validators baked into the
+running dashboard image, which drops the _whole_ snapshot rather than one row.
+
+`subagent_continue` (`/resume`) refuses, with the reason: a key that is not `failed + continuable`, a
+durable task that can still settle (`taskMayResume`), an exhausted `budgetTokens`/`usdBudget`, a
+staging lease held by another live writer (read-only rows skip the lease), or the concurrency cap.
+Every refusal mirrors a gate the run itself would apply, so "resumed" is never followed by the same
+failure. It is in `DELEGATION_RESERVED_TOOLS`: a delegate that could resume would hand itself (or a
+sibling) a fresh round window past the cap its owner set.
+
 - `abort` — terminal (`aborted`).
 
 **Reports** become `followUp` inputs in `agent:main:main`, keyed by their originating task.
@@ -195,9 +218,13 @@ further spawns are refused with a message telling the caller to close one first.
   the run — and failed immediately with "token budget exhausted". `compactedUsageTokens` is
   deliberately kept: it is a compaction watermark, not run accounting. `UsageDoc` is cumulative per
   conversation, so `usedTokens` reports the conversation total again after a run finishes.
-- **`maxTurns` bounds a run, not just the session (#114)** — a spawned worker's conversation gets the
-  cap at creation (`createWorkerConversation` → `configure()`), because the `run` phase only re-checks
-  it _between_ runs. Without it, `maxTurns: 2` still allowed fifty tool rounds in one run.
+- **`maxTurns` counts tool rounds in one run, not runs (#114, corrected in #141)** — a spawned
+  worker's conversation gets the cap at creation (`createWorkerConversation` → `configure()`). It is
+  the harness's number: one tool round is one model call plus the tools it runs, so `maxTurns: 100`
+  is a 100-model-call ceiling. The default is **no cap**; `budgetTokens`/`usdBudget` are the real
+  guard, because a round costs ~$0.002–0.01 and a round cap punishes exactly the long, careful
+  sessions. The `run` phase no longer compares `turns` (settled runs) against it — that comparison is
+  what made a cap look like a session limit. A run that reaches the cap pauses (`continuable`).
 - **Compaction** — Pi Durable handles automatic model-context compaction. Phoenix also requests
   native compaction for an idle warm worker after 20 000 new usage tokens since the last recorded
   summary. `lastCompactedAt` and the usage checkpoint advance only after a summary is placed.

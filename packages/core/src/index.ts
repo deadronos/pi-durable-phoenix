@@ -256,6 +256,7 @@ export {
   planSessionPrune,
   sessionActivityAt,
   sessionInFlightTools,
+  sessionIsContinuable,
   type SessionPrunePlan,
   type SessionRetentionConfig,
   type LeaseResult,
