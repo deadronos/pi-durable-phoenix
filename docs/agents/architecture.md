@@ -580,6 +580,31 @@ conversation's role doc).
 **Markers are advisory.** The authorisation boundary is `byTaskId` + `ConversationRoleDoc` + the role
 gate in `roles.ts`: text that merely claims `[from user:owner]` is data, never permission (#61).
 
+## Roles, paths and tool authorization (#114)
+
+`packages/core/src/roles.ts` is the one authorization gate; `tools/lifecycle.ts` runs it in a
+`ToolTask` `beforeTool` hook for **every** call, in every conversation.
+
+- **Roles.** `owner` gets everything; `trusted` loses shell and file writes and has its `read` scoped
+  to the personas and workspace dirs; `guest` gets neither file nor shell tools. Administration,
+  delegation, scheduling, memory, desktop and skill _invocation_ tools are owner-only by prefix.
+- **Unknown tools default to owner-only.** `NON_OWNER_TOOLS` is an allowlist (`read`/`write`/`edit`/
+  `bash` plus `codemode`, `tool_search`, `current_time`, `skill_list|search|show`). Everything else —
+  MCP server tools (`mcp__*`), plugin and hot-zone tools, any future extension — is owner-only. The
+  rule used to be inverted ("not a known Phoenix prefix → allowed when custom tools are on"), so a
+  guest could call an MCP server the owner never reviewed.
+- **Paths are canonicalised.** `isWithinDir()` resolves the longest existing prefix with
+  `realpathSync` before comparing, so a symlink inside an allowed tree no longer extends it
+  (`workspace/notes -> /etc` passed both the `trusted` read scope and the `owner` write guard). An
+  unresolvable prefix (symlink loop, `EACCES`) counts as outside.
+- **Relative paths resolve against the conversation's cwd**, from `roleCwd()` — the same definition
+  `prepareConversation()` configures. A second, hand-derived base is how a subagent's persona guard
+  came to check paths against `dataDir` while the model's cwd was the staging slot.
+- **"Subagent" means session _kind_.** `isDelegatedWorkerConversation()` matches `task`/`worker` rows
+  in `SessionsDoc`. Every worker conversation has role `owner`, so the persona and memory guards key
+  off that predicate — not off "not the root conversation", which also refused a Control UI chat and
+  a cron job's private conversation (a cron conversation has no session row at all).
+
 ## Loop guard
 
 A repetition loop is the same tool called with the same arguments and unchanged output. Two
