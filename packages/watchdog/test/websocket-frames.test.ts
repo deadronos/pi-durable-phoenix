@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { connect, createServer as createTcpServer, type Socket } from "node:net";
@@ -7,11 +8,46 @@ import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { createDesktopSocketProxy } from "../src/desktop-proxy.ts";
 import {
+  CONTROL_FRAME_MAX_PAYLOAD,
   createFrameParser,
   encodeFrame,
   encodeMaskedFrame,
   OPCODE_BINARY,
+  OPCODE_CLOSE,
+  OPCODE_PING,
+  OPCODE_TEXT,
 } from "../src/websocket-frames.ts";
+
+/** Clears the FIN bit of an encoded frame: the RFC 6455 §5.5 violation under test. */
+function clearFin(frame: Buffer): Buffer {
+  const copy = Buffer.from(frame);
+  copy[0] = (copy[0] as number) & 0x7f;
+  return copy;
+}
+
+/** Re-writes a masked frame's length field into the 16-bit or 64-bit form (RFC 6455 §5.2 violation). */
+function withWideLength(frame: Buffer, form: 126 | 127): Buffer {
+  const headerLength = form === 126 ? 2 : 8;
+  const lengthField = Buffer.alloc(headerLength);
+  if (form === 126) lengthField.writeUInt16BE(frame.length - 6, 0);
+  else lengthField.writeBigUInt64BE(BigInt(frame.length - 6), 0);
+  return Buffer.concat([
+    Buffer.from([frame[0] as number, (frame[1] as number) | form]),
+    lengthField,
+    frame.subarray(2),
+  ]);
+}
+
+/** Parses one frame in isolation and reports the handler calls it caused. */
+function parseControlFrame(frame: Buffer): { usable: boolean; events: string[] } {
+  const events: string[] = [];
+  const parser = createFrameParser({
+    onData: () => events.push("data"),
+    onClose: () => events.push("close"),
+    onPong: () => events.push("pong"),
+  });
+  return { usable: parser(frame), events };
+}
 
 describe("WebSocket framing (#89 regression)", () => {
   it("unmasks client frames, including fragmented chunks", () => {
@@ -77,6 +113,133 @@ describe("WebSocket framing (#89 regression)", () => {
       }
       assert.equal((lengthMarker & 0x80) === 0, true, "server frames are never masked");
     }
+  });
+
+  it("assembles a multi-chunk 16 MiB frame and delivers every byte once (#118)", () => {
+    const payload = Buffer.alloc(16 * 1024 * 1024, 0x41);
+    for (let offset = 0; offset < payload.length; offset += 4096) {
+      payload[offset] = offset % 251;
+    }
+    const frame = encodeMaskedFrame(OPCODE_BINARY, payload);
+    const hash = createHash("sha256");
+    let received = 0;
+    const parser = createFrameParser({
+      onData: (chunk) => {
+        hash.update(chunk);
+        received += chunk.length;
+      },
+      onClose: () => undefined,
+      onPong: () => undefined,
+    });
+    for (let offset = 0; offset < frame.length; offset += 64 * 1024) {
+      assert.equal(parser(frame.subarray(offset, offset + 64 * 1024)), true);
+    }
+    assert.equal(received, payload.length);
+    assert.equal(hash.digest("hex"), createHash("sha256").update(payload).digest("hex"));
+  });
+
+  it("does not copy the buffered prefix for every chunk of a large frame (#118)", () => {
+    // The pre-#118 parser did `Buffer.concat([buffer, chunk])` per chunk, so 16 MiB in 1 KiB pieces
+    // copied ~137 GiB (measured here: 4.8 s against the pre-#118 parser, 674 ms with 8 KiB pieces). The chunk-list
+    // parser copies once, when the frame is complete; the bound is loose enough for a slow runner.
+    const payload = Buffer.alloc(16 * 1024 * 1024, 0x37);
+    const frame = encodeMaskedFrame(OPCODE_BINARY, payload);
+    let received = 0;
+    const parser = createFrameParser({
+      onData: (chunk) => {
+        received += chunk.length;
+      },
+      onClose: () => undefined,
+      onPong: () => undefined,
+    });
+    const startedAt = performance.now();
+    for (let offset = 0; offset < frame.length; offset += 1024) {
+      assert.equal(parser(frame.subarray(offset, offset + 1024)), true);
+    }
+    const elapsedMs = performance.now() - startedAt;
+    assert.equal(received, payload.length);
+    assert.ok(elapsedMs < 2_000, `16 MiB frame in 1 KiB chunks took ${elapsedMs.toFixed(0)}ms`);
+  });
+
+  it("rejects control frames that break RFC 6455 §5.5", () => {
+    // A fragmented (FIN=0) ping is illegal.
+    assert.deepEqual(
+      parseControlFrame(clearFin(encodeMaskedFrame(OPCODE_PING, Buffer.from("hi")))),
+      {
+        usable: false,
+        events: [],
+      },
+    );
+    // A fragmented close is illegal.
+    assert.deepEqual(
+      parseControlFrame(clearFin(encodeMaskedFrame(OPCODE_CLOSE, Buffer.alloc(0)))),
+      {
+        usable: false,
+        events: [],
+      },
+    );
+    // Control payloads above 125 bytes are illegal — including the 16-bit length form.
+    assert.deepEqual(
+      parseControlFrame(
+        encodeMaskedFrame(OPCODE_PING, Buffer.alloc(CONTROL_FRAME_MAX_PAYLOAD + 1)),
+      ),
+      { usable: false, events: [] },
+    );
+    assert.deepEqual(
+      parseControlFrame(
+        encodeMaskedFrame(OPCODE_CLOSE, Buffer.alloc(CONTROL_FRAME_MAX_PAYLOAD + 1)),
+      ),
+      { usable: false, events: [] },
+    );
+    // An unknown control opcode (0xB) is rejected rather than treated as data.
+    assert.deepEqual(parseControlFrame(encodeMaskedFrame(0xb, Buffer.from("x"))), {
+      usable: false,
+      events: [],
+    });
+    // 125 bytes is the legal maximum and must still be accepted.
+    assert.deepEqual(
+      parseControlFrame(encodeMaskedFrame(OPCODE_PING, Buffer.alloc(CONTROL_FRAME_MAX_PAYLOAD))),
+      {
+        usable: true,
+        events: ["pong"],
+      },
+    );
+  });
+});
+
+describe("WebSocket frame strictness (#139 review)", () => {
+  it("rejects a non-minimal length encoding", () => {
+    // A 3-byte payload written in the 16-bit form: legal bytes, illegal framing.
+    const small = encodeMaskedFrame(OPCODE_BINARY, Buffer.from("abc"));
+    assert.deepEqual(parseControlFrame(withWideLength(small, 126)), { usable: false, events: [] });
+    // The 64-bit form for a payload that fits in 16 bits is the same violation.
+    const medium = encodeMaskedFrame(OPCODE_BINARY, Buffer.alloc(1_000));
+    assert.deepEqual(parseControlFrame(withWideLength(medium, 127)), { usable: false, events: [] });
+    // The minimal forms are still accepted: 200 bytes really does need the 16-bit form.
+    const legal = encodeMaskedFrame(OPCODE_BINARY, Buffer.alloc(200));
+    assert.deepEqual(parseControlFrame(withWideLength(legal, 126)), {
+      usable: true,
+      events: ["data"],
+    });
+  });
+
+  it("validates UTF-8 in a complete text frame only", () => {
+    const invalid = Buffer.from([0xff, 0xfe, 0x61]);
+    assert.deepEqual(parseControlFrame(encodeMaskedFrame(OPCODE_TEXT, invalid)), {
+      usable: false,
+      events: [],
+    });
+    // A codepoint may span a fragment boundary, so a fragmented text frame is not validated —
+    // documented, and unreachable from noVNC (binary only).
+    assert.deepEqual(parseControlFrame(clearFin(encodeMaskedFrame(OPCODE_TEXT, invalid))), {
+      usable: true,
+      events: ["data"],
+    });
+    const valid = Buffer.from("Grüße", "utf8");
+    assert.deepEqual(parseControlFrame(encodeMaskedFrame(OPCODE_TEXT, valid)), {
+      usable: true,
+      events: ["data"],
+    });
   });
 });
 

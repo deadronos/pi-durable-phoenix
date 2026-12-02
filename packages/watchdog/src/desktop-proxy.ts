@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
 import { extname, join, normalize, resolve } from "node:path";
+import { acceptsGzip, etagMatches } from "./http-cache.ts";
 import { createFrameParser, encodeFrame, OPCODE_BINARY, OPCODE_CLOSE } from "./websocket-frames.ts";
 
 /**
@@ -41,6 +43,16 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff": "font/woff",
   ".ttf": "font/ttf",
 };
+
+/** Already-compressed formats are served as-is; re-encoding them just burns CPU on every request. */
+const COMPRESSIBLE_TYPES = new Set([
+  "text/html; charset=utf-8",
+  "text/css; charset=utf-8",
+  "text/plain; charset=utf-8",
+  "text/javascript; charset=utf-8",
+  "application/javascript; charset=utf-8",
+  "image/svg+xml",
+]);
 
 /** Resolved per call, so tests (and a future config knob) can point it elsewhere. */
 export function novncRoot(): string {
@@ -123,17 +135,25 @@ export function handleDesktopStatic(
     sendJson(res, 403, { error: "Forbidden path" });
     return true;
   }
-  let isFile = false;
+  let resolvedFile: string | undefined;
+  let fileSize = 0;
+  let fileMtimeMs = 0;
   try {
-    isFile = real !== undefined && statSync(real).isFile();
+    if (real !== undefined) {
+      const stat = statSync(real);
+      if (stat.isFile()) {
+        resolvedFile = real;
+        fileSize = stat.size;
+        fileMtimeMs = stat.mtimeMs;
+      }
+    }
   } catch {
-    isFile = false;
+    resolvedFile = undefined;
   }
-  if (!isFile) {
+  if (resolvedFile === undefined) {
     sendJson(res, 404, { error: "Not found" });
     return true;
   }
-  const resolvedFile = real as string;
 
   const contentType = CONTENT_TYPES[extname(resolvedFile).toLowerCase()];
   if (contentType === undefined) {
@@ -141,12 +161,36 @@ export function handleDesktopStatic(
     return true;
   }
 
-  res.writeHead(200, { "content-type": contentType, "cache-control": "no-cache" });
-  if (req.method === "HEAD") {
+  // The noVNC client is ~1.7 MB of JS/CSS/HTML, and this route used to serve all of it uncompressed
+  // with no validator on every desktop open (#139 review). `no-cache` still forces revalidation, but
+  // revalidation is now a 304 instead of the whole file, and text assets arrive gzipped once.
+  const etag = `W/"${fileSize.toString(16)}-${Math.trunc(fileMtimeMs).toString(16)}"`;
+  const headers: Record<string, string> = {
+    "content-type": contentType,
+    "cache-control": "no-cache",
+    vary: "Accept-Encoding",
+    etag,
+  };
+  if (etagMatches(req.headers["if-none-match"], etag)) {
+    res.writeHead(304, headers);
     res.end();
     return true;
   }
-  res.end(readFileSync(resolvedFile));
+
+  const headOnly = req.method === "HEAD";
+  const body = readFileSync(resolvedFile);
+  if (COMPRESSIBLE_TYPES.has(contentType) && acceptsGzip(req.headers["accept-encoding"])) {
+    const gzipped = gzipSync(body);
+    res.writeHead(200, {
+      ...headers,
+      "content-encoding": "gzip",
+      "content-length": String(gzipped.length),
+    });
+    res.end(headOnly ? undefined : gzipped);
+    return true;
+  }
+  res.writeHead(200, { ...headers, "content-length": String(body.length) });
+  res.end(headOnly ? undefined : body);
   return true;
 }
 

@@ -1,11 +1,11 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
-import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
   createWatchdogSqliteBackup,
   listWatchdogBackups,
@@ -13,12 +13,15 @@ import {
   resolveBackupDownloadPath,
 } from "./audit-backups.ts";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
+import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
   clearOpenCodeAuth,
   getOpenCodeAuthStatus,
   saveOpenCodeAuth,
   startOpenCodeAuthCli,
 } from "./opencode-auth.ts";
+import { acceptsGzip, etagMatches } from "./http-cache.ts";
+import { createSseWriter, type SseWriter } from "./sse-writer.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 
@@ -256,7 +259,24 @@ export function createDashboardServer(
     [];
   const maxSseClients = options.maxSseClients ?? 25;
   const html = renderDashboardHtml();
+  // The shell is ~160 KB of mostly unchanged markup and script (~33 KB gzipped, measured on the PR
+  // that added this); it is identical for a given process, so it gets an ETag and, for browsers that
+  // ask, one gzip copy computed lazily (#118). The validator is **weak** (`W/"…"`): it is computed
+  // over the uncompressed bytes so the two encodings do not create two cache entries, and a strong
+  // validator is supposed to identify the octets — which identity and gzip are not (#139 review).
+  const htmlBody = Buffer.from(html, "utf8");
+  const htmlEtag = `W/"${createHash("sha256").update(htmlBody).digest("base64url").slice(0, 27)}"`;
+  let htmlGzip: Buffer | undefined;
   const sseClients = new Set<ServerResponse>();
+  // `droppedEvents` only means something if someone reads it: `/api/status` reports what backpressure
+  // actually dropped, live writers plus the totals of the ones that already closed (#139 review).
+  const sseWriters = new Set<SseWriter>();
+  let sseDroppedOnClose = 0;
+  const sseDroppedEvents = (): number => {
+    let total = sseDroppedOnClose;
+    for (const writer of sseWriters) total += writer.droppedEvents;
+    return total;
+  };
   const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
   // noVNC on the dashboard (#89): the desktop is raw RFB, which no browser can open directly.
   const desktopProxy = createDesktopSocketProxy({ dataDir: supervisor.paths.dataDir });
@@ -314,12 +334,36 @@ export function createDashboardServer(
       return;
     }
 
-    if (method === "GET" && url.pathname === "/") {
-      res.writeHead(200, {
+    if ((method === "GET" || method === "HEAD") && url.pathname === "/") {
+      // `HEAD` is the same route without a body: `curl -I /` used to fall through to the 404 below,
+      // which made the one cache-aware route on this server the one a script could not probe.
+      const headOnly = method === "HEAD";
+      // `no-cache` (must revalidate, may store) instead of `no-store`: an ETag cannot work if the
+      // browser is forbidden from keeping the bytes at all. Revalidation is one conditional request
+      // and a 304, which is the cheap path this route is meant to have.
+      const headers: Record<string, string> = {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-      });
-      res.end(html);
+        "cache-control": "no-cache",
+        vary: "Accept-Encoding",
+        etag: htmlEtag,
+      };
+      if (etagMatches(req.headers["if-none-match"], htmlEtag)) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      if (acceptsGzip(req.headers["accept-encoding"])) {
+        htmlGzip ??= gzipSync(htmlBody);
+        res.writeHead(200, {
+          ...headers,
+          "content-encoding": "gzip",
+          "content-length": String(htmlGzip.length),
+        });
+        res.end(headOnly ? undefined : htmlGzip);
+        return;
+      }
+      res.writeHead(200, { ...headers, "content-length": String(htmlBody.length) });
+      res.end(headOnly ? undefined : htmlBody);
       return;
     }
 
@@ -358,7 +402,12 @@ export function createDashboardServer(
     }
 
     if (method === "GET" && url.pathname === "/api/status") {
-      sendJson(res, 200, supervisor.getSnapshot());
+      // `sse` is additive: the browser's snapshot validator reads the fields it knows and ignores
+      // the rest, so the wire shape the Control UI depends on is unchanged.
+      sendJson(res, 200, {
+        ...supervisor.getSnapshot(),
+        sse: { clients: sseClients.size, droppedEvents: sseDroppedEvents() },
+      });
       return;
     }
 
@@ -375,26 +424,21 @@ export function createDashboardServer(
       res.flushHeaders?.();
       sseClients.add(res);
 
-      const writeEvent = (eventName: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
-        }
-      };
-
-      writeEvent("status", supervisor.getSnapshot());
+      // #118: bounded and backpressure-aware instead of `res.write()` with no return value checked.
+      const writer = createSseWriter(res, { maxQueuedEvents: 200 });
+      sseWriters.add(writer);
+      writer.event("status", supervisor.getSnapshot());
 
       const unsubscribe = supervisor.subscribe((event: WatchdogEvent) => {
         if (event.type === "status") {
-          writeEvent("status", event.snapshot);
+          writer.event("status", event.snapshot);
         } else {
-          writeEvent("log", { line: event.line, ts: event.ts });
+          writer.event("log", { line: event.line, ts: event.ts });
         }
       });
 
       const keepalive = setInterval(() => {
-        if (!res.writableEnded) {
-          res.write(": keepalive\n\n");
-        }
+        writer.comment("keepalive");
       }, 15_000);
       keepalive.unref();
 
@@ -402,6 +446,8 @@ export function createDashboardServer(
         clearInterval(keepalive);
         unsubscribe();
         sseClients.delete(res);
+        // `delete` is the once-guard: both `req` and `res` emit close for one disconnect.
+        if (sseWriters.delete(writer)) sseDroppedOnClose += writer.droppedEvents;
       };
 
       req.on("close", cleanup);

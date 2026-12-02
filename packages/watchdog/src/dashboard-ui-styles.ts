@@ -291,6 +291,13 @@ export function renderDashboardStyles(): string {
         word-break: break-word;
       }
 
+      /* #118: each log line is one node so an update appends instead of replacing the whole text.
+         A block keeps the one-line-per-entry layout of the previous newline-joined text, and the
+         minimum height keeps empty lines from collapsing into nothing. */
+      pre.logs > div.log-line {
+        min-height: 1.2em;
+      }
+
       pre.crash {
         border-color: var(--red);
       }

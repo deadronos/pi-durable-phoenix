@@ -7,7 +7,7 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
 - `packages/core` (`@pi-phoenix/core`) — shared message-content readers (`content.ts`: `textOf`/`thinkingOf`, one place for the `thinking`/`redacted` shape), shared config (`phoenix.config.json`), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers, SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
 - `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter. `TELEGRAM_COMMAND_GROUPS` is the single command table for `/help` and the ☰ menu, and a test compares it with `README.md`'s hand-written list (#121); `/start` and `/status` render the same facts through `formatStatusLines()`. Also inline approval buttons, one error wrapper that replies with a redacted message (`replyRedacted` covers the inline `catch` paths, including the `/compact` result), and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
 - `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
-- `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
+- `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. The watchdog must boot and serve the dashboard while agent code is broken, so its imports are **node builtins and its own files only**; the two exceptions are `packages/core/src/backups.ts` and `control-ui.ts`, and both are held to the same rule in turn: `node:*` plus relative imports, no bare specifier anywhere in their value-import graph. `control-ui.ts` pulls `@earendil-works/pi-durable` at import time only through `defineDoc`, so `ControlUiPromptDoc` lives in `control-ui-prompt-doc.ts` and only the agent imports that file (#139 review) — a value import of the SDK from `control-ui.ts` would make the supervisor fail to boot exactly when it is needed. `packages/watchdog/test/builtin-imports.test.ts` enforces all of it: a new cross-package import, or an SDK value import reachable from an allowlisted module, fails the suite. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
 
 ## Blue/Green Slot Layout
 
@@ -31,10 +31,34 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 
 - **`dashboard-ui-shell.ts`** — Navigation HTML, persistent layout regions (primary rail, context rail, main workspace, runtime inspector), collapse controls, and restore entry points. The shell renders only once per page load.
 - **`dashboard-ui-styles.ts`** — All CSS: layout grid, responsive breakpoints (expanded/compact/focus modes, modal narrow-view drawers/sheets), theme tokens (Ember warm/neutral default, Bone light, Graphite low-chroma dark, AA-contrast accent ink), semantic status colors, motion and reduced-motion support.
-- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state. A failed bootstrap backs off automatically (1s, 2s, 4s … 30s) and keeps a manual **Retry now** control; route changes move focus to the new view heading (#120).
-- **`dashboard-ui-sessions.ts`** — Sessions search, details, transcript pagination, and reconnect state.
+- **`dashboard-ui-client.ts`** — Browser-side state and SSE patch application: snapshot view validation, reconnect-overlap log merging plus append-only live events, collapse/theme/preference persistence to `localStorage`, modal focus/inert management across every shell surface, accessible ARIA roles, and global mutation/status updates. Malformed live log frames are ignored without changing the connection state. A failed bootstrap backs off automatically (1s, 2s, 4s … 30s) and keeps a manual **Retry now** control; route changes move focus to the new view heading (#120). The log viewer renders one node per line, applies live lines once per animation frame, and appends/prunes the oldest node instead of rewriting `textContent`. Pruning skips a node the current selection covers, so a selection elsewhere in the panel does not stop it and a copy in progress keeps its lines; a filter change or a reconnect with no shared prefix still rebuilds the list (and drops the selection). Autoscroll only follows a reader who is already within 48 px of the bottom (#118, #120, #139 review).
+- **`dashboard-ui-sessions.ts`** — Sessions search (debounced by 150 ms), details, transcript pagination, and reconnect state. Snapshot and transcript updates are compared field by field instead of with `JSON.stringify`, so an unchanged SSE event neither allocates nor rebuilds the DOM (#118).
 - **Chat view (inside `dashboard-ui-client.ts`)** — Capability-gated composer for Shared Main and independent chats: durable prompts, steer/stop/compact/approvals, live tool cards, and per-session drafts.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
+
+### Watchdog Hot Paths
+
+The dashboard is the surface that must keep working when everything else is degraded, so the endpoints
+that run on a timer stay bounded (#118):
+
+- **`/` (the shell)** — one gzip copy computed lazily per process, a **weak** `ETag` (`W/"…"`, over the
+  uncompressed bytes: identity and gzip are different octets for the same representation), `Vary:
+  Accept-Encoding`, `cache-control: no-cache` so revalidation (`304`) is possible, and `HEAD` served
+  like `GET` without a body. `no-store` would have made the validator unusable.
+- **`/api/events`** — writes go through `sse-writer.ts`, which checks `res.write()` backpressure,
+  coalesces status snapshots (newest wins) and keeps a bounded FIFO for log lines. Nothing buffers
+  without limit, the listeners are removed when the response closes, and `/api/status` reports
+  `sse: { clients, droppedEvents }` so the drop policy is observable instead of a dead counter. The
+  SSE frame shape is unchanged.
+- **`/api/status` and every SSE status** — `last-crash.log` is cached in memory and reloaded only when
+  its `mtimeMs:size` key changes (mtime compared with a 2 ms tolerance, which widens the stale window
+  rather than risking a disk read per snapshot), and the cache is seeded when a crash is captured.
+- **`/api/audit`** — a 256 KiB tail read of `deploy-history.jsonl` (the partial first line is dropped
+  before it is parsed). The file is **never rewritten**: the agent appends to the same file, so a
+  compaction pass would race it and can lose an audit event (#139 review). A reader is bounded by
+  bytes; the file itself is not.
+- **Control proxy** — the streaming inactivity timeout is eight agent heartbeats (2 min) instead of 45 s,
+  so a live stream is not cut because a heartbeat was late.
 
 The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
 

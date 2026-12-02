@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type IncomingHttpHeaders, request, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { gunzipSync } from "node:zlib";
 import { describe, it, type TestContext } from "node:test";
 import { createDashboardServer } from "../src/dashboard.ts";
 import { getWatchdogPaths } from "../src/state.ts";
@@ -46,6 +47,8 @@ process.on("SIGTERM", () => {
 `,
   );
 }
+
+const number = (value: string | undefined): number => Number(value?.replaceAll("_", ""));
 
 describe("Watchdog Dashboard HTTP & SSE API", () => {
   it("serves HTML UI, /healthz, /api/status, SSE stream, and manual swap action", async () => {
@@ -90,9 +93,14 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       // 3. /api/status
       const statusRes = await fetch(`${baseUrl}/api/status`);
       assert.equal(statusRes.status, 200);
-      const snapshot = (await statusRes.json()) as WatchdogSnapshot;
+      const snapshot = (await statusRes.json()) as WatchdogSnapshot & {
+        sse?: { clients: number; droppedEvents: number };
+      };
       assert.equal(snapshot.deployState.activeSlot, "blue");
       assert.equal(snapshot.process.healthy, true);
+      // #139 review: the SSE drop counter has a reader, so "this client was behind" is observable.
+      assert.equal(snapshot.sse?.clients, 0);
+      assert.equal(snapshot.sse?.droppedEvents, 0);
 
       // 4. SSE /api/events sends initial status event
       const abort = new AbortController();
@@ -744,5 +752,118 @@ describe("Watchdog dashboard request errors (#107)", () => {
       await supervisor.stop();
       rmSync(runtimeDir, { recursive: true, force: true });
     }
+  });
+});
+
+function rawGet(
+  port: number,
+  path: string,
+  headers: Record<string, string>,
+  method: "GET" | "HEAD" = "GET",
+): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, method, headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        }),
+      );
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+describe("Dashboard shell compression and caching (#118)", () => {
+  it("serves one gzipped shell with Vary, a stable ETag and 304 revalidation", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-gzip-"));
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const dashboard = createDashboardServer(supervisor, { host: "127.0.0.1", port: 0 });
+    try {
+      const { port } = await dashboard.start();
+
+      const identity = await rawGet(port, "/", {});
+      assert.equal(identity.status, 200);
+      assert.equal(identity.headers["content-encoding"], undefined);
+      assert.equal(identity.headers.vary, "Accept-Encoding");
+      assert.equal(identity.headers["cache-control"], "no-cache");
+      assert.equal(Number(identity.headers["content-length"]), identity.body.length);
+      // A weak validator: identity and gzip share one, because they are one representation.
+      assert.equal(identity.headers.etag?.startsWith('W/"'), true);
+
+      const compressed = await rawGet(port, "/", { "accept-encoding": "gzip, deflate, br" });
+      assert.equal(compressed.status, 200);
+      assert.equal(compressed.headers["content-encoding"], "gzip");
+      assert.equal(compressed.headers.vary, "Accept-Encoding");
+      assert.equal(compressed.headers.etag, identity.headers.etag, "same bytes, same validator");
+      assert.equal(Number(compressed.headers["content-length"]), compressed.body.length);
+      assert.equal(identity.body.length, Buffer.byteLength(identity.body.toString("utf8")));
+      assert.equal(gunzipSync(compressed.body).toString("utf8"), identity.body.toString("utf8"));
+      assert.ok(
+        compressed.body.length < identity.body.length * 0.4,
+        `gzip ${compressed.body.length} bytes vs ${identity.body.length} identity bytes`,
+      );
+
+      // A browser that already has the shell gets 304 with no body — the point of the ETag.
+      const revalidated = await rawGet(port, "/", {
+        "accept-encoding": "gzip",
+        "if-none-match": identity.headers.etag as string,
+      });
+      assert.equal(revalidated.status, 304);
+      assert.equal(revalidated.body.length, 0);
+
+      // `gzip;q=0` means "not acceptable": degrade to identity instead of ignoring the client.
+      const refused = await rawGet(port, "/", { "accept-encoding": "gzip;q=0" });
+      assert.equal(refused.status, 200);
+      assert.equal(refused.headers["content-encoding"], undefined);
+
+      // `If-None-Match: *` means "any current representation" and must revalidate, not re-download.
+      const anyMatch = await rawGet(port, "/", { "if-none-match": "*" });
+      assert.equal(anyMatch.status, 304);
+      // A weak client copy revalidates against the weak server validator.
+      const weakCopy = await rawGet(port, "/", {
+        "if-none-match": `W/${identity.headers.etag?.replace(/^W\//, "")}`,
+      });
+      assert.equal(weakCopy.status, 304, "weak and weak-but-differently-written compare equal");
+
+      // `HEAD /` is the same route without a body (#139 review: it used to fall through to the 404).
+      const head = await rawGet(port, "/", {}, "HEAD");
+      assert.equal(head.status, 200);
+      assert.equal(head.body.length, 0);
+      assert.equal(head.headers.etag, identity.headers.etag);
+      assert.equal(head.headers["content-length"], identity.headers["content-length"]);
+    } finally {
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Control proxy stream timeout (#118)", () => {
+  it("assumes the agent's real SSE heartbeat and tolerates several missed ones", () => {
+    const proxy = readFileSync(new URL("../src/agent-control-proxy.ts", import.meta.url), "utf8");
+    const adapter = readFileSync(
+      new URL("../../agent/src/control-ui-adapter.ts", import.meta.url),
+      "utf8",
+    );
+
+    const agentHeartbeat = number(/const EVENT_HEARTBEAT_MS = ([\d_]+);/.exec(adapter)?.[1]);
+    const assumedHeartbeat = number(/const AGENT_HEARTBEAT_MS = ([\d_]+);/.exec(proxy)?.[1]);
+    const multiplier = number(
+      /const STREAM_INACTIVITY_TIMEOUT_MS = AGENT_HEARTBEAT_MS \* ([\d_]+);/.exec(proxy)?.[1],
+    );
+
+    assert.ok(agentHeartbeat > 0, "the agent must still export a heartbeat interval");
+    assert.equal(
+      assumedHeartbeat,
+      agentHeartbeat,
+      "the proxy's heartbeat assumption drifted from the agent: re-check the stream timeout",
+    );
+    assert.ok(multiplier >= 4, "a live stream must survive several late heartbeats");
   });
 });

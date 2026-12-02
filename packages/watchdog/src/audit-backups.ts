@@ -1,4 +1,12 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 // `core/src/backups.ts` imports node builtins only, so the supervisor can use the *same* backup
 // implementation as the agent instead of a second one that drifts (#92). It must never import
@@ -33,6 +41,15 @@ export interface WatchdogBackupEntry {
 /** Only single-file names may be downloaded; sets are downloaded per file, by name. */
 const SAFE_BACKUP_NAME = /^[a-zA-Z0-9._-]+\.sqlite$/;
 
+/**
+ * The audit log is append-only and shared with the agent process, which appends to the same file
+ * (`packages/agent/src/runtime.ts`). Reads are bounded instead of rewriting the file: a rewrite has
+ * to race a concurrent appender, and losing that race loses a real audit event (#139 review — the
+ * compaction pass this used to do was reverted for exactly that reason).
+ */
+/** Reads only need the newest events; the dashboard shows 50 and never anything older than this. */
+const AUDIT_READ_TAIL_BYTES = 256 * 1024;
+
 export function getAuditLogPath(dataDir: string): string {
   return join(dataDir, "deploy-history.jsonl");
 }
@@ -44,22 +61,58 @@ export function getBackupsDir(runtimeDir: string): string {
 export function appendWatchdogAudit(dataDir: string, event: WatchdogAuditEvent): void {
   try {
     mkdirSync(dataDir, { recursive: true });
-    appendFileSync(getAuditLogPath(dataDir), `${JSON.stringify(event)}\n`, "utf8");
+    const path = getAuditLogPath(dataDir);
+    appendFileSync(path, `${JSON.stringify(event)}\n`, "utf8");
   } catch {
     // Audit logging must never crash the watchdog supervisor
   }
 }
 
+/**
+ * Read the newest `maxBytes` of a file and return its complete lines.
+ *
+ * A tail read usually begins mid-line (and possibly mid-UTF-8-sequence), so the first fragment is
+ * dropped unless the read started at byte 0. Never loads the whole file: `deploy-history.jsonl` is
+ * append-only and unbounded.
+ */
+function readTailLines(path: string, maxBytes: number): string[] {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, maxBytes);
+    const start = size - length;
+    const buffer = Buffer.allocUnsafe(length);
+    let read = 0;
+    while (read < length) {
+      const chunk = readSync(fd, buffer, read, length - read, start + read);
+      if (chunk === 0) break;
+      read += chunk;
+    }
+    const lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    if (start > 0) lines.shift();
+    return lines.map((line) => line.trim()).filter(Boolean);
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+/**
+ * Newest events first, read from the last {@link AUDIT_READ_TAIL_BYTES} of the log (#118).
+ *
+ * `limit` caps the count *within* that tail. The file is append-only and unbounded, so asking for
+ * more events than the tail holds returns what the tail holds instead of reading the whole file —
+ * the one caller (`/api/audit`) clamps to 200, and no consumer needs older history.
+ */
 export function readWatchdogAudit(dataDir: string, limit = 50): WatchdogAuditEvent[] {
   const path = getAuditLogPath(dataDir);
   if (!existsSync(path)) {
     return [];
   }
   try {
-    const lines = readFileSync(path, "utf8")
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
+    const lines = readTailLines(path, AUDIT_READ_TAIL_BYTES);
     const slice = lines.slice(-Math.max(1, limit));
     const events: WatchdogAuditEvent[] = [];
     for (const line of slice) {
