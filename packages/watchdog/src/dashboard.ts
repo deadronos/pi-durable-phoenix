@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
 import { gzipSync } from "node:zlib";
+import { collectBoundedBytes } from "../../core/src/node.ts";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
 import {
   createWatchdogSqliteBackup,
@@ -209,19 +210,11 @@ function describeClearOutcome(status: OpenCodeAuthStatus): string {
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = [];
-  let total = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    total += buf.length;
-    if (total > 64 * 1024) {
-      throw new Error("Request body too large");
-    }
-    chunks.push(buf);
-  }
-  if (chunks.length === 0) return {};
+  const bytes = await collectBoundedBytes(req, 64 * 1024);
+  if (bytes === undefined) throw new Error("Request body too large");
+  if (bytes.length === 0) return {};
   try {
-    const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const parsed = JSON.parse(bytes.toString("utf8"));
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : {};
   } catch {
     return {};

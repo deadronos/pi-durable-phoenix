@@ -4,6 +4,7 @@ import { createConnection } from "node:net";
 import { join } from "node:path";
 import {
   CONTROL_UI_SOCKET_NAME,
+  collectBoundedBytes,
   isControlUiSessionKey,
   normalizeControlUiActionRequest,
   normalizeControlUiPromptRequest,
@@ -52,16 +53,10 @@ async function readJsonBody(req: IncomingMessage): Promise<Body> {
   if (req.headers["transfer-encoding"] !== undefined) {
     return { ok: false, status: 400, error: "Chunked request bodies are not supported" };
   }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const buffer = chunk as Buffer;
-    size += buffer.length;
-    if (size > REQUEST_LIMIT) return { ok: false, status: 413, error: "Request body too large" };
-    chunks.push(buffer);
-  }
+  const bytes = await collectBoundedBytes(req, REQUEST_LIMIT);
+  if (bytes === undefined) return { ok: false, status: 413, error: "Request body too large" };
   try {
-    const text = Buffer.concat(chunks).toString("utf8");
+    const text = bytes.toString("utf8");
     return { ok: true, value: text === "" ? {} : JSON.parse(text) };
   } catch {
     return { ok: false, status: 400, error: "Invalid JSON body" };

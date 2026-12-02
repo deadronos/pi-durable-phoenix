@@ -168,6 +168,13 @@ it("serves only the fixed read routes on an owner-only Unix socket", async (t) =
   });
   assert.equal(tooLarge.statusCode, 413);
   await json(tooLarge);
+  const chunked = await socketRequest(socketPath, `/v1/sessions/${encodedMain}/prompt`, {
+    method: "POST",
+    headers: { "transfer-encoding": "chunked" },
+    body: JSON.stringify({ requestId: "web:chunked", text: "not accepted" }),
+  });
+  assert.equal(chunked.statusCode, 400);
+  assert.deepEqual(await json(chunked), { error: "Chunked request bodies are not supported" });
   const deleteRoute = await socketRequest(socketPath, "/v1/sessions", { method: "DELETE" });
   assert.equal(deleteRoute.statusCode, 405);
   await json(deleteRoute);
