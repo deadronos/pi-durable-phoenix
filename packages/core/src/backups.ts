@@ -21,7 +21,11 @@ export interface BackupEntry {
 
 export interface AuditEvent {
   timestamp: string;
-  type: "boot" | "swap" | "rollback" | "backup" | "approval" | "error";
+  /**
+   * `session` covers the session supervisor (#126): `details.action` is `nudge`, `reclaim` or
+   * `lease-stale`, so one audit trail carries every "a session stopped making progress" event.
+   */
+  type: "boot" | "swap" | "rollback" | "backup" | "approval" | "error" | "session";
   slot?: string;
   generation?: number;
   summary: string;

@@ -260,6 +260,135 @@ Reasoning stays off by default: it routinely contains keys, env dumps and file c
 - **Known limit:** the harness has no conversation-deletion API, so "delete" removes session
   metadata only — conversation history stays in SQLite.
 
+## Liveness: activity, supervisor and the boot sweep (#126)
+
+`state` is a claim, not evidence. A run that never settles leaves `running` and a frozen `updatedAt`,
+which is indistinguishable from healthy long work — one session sat that way for 82 minutes after it
+had already pushed its work.
+
+**Activity signal.** `lastActivityAt` and `inFlightTools` are persisted per session and updated on
+every tool start/finish and on every model request/response. Two limits matter, both learned the hard
+way:
+
+- The tool hooks are **not** guaranteed for every call. The harness drops `afterTool` past
+  `settings.restartLimit` and on a non-salvageable cut-off, so a crash mid-tool can leave the counter
+  at 1. It is therefore **zeroed when a run starts** (`inFlightTools = 0` in the `run` phase) and in
+  `spawnWarm`; a leaked count would mute the supervisor exactly where it is needed.
+- Generation hooks fire at a stream's **edges** only, so a long reasoning stream, a retry backoff or a
+  deferred poll is silent for its whole duration. That is why liveness also consults the harness (see
+  "live run" below) instead of trusting wall-clock idleness alone.
+
+Both fields are optional on the record (`sessionActivityAt()` falls back to `updatedAt`,
+`sessionInFlightTools()` to `0`), so rows written before the feature stay readable. The same
+`noteActivity()` call renews the staging write lease: it used to be written once with a 120 s TTL and
+never renewed, so any run over two minutes silently lost it.
+
+**Liveness is decided by activity, never by settle-based counters.** `turns`, `usedTokens` and
+`costUsd` are written only when a run settles, which is exactly the case a wedge does not reach — so
+they cannot bound a session that never settles, and they are not a liveness signal.
+
+**Boot sweep — decides on the task, not on the driver.** A pi-durable task is durable: `resume()`
+continues a run the last process left unfinished, and a parked task wakes on its saved signal. So "no
+driver is attached right now" is _not_ evidence of orphaning, and an earlier version of this sweep lost
+the accounting of every resumed run (it flipped the row to `failed`, then `afterRun` found the row
+inactive and skipped the settlement). The sweep now looks at the task:
+
+| task state                                            | boot sweep                                   |
+| ----------------------------------------------------- | -------------------------------------------- |
+| `missing`                                             | sweep: nothing will ever settle this row     |
+| `terminal`                                            | sweep: the task ended, the row never learned |
+| `pending`/`running`/`waiting`/`sleeping`/`completing` | keep — it can still be resumed or finalised  |
+
+A swept row keeps its `turns`/tokens/cost/`lastSummary` and admits the report a settle would have
+delivered; the lease is released **only** for rows actually swept. Idempotent, and gated by
+`sessions.supervisor.enabled` (an operator who turns the supervisor off must not still get rows
+flipped at every boot). The ambiguous case — a task parked on a signal that will never fire, which is
+the 82-minute shape — is caught by the tick at T1/T2, which nudges first and aborts the run properly.
+
+**Supervisor tick.** Every `sessions.supervisor.intervalMs` (default 60 s):
+
+| condition                                                   | action                                       |
+| ----------------------------------------------------------- | -------------------------------------------- |
+| `state !== running`, or `kind` is `main`/`chat`             | nothing (interactive conversations)          |
+| `inFlightTools > 0`                                         | nothing — a 2 h tool call is work, not a gap |
+| a run is live (placed submission or executing invocation)   | nothing — a silent stream is work too        |
+| idle < T1 (default 5 min)                                   | nothing                                      |
+| idle ≥ T1, fewer than `minNudges` sent, none in this window | nudge (one per T1 window)                    |
+| idle ≥ T2 (default 15 min) and `nudges ≥ minNudges` (2)     | reclaim                                      |
+
+A nudge is a durable admission (`nudge:<key>:<attempt>`) carrying a `system` origin, not a steer: the
+session looks idle because nothing is in flight, and a nudge that rendered as an unmarked owner turn
+would be the same forgery class as a child message. `nudges`/`lastNudgedAt` are reset by real tool
+activity and by `spawnWarm`, so the count describes _this_ idle stretch rather than the session's life.
+
+A reclaim writes `lastError = "wedged: idle Nm, no in-flight tool, no state change"`, releases the
+lease, **admits the `failed` report in the same commit** (a session has no way to speak once its run is
+gone), and then stops the work itself: `abortTask` for the durable task **and**
+`conversation.abort({ background: true })` for the run — the same pair `close()` uses. Aborting the
+task alone leaves a live run burning tokens and writing to a staging slot whose lease was just
+released. The commit re-checks state, activity and in-flight tools, because the decision came from a
+snapshot taken earlier in the pass; live runs are read immediately before the commit rather than inside
+it (the harness inspection is async and cannot join the commit), so a run that starts in that window is
+caught by the next pass rather than by this one.
+
+Only one pass runs at a time: a tick that is still inspecting or reporting makes the next tick a
+no-op, so two passes cannot decide on the same snapshot. Each nudge and reclaim writes a
+`type: "session"` audit event. A lease that expired while its holder
+has tools in flight is the one failure the supervisor cannot fix (a hung tool call is not a wedge), so
+it is reported **once per stale lease** to the owner conversation as a `system` message and audited as
+`lease-stale` — not logged every 60 s forever.
+
+The tick is an in-process interval started with the other maintenance passes, not a durable task: a
+task phase cannot commit, and every supervisor action is a commit. It reads and writes nothing while
+sessions are working, so it cannot busy-loop on the store.
+
+**Surfaces.** `/agents` shows `last activity 12m ago · nudge 1/2` and `⚠️ wedged`; the Control UI
+session projection carries `lastActivityAt`, `inFlightTools`, `nudges` and `wedged`, and the dashboard
+Attention summary counts wedged sessions.
+
+## Inter-session messaging (#128)
+
+`session_send({ to, message, replyWithinMs? })` addresses `parent`, `main`, or a sibling session key
+(from `phoenix_sessions`). `session_inbox({ since? })` reads and marks read.
+
+- **Durable and idempotent.** The message is an admission into the target's conversation with
+  `requestId: msg:<from>:<seq>`; a replay after a crash delivers it exactly once.
+- **Origin is stamped by the admit path**, not the tool: `{ source: "subagent", sessionKey }`. A child
+  may address `main`, but its message renders as a subagent message and can never appear as owner
+  input. The same rule now covers `subagent_steer`, which used to submit a plain input and therefore
+  render as `pi.user` (byte-for-byte the owner typing); a child may only steer a session that is
+  running, and its steer is stamped and marked.
+- **The body is data, not authority.** `session_send` fences the body with `markUntrusted(...)` and
+  defangs marker-shaped lines inside it, so a fenced page cannot be relayed into `main` unfenced and a
+  body cannot bring its own `[from user:owner …]`. `session_inbox`/`session_send` results are on the
+  read-side untrusted list for the same reason.
+- **Addressing is parent, `main`, or a sibling task.** A `worker` conversation (reused by later
+  unrelated tasks) and a `chat` are refused even though they share the parent: text planted there
+  reaches someone the sender was never allowed to talk to.
+- **Guardrails:** hop limit 3 (each send adds one hop to the **furthest** message the sender received,
+  so a fresh inbound cannot reset the chain — a ping-pong pair is a token fire the turn-level loop
+  guard cannot see), 3 messages per minute per sender (a burst must not be able to queue N runs into
+  `main`), 20 messages and 20 000 estimated tokens per sender, 4 000 chars per message. Refusals are
+  audited.
+- `deliveredAt` is written only when the admission was actually placed; `session_inbox` is
+  `replay: "unsafe"` because it marks messages read.
+- **`replyWithinMs` is capped at 60 s** and a timeout is a normal return value ("no reply yet"), so no
+  caller can block forever and no cross-session deadlock is representable.
+- Meaning messages do not replace the settle report: the final report stays the contract for "what
+  did you do".
+
+Known limits: messages are point-to-point within this runtime (no pub/sub, no cross-agent delivery);
+a message wakes the target as a `followUp`, so a busy parent reads it after its current turn; a tool
+cannot use `harness.commit`, so this path takes an injected `SessionIo` built from the tool's own
+`api.commit`/`api.snapshot`; and `SessionMessagesDoc` sets `checkpointWhen: () => false` with no
+pruning, so **every message body is retained forever**, including bodies relayed from fenced untrusted
+content. Bounded by the 4 000-char cap and the 20-message budget per session, not by time.
+
+There is no chain id, so hop counting is per session rather than per conversation: a sender that has
+received three hop-3 messages cannot send again until the chain resets by spawning. That is the
+conservative direction (it bounds loops), and the per-minute limit keeps it from being a cheap way to
+silence someone.
+
 ## Not yet
 
 - Cross-agent/cross-container session sync (deliberately out of scope).
@@ -297,5 +426,18 @@ Staging lease: agent:main:subagent-review-arch (releases in 42s)
 
 `turns`, tokens and cost come from the run accounting; a session with no accounting makes no claim of
 work, which is how a stalled worker is told apart from an idle one. `read-only` is shown because it
-explains why that worker is not holding the write lease. Rendering lives in `formatSessionBlocks()`
+explains why that worker is not holding the write lease.
+
+Since #126 the block also carries the liveness line the supervisor decides on:
+
+```
+• agent:main:subagent-review-arch
+  running · task · p/m · 3m ago
+  last activity 12m ago · nudge 1/2 · ⚠️ wedged
+```
+
+`last activity` comes from `lastActivityAt`, `nudge n/<minNudges>` from the supervisor counter and the
+configured cap, and `wedged` comes from the **same predicate the supervisor reclaims on**
+(`sessionIsWedged()` in core), so the badge cannot disagree with the policy — and never fires for
+`main`/`chat` or for a session with a live run. Rendering lives in `formatSessionBlocks()`
 (`packages/channel-telegram/src/telegram.ts`) so it is unit-tested without a bot.

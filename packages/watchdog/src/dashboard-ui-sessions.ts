@@ -1,7 +1,7 @@
 import { CONTROL_UI_TRANSCRIPT_LIMIT } from "../../core/src/control-ui.ts";
 
 export function renderDashboardSessionsClient(): string {
-  return `      function createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv }) {
+  return `      function createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv, onWedged }) {
         const baseUrl = "/api/control/v1";
         const pageSize = ${CONTROL_UI_TRANSCRIPT_LIMIT};
         const byId = (id) => document.getElementById(id);
@@ -58,6 +58,8 @@ export function renderDashboardSessionsClient(): string {
             isTime(item.createdAt) && isTime(item.updatedAt) && nullable(item.lastCompactedAt, isTime) &&
             [item.usedTokens, item.costUsd, item.turns].every(Number.isFinite) &&
             [item.budgetTokens, item.usdBudget, item.maxTurns].every((value) => nullable(value, Number.isFinite)) &&
+            optional(item.lastActivityAt, isTime) && optional(item.inFlightTools, Number.isFinite) &&
+            optional(item.nudges, Number.isFinite) && optional(item.wedged, (value) => typeof value === "boolean") &&
             typeof item.costKnown === "boolean";
         }
 
@@ -84,6 +86,25 @@ export function renderDashboardSessionsClient(): string {
               optional(tool.droppedLines, Number.isFinite));
         }
 
+        // #126: the supervisor decides on activity, so show the same signal — last activity, nudges,
+        // and "wedged" once a reclaim is imminent — and hand the count to the Attention summary.
+        function liveness(item) {
+          const parts = [];
+          if (isTime(item.lastActivityAt)) {
+            const minutes = Math.max(0, Math.round((Date.now() - item.lastActivityAt) / 60000));
+            parts.push("last activity " + (minutes < 60 ? minutes + "m" : Math.floor(minutes / 60) + "h " + (minutes % 60) + "m") + " ago");
+          }
+          if (item.inFlightTools > 0) parts.push(item.inFlightTools + (item.inFlightTools === 1 ? " tool in flight" : " tools in flight"));
+          if (item.nudges > 0) parts.push("nudge " + item.nudges + "/2");
+          if (item.wedged === true) parts.push("wedged");
+          return parts.join(" · ");
+        }
+
+        function reportWedged() {
+          if (typeof onWedged !== "function") return;
+          onWedged((sessions || []).filter((item) => item.wedged === true).length);
+        }
+
         function renderList() {
           const focusKey = list.contains(document.activeElement) ? document.activeElement?.dataset.sessionKey : null;
           const terms = search.value.toLowerCase().trim().split(/\\s+/);
@@ -106,6 +127,8 @@ export function renderDashboardSessionsClient(): string {
             button.setAttribute("aria-controls", "session-selection");
             button.setAttribute("aria-pressed", String(item.key === selection?.key));
             button.append(element("span", label(item.kind) + " · " + label(item.state), "muted"));
+            const live = liveness(item);
+            if (live) button.append(element("span", live, item.wedged === true ? "muted session-wedged" : "muted"));
             button.addEventListener("click", () => void select(item.key));
             row.append(button);
             list.append(row);
@@ -126,6 +149,10 @@ export function renderDashboardSessionsClient(): string {
             ["Parent", parent ? sessionName(parent) + " (" + parent.key + ")" : item.parentKey || "—"],
             ...(children.length ? [["Child sessions", children.map(sessionName).join(", ")]] : []),
             ["Phase", item.phase ? label(item.phase) : "—"],
+            ...(isTime(item.lastActivityAt) ? [["Last activity", date(item.lastActivityAt)]] : []),
+            ...(item.inFlightTools > 0 ? [["Tools in flight", String(item.inFlightTools)]] : []),
+            ...(item.nudges > 0 ? [["Supervisor nudges", item.nudges + " / 2"]] : []),
+            ...(item.wedged === true ? [["Liveness", "wedged: idle, no tool in flight, about to be reclaimed"]] : []),
             ["Model", item.model ? item.model.provider + " / " + item.model.modelId : "—"],
             ["Created", date(item.createdAt)],
             ["Updated", date(item.updatedAt)],
@@ -330,6 +357,7 @@ export function renderDashboardSessionsClient(): string {
           const changed = JSON.stringify(sessions) !== JSON.stringify(snapshot.sessions);
           if (!changed) return;
           sessions = snapshot.sessions;
+          reportWedged();
           const current = sessionByKey(selection?.key);
           if (!current && sessions.length) {
             const first = sessions.find((session) => session.kind === "main") || sessions[0];

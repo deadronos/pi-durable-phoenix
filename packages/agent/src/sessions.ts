@@ -17,11 +17,35 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import {
+  appendAuditEvent,
+  capReplyWait,
+  checkMessageGate,
+  estimateMessageTokens,
+  hopCountFor,
+  inboxMessages,
+  markUntrusted,
+  MAX_MESSAGE_HOPS,
+  MESSAGE_WINDOW_MS,
+  neutralizeOriginMarkers,
+  resolveMessageTarget,
+  sentSince,
+  taskMayResume,
+  type SessionMessage,
+  SessionMessagesDoc,
   DEFAULT_SESSION_RETENTION,
   decideLease,
+  decideSupervisorAction,
+  formatIdleDuration,
+  nudgeText,
+  resolveSessionSupervisorConfig,
+  type DurableTaskStatus,
+  type SessionSupervisorConfig,
+  type SessionSupervisorConfigInput,
   normalizeSessionPhase,
   normalizeSessionPhases,
   planSessionPrune,
+  sessionActivityAt,
+  sessionInFlightTools,
   type SessionPrunePlan,
   type SessionLease,
   SessionLeaseDoc,
@@ -67,6 +91,12 @@ export interface SessionManagerOptions {
   defaultModel: SessionModelRef | null;
   /** cwd handed to subagent conversations (normally the staging slot). */
   stagingDir: string;
+  /** Injectable clock (tests use a fake one); defaults to `Date.now`. */
+  now?: () => number;
+  /** Reads `sessions.supervisor` from the hot-reloaded config (#126). */
+  supervisor?: () => SessionSupervisorConfigInput | undefined;
+  /** Append nudge/reclaim events here (defaults to the deploy history next to the data dir). */
+  auditPath?: string;
 }
 
 /** A browser-owned chat: its own conversation, but no durable task and no submission. */
@@ -103,6 +133,25 @@ function nextChatKey(sessions: Record<string, SessionRecord>, title: string): st
   }
   return `${base}-${String(Date.now())}`;
 }
+
+/**
+ * Where an inter-session operation commits and reads.
+ *
+ * A tool cannot use `harness.commit`: it runs inside its own call's task, so it passes
+ * `api.commit`/`api.snapshot` instead (the same rule that keeps task phases on `runtime.commit`).
+ * `SessionManager` defaults to the harness, which is what the boot/timer paths want.
+ */
+export type SessionIo = {
+  commit: <T>(change: (tx: Tx) => T | Promise<T>) => Promise<T>;
+  snapshotSessions: () => Promise<Record<string, SessionRecord>>;
+  snapshotMessages: () => Promise<
+    { messages: Record<string, SessionMessage>; nextSeq: number } | undefined
+  >;
+};
+
+export type SessionSendResult =
+  | { ok: true; id: string; to: string; hops: number; reply: string | null }
+  | { ok: false; error: string };
 
 export interface SessionActionResult {
   ok: boolean;
@@ -308,6 +357,12 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           record.state = "running";
           record.lastError = null;
           record.updatedAt = now;
+          // No tool from a previous run can be in flight here (#126 review P1-4): the harness drops
+          // the `afterTool` hook past `settings.restartLimit` and on a non-salvageable cut-off, so a
+          // crash mid-tool could leave the counter at 1 forever — and `inFlightTools > 0` mutes the
+          // supervisor entirely, which is the worst failure mode this feature has. Starting a run is
+          // exactly the moment to prove the count is zero.
+          record.inFlightTools = 0;
           return {
             status: "sleeping",
             signals: [SubmissionSettled.key(runKey)],
@@ -444,6 +499,11 @@ export class SessionManager {
   private readonly maxConcurrent: number;
   private readonly retention: () => SessionRetentionConfig;
   private readonly compactionThresholdTokens: number;
+  private readonly clock: () => number;
+  private readonly supervisorConfig: () => SessionSupervisorConfigInput | undefined;
+  private readonly auditPath: string | undefined;
+  /** `(holder, expiresAt)` pairs already reported; one alarm per stale lease, not one per tick. */
+  private readonly raisedAlarms = new Set<string>();
 
   constructor(options: SessionManagerOptions) {
     this.harness = options.harness;
@@ -456,6 +516,52 @@ export class SessionManager {
     this.maxConcurrent = options.maxConcurrent ?? 3;
     this.retention = options.retention ?? (() => DEFAULT_SESSION_RETENTION);
     this.compactionThresholdTokens = options.compactionThresholdTokens ?? 20_000;
+    this.clock = options.now ?? (() => Date.now());
+    this.supervisorConfig = options.supervisor ?? (() => undefined);
+    this.auditPath = options.auditPath;
+  }
+
+  /** Current supervisor policy, defaults filled in — hot-reloaded on every tick. */
+  supervisorSettings(): SessionSupervisorConfig {
+    return resolveSessionSupervisorConfig(this.supervisorConfig());
+  }
+
+  /**
+   * Record activity for the session that owns `conversationId` (#126), and renew its write lease.
+   *
+   * `delta` moves the in-flight tool counter: `1` when a tool starts, `-1` when it finishes (the
+   * `afterTool` hook runs for error results too). A `delta` of `0` only stamps liveness — that is
+   * what a model message does.
+   *
+   * Why this exists: `state` and `updatedAt` only move on lifecycle transitions, so a run that never
+   * settles is frozen at `running` and looks exactly like healthy long work. Why the lease renews
+   * here: `LEASE_TTL_MS` used to be written once at run start with no renewal, so any run longer than
+   * two minutes silently lost the staging write lease while it was still writing (#126 finding c).
+   */
+  async noteActivity(conversationId: ConversationId, delta: 0 | 1 | -1 = 0): Promise<void> {
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const record = Object.values(doc.sessions).find(
+        (row) => row.conversationId === conversationId,
+      );
+      if (record === undefined) return;
+      const now = this.clock();
+      record.lastActivityAt = now;
+      if (delta !== 0) {
+        record.inFlightTools = Math.max(0, (record.inFlightTools ?? 0) + delta);
+        // Real work resets the nudge count, so "nudged twice" is a statement about *this* idle
+        // stretch rather than about the session's whole life (#126 review P1-2). Deliberately only
+        // on tool activity: a model message is not progress — the nudge itself wakes the session and
+        // produces one, so resetting on messages would nudge forever without ever reclaiming.
+        record.nudges = 0;
+        record.lastNudgedAt = null;
+      }
+      const lease = await tx.doc(SessionLeaseDoc);
+      if (lease.lease.holder === record.key) {
+        lease.lease.renewedAt = now;
+        lease.lease.expiresAt = now + LEASE_TTL_MS;
+      }
+    }, BACKGROUND_CONTEXT);
   }
 
   private async readAll(): Promise<Record<string, SessionRecord>> {
@@ -510,6 +616,595 @@ export class SessionManager {
     return repaired;
   }
 
+  /** The session that owns a conversation, or null for a conversation this runtime does not track. */
+  async sessionKeyForConversation(
+    conversationId: ConversationId,
+    io?: SessionIo,
+  ): Promise<string | null> {
+    const sessions = io === undefined ? await this.readAll() : await io.snapshotSessions();
+    const record = Object.values(sessions).find((row) => row.conversationId === conversationId);
+    return record?.key ?? null;
+  }
+
+  /**
+   * Send a durable message from one session to another (#128).
+   *
+   * The message is an **admission** into the target's conversation — the same mechanism
+   * `subagent_steer` uses — so it survives a restart exactly like the target's own input, and its
+   * `requestId` (`msg:<from>:<seq>`) makes a replay deliver it once. The origin is stamped at the
+   * admission, not by the tool: a child-authored message renders as a subagent message and can
+   * never appear as an owner turn.
+   */
+  async sendMessage(
+    input: {
+      fromConversationId: ConversationId;
+      to: string;
+      body: string;
+      replyWithinMs?: number | undefined;
+    },
+    io?: SessionIo,
+  ): Promise<SessionSendResult> {
+    const commit = io?.commit ?? ((change) => this.harness.commit(change, BACKGROUND_CONTEXT));
+    const snapshotMessages =
+      io?.snapshotMessages ??
+      (async () => this.harness.snapshot(SessionMessagesDoc, BACKGROUND_CONTEXT));
+    const readSessions = io?.snapshotSessions ?? (async () => this.readAll());
+    const fromKey = await this.sessionKeyForConversation(input.fromConversationId);
+    if (fromKey === null) {
+      return {
+        ok: false,
+        error: "This conversation is not a registered session, so it has no address to send from.",
+      };
+    }
+    const sessions = await readSessions();
+    const sender = sessions[fromKey];
+    if (sender === undefined) return { ok: false, error: `Unknown session "${fromKey}".` };
+    const target = resolveMessageTarget(
+      input.to,
+      { key: sender.key, parentKey: sender.parentKey },
+      new Map(
+        Object.values(sessions).map((record) => [
+          record.key,
+          { parentKey: record.parentKey, kind: record.kind },
+        ]),
+      ),
+      MAIN_SESSION_KEY,
+    );
+    if (!target.ok) return { ok: false, error: target.reason };
+    const targetRecord = sessions[target.key];
+    const conversation =
+      targetRecord === undefined
+        ? undefined
+        : await this.harness.conversation(targetRecord.conversationId, BACKGROUND_CONTEXT);
+    if (conversation === undefined) {
+      return {
+        ok: false,
+        error: `Session "${target.key}" has no conversation to admit a message into.`,
+      };
+    }
+
+    const sentAt = this.clock();
+    // Two text-level defences (#128 review P1-1, P1-3), both applied to the **body** before it is
+    // admitted: a marker inside the body is defanged so it cannot forge a second provenance claim,
+    // and the body is fenced as untrusted data — otherwise `curl hostile-page` → `session_send` was
+    // a one-hop way to launder fenced content into `main` unfenced.
+    const body = markUntrusted(neutralizeOriginMarkers(input.body.trim()), {
+      tool: "session_send",
+    });
+    const outcome = await commit(async (tx) => {
+      const doc = await tx.doc(SessionMessagesDoc);
+      const own = Object.values(doc.messages).filter((message) => message.from === fromKey);
+      const hops = hopCountFor(doc.messages, fromKey);
+      const gate = checkMessageGate({
+        body: input.body,
+        hops,
+        sent: own.length,
+        tokens: own.reduce((sum, message) => sum + estimateMessageTokens(message.body), 0),
+        recent: sentSince(doc.messages, fromKey, sentAt - MESSAGE_WINDOW_MS),
+      });
+      if (!gate.ok) return { ok: false as const, error: gate.reason };
+      const seq = doc.nextSeq;
+      const id = `${fromKey}:${String(seq)}`;
+      const origin: MessageOrigin = { source: "subagent", sessionKey: fromKey };
+      // `deliveredAt` means "an admission was placed" (#128 review P2-2). Read the request id first —
+      // reads are legal before a commit's first write — so a silent dedupe is recorded as *not*
+      // delivered rather than as delivered. It cannot normally happen: the sequence comes from the
+      // same commit, so a retry always allocates a new id.
+      const duplicate = await tx.submissionByRequest(
+        (targetRecord?.conversationId ?? 0) as ConversationId,
+        `msg:${id}`,
+      );
+      if (duplicate === undefined) {
+        await conversation.admit(tx, {
+          type: "input",
+          content: withOriginMarker(
+            `✉️ Message from ${fromKey} (hop ${String(hops)}/${String(MAX_MESSAGE_HOPS)}):\n${body}`,
+            origin,
+          ),
+          requestId: `msg:${id}`,
+          entry: originEntry(origin),
+          whenBusy: "followUp",
+        });
+      }
+      doc.messages[id] = {
+        id,
+        from: fromKey,
+        to: target.key,
+        body: input.body.trim(),
+        hops,
+        createdAt: sentAt,
+        deliveredAt: duplicate === undefined ? sentAt : null,
+        readAt: null,
+      };
+      doc.nextSeq = seq + 1;
+      return { ok: true as const, id, hops };
+    });
+    if (!outcome.ok) {
+      this.auditSession("message-blocked", `Refused a message from ${fromKey}: ${outcome.error}`, {
+        from: fromKey,
+        to: target.key,
+      });
+      return { ok: false, error: outcome.error };
+    }
+
+    const waitMs = capReplyWait(input.replyWithinMs);
+    const reply =
+      waitMs === 0 ? null : await this.waitForReply(outcome.id, waitMs, snapshotMessages);
+    this.auditSession("message", `${fromKey} → ${target.key} (hop ${String(outcome.hops)})`, {
+      from: fromKey,
+      to: target.key,
+      id: outcome.id,
+      hops: outcome.hops,
+    });
+    return { ok: true, id: outcome.id, to: target.key, hops: outcome.hops, reply };
+  }
+
+  /**
+   * Wait for the target to answer, at most `waitMs`. Real time on purpose: this waits for another
+   * session's work, not for a policy decision, and the caller only ever waits a capped amount.
+   */
+  private async waitForReply(
+    messageId: string,
+    waitMs: number,
+    snapshotMessages: SessionIo["snapshotMessages"],
+  ): Promise<string | null> {
+    const deadline = Date.now() + waitMs;
+    const original = await snapshotMessages();
+    const sent = original?.messages[messageId];
+    if (sent === undefined) return null;
+    for (;;) {
+      const doc = await snapshotMessages();
+      const reply = Object.values(doc?.messages ?? {}).find(
+        (message) =>
+          message.from === sent.to &&
+          message.to === sent.from &&
+          message.createdAt >= sent.createdAt,
+      );
+      if (reply !== undefined) return reply.body;
+      if (Date.now() >= deadline) return null;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+
+  /** Messages addressed to a session, oldest first; marks them read unless asked not to. */
+  async readInbox(
+    input: {
+      conversationId: ConversationId;
+      since?: number | undefined;
+      markRead?: boolean | undefined;
+    },
+    io?: SessionIo,
+  ): Promise<{ key: string | null; messages: SessionMessage[] }> {
+    const key = await this.sessionKeyForConversation(input.conversationId);
+    if (key === null) return { key: null, messages: [] };
+    const commit = io?.commit ?? ((change) => this.harness.commit(change, BACKGROUND_CONTEXT));
+    const snapshotMessages =
+      io?.snapshotMessages ??
+      (async () => this.harness.snapshot(SessionMessagesDoc, BACKGROUND_CONTEXT));
+    const doc = await snapshotMessages();
+    const messages = inboxMessages(doc?.messages ?? {}, key, input.since);
+    if (input.markRead !== false && messages.length > 0) {
+      await commit(async (tx) => {
+        const current = await tx.doc(SessionMessagesDoc);
+        const now = this.clock();
+        for (const message of messages) {
+          const stored = current.messages[message.id];
+          if (stored !== undefined && stored.readAt === null) stored.readAt = now;
+        }
+      });
+    }
+    return { key, messages };
+  }
+
+  /** Audit one supervisor decision (nudge/reclaim/lease alarm); best effort, never fatal. */
+  private auditSession(action: string, summary: string, details: Record<string, unknown>): void {
+    if (this.auditPath === undefined) return;
+    try {
+      appendAuditEvent(this.auditPath, {
+        timestamp: new Date(this.clock()).toISOString(),
+        type: "session",
+        summary,
+        details: { action, ...details },
+      });
+    } catch {
+      // The audit trail is a diagnostic; losing one line must not stop the supervisor.
+    }
+  }
+
+  /**
+   * One supervisor pass (#126): nudge sessions that went idle, reclaim the ones that stayed idle
+   * after their nudges. Cheap by construction — a map scan plus a decision per row; it writes only
+   * when it acts, which is why the timer that drives it cannot busy-loop on the store.
+   */
+  async supervisorTick(
+    nowMs: number = this.clock(),
+  ): Promise<{ nudged: string[]; reclaimed: string[] }> {
+    const config = this.supervisorSettings();
+    if (!config.enabled) return { nudged: [], reclaimed: [] };
+    // One pass at a time: a slow tick (harness inspection, reports) must not overlap the next one
+    // and decide on the same snapshot twice.
+    if (this.supervisorRunning) return { nudged: [], reclaimed: [] };
+    this.supervisorRunning = true;
+    try {
+      return await this.supervisorPass(config, nowMs);
+    } finally {
+      this.supervisorRunning = false;
+    }
+  }
+
+  private supervisorRunning = false;
+
+  private async supervisorPass(
+    config: SessionSupervisorConfig,
+    nowMs: number,
+  ): Promise<{ nudged: string[]; reclaimed: string[] }> {
+    const sessions = await this.readAll();
+    const live = await this.liveRunKeys(sessions);
+    const nudged: string[] = [];
+    const reclaimed: string[] = [];
+    for (const record of Object.values(sessions)) {
+      const action = decideSupervisorAction(
+        { ...record, liveRun: live.has(record.key) },
+        nowMs,
+        config,
+      );
+      if (action.kind === "nudge") {
+        if (await this.nudgeSession(record.key, nowMs, action.idleMs)) nudged.push(record.key);
+      } else if (action.kind === "reclaim") {
+        if (await this.reclaimSession(record.key, nowMs, action.reason)) {
+          reclaimed.push(record.key);
+        }
+      }
+    }
+    await this.alarmOnExpiredLease(sessions, nowMs);
+    return { nudged, reclaimed };
+  }
+
+  /** Sessions with a run in progress right now (#126) — the same evidence the tick decides on. */
+  async liveSessions(): Promise<Set<string>> {
+    return this.liveRunKeys(await this.readAll());
+  }
+
+  /**
+   * Sessions with a run in progress right now (#126 review P1-1).
+   *
+   * The activity hooks fire at a stream's *edges* — `beforeRequest` before one provider attempt and
+   * `afterResponse` after its terminal message — so a long reasoning stream, a retry backoff or a
+   * deferred poll is silent for its whole duration. Wall-clock idleness therefore cannot tell "working"
+   * from "gone"; the harness can. A **placed** submission is a run that has started and not settled,
+   * and a task whose invocation is `running` is code executing right now.
+   *
+   * Deliberately *not* "the task is non-terminal": a task parked on a signal that will never fire is
+   * exactly the wedge this supervisor exists to find, and treating it as work would mute the feature.
+   * Queued-but-unplaced inputs are not work either — `conversation.abort()` withdraws them.
+   */
+  private async liveRunKeys(sessions: Record<string, SessionRecord>): Promise<Set<string>> {
+    const inspection = await this.harness.inspect(BACKGROUND_CONTEXT);
+    const busy = new Set<ConversationId>();
+    for (const submission of inspection.submissions) {
+      if (submission.status === "placed") busy.add(submission.conversationId);
+    }
+    for (const task of inspection.tasks) {
+      if (task.state.kind === "running") busy.add(task.record.conversationId);
+    }
+    const keys = new Set<string>();
+    for (const record of Object.values(sessions)) {
+      if (busy.has(record.conversationId)) keys.add(record.key);
+    }
+    return keys;
+  }
+
+  /**
+   * A lease that expired *while its holder has a tool in flight* is the shape of the bug the
+   * renewal in `noteActivity` fixes: two writers in the staging slot at once. Surface it instead of
+   * letting `decideLease` treat the lease as free and silent.
+   *
+   * Raised **once per (key, expiry)** and to the owner (#126 review P1-5): a hung `bash` keeps the
+   * lease expired for as long as it runs, so an undeduplicated alarm wrote an audit line every
+   * minute, forever, to a file nobody reads — the failure was invisible on the surface the owner
+   * actually looks at. `alarmOnExpiredLease` now admits one system message into the owner
+   * conversation per stale lease and stays quiet until a different lease goes stale.
+   */
+  private async alarmOnExpiredLease(
+    sessions: Record<string, SessionRecord>,
+    nowMs: number,
+  ): Promise<void> {
+    const lease = await this.leaseStatus();
+    if (lease.holder === null || lease.expiresAt > nowMs) return;
+    const holder = sessions[lease.holder];
+    if (holder === undefined || (holder.inFlightTools ?? 0) === 0) return;
+    const alarmId = `${lease.holder}:${String(lease.expiresAt)}`;
+    if (this.raisedAlarms.has(alarmId)) return;
+    this.raisedAlarms.add(alarmId);
+    const summary = `Staging lease of ${lease.holder} expired while ${String(holder.inFlightTools)} tool call(s) were in flight`;
+    console.warn(`[pi-phoenix] ${summary}`);
+    this.auditSession("lease-stale", summary, {
+      key: lease.holder,
+      inFlightTools: holder.inFlightTools,
+      expiresAt: lease.expiresAt,
+    });
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    if (main === undefined) return;
+    const text = [
+      `⚠️ ${summary}.`,
+      `That session is blocked on a tool call, not idle, so the supervisor will not reclaim it.`,
+      `Its tools may still write to the staging slot while the lease is expired; the operator lever is \`subagent_lease_break\` once the call is known dead.`,
+    ].join("\n");
+    const origin: MessageOrigin = { source: "system", reason: "lease-stale" };
+    await this.harness
+      .commit(async (tx) => {
+        await main.admit(tx, {
+          type: "input",
+          content: withOriginMarker(text, origin),
+          requestId: `lease-stale:${alarmId}`,
+          entry: originEntry(origin),
+          whenBusy: "followUp",
+        });
+      }, BACKGROUND_CONTEXT)
+      .catch((error: unknown) => {
+        console.error("[pi-phoenix] Could not raise the lease alarm:", error);
+      });
+  }
+
+  /**
+   * Ask an idle-but-running session what it is doing. Delivered as a durable admission (a stable
+   * request id per attempt, so a replay cannot duplicate it) rather than a steer: the session looks
+   * idle precisely because no turn is in flight.
+   *
+   * The nudge carries a system origin (#126 review P2). Without it the model saw a plain owner turn
+   * — the exact forgery #76's `originEntry` exists to prevent, from the one component that can wake a
+   * session on its own. The attempt number is read *and* incremented inside one commit, so two
+   * overlapping ticks cannot deliver one nudge and count two.
+   */
+  async nudgeSession(key: string, nowMs: number, idleMs: number): Promise<boolean> {
+    const record = await this.get(key);
+    if (record === undefined || record.state !== "running") return false;
+    const conversation = await this.harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
+    if (conversation === undefined) return false;
+    const attempt = (record.nudges ?? 0) + 1;
+    const origin: MessageOrigin = { source: "system", reason: "session-supervisor" };
+    try {
+      await conversation.submit(
+        {
+          type: "input",
+          content: withOriginMarker(nudgeText(idleMs), origin),
+          requestId: `nudge:${key}:${String(attempt)}`,
+          entry: originEntry(origin),
+          whenBusy: "followUp",
+        },
+        BACKGROUND_CONTEXT,
+      );
+    } catch (error) {
+      console.warn(
+        `[pi-phoenix] Nudge of ${key} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
+    const counted = await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[key];
+      if (current === undefined || current.state !== "running") return false;
+      current.nudges = attempt;
+      current.lastNudgedAt = nowMs;
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!counted) return false;
+    this.auditSession("nudge", `Nudged ${key}: idle ${formatIdleDuration(idleMs)}`, {
+      key,
+      attempt,
+      idleMs,
+    });
+    return true;
+  }
+
+  /**
+   * Reclaim a wedged session (#126). The state becomes `failed` **and the report goes out in the
+   * same commit**: a session has no way to speak once its run is gone, so a reclaim that only flips
+   * the row turns a silent hang into a silent kill (finding a).
+   *
+   * It also **aborts the run**, not just the task (#126 review P0-2). `close()` has always done
+   * both; the reclaim did only `abortTask`, which neutralises the `phoenix.subagent` task while the
+   * conversation run keeps burning tokens, keeps calling tools against the staging slot after the
+   * lease was released, and keeps bumping a counter nobody watches. A false reclaim was therefore
+   * strictly worse than the hang it replaced: a silent kill *plus* an orphan.
+   */
+  async reclaimSession(key: string, nowMs: number, reason: string): Promise<boolean> {
+    const config = this.supervisorSettings();
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    const record = await this.get(key);
+    if (record === undefined || record.state !== "running") return false;
+    const taskId = record.taskId;
+    const conversation = await this.harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
+    // Read outside the commit: a harness read inside a commit waits for that commit's own line.
+    const stillRunning = await this.liveRunKeys(await this.readAll());
+    if (stillRunning.has(key)) return false;
+    const reclaimed = await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[key];
+      // Re-read inside the commit: the decision came from a snapshot taken before this pass, and the
+      // session may have settled, started a tool call, or come back to life since (#126 review P1-3).
+      if (current === undefined || current.state !== "running") return false;
+      if (sessionInFlightTools(current) > 0) return false;
+      if (nowMs - sessionActivityAt(current) < config.idleReclaimMs) return false;
+      if (current.taskId !== null) {
+        await admitReport(
+          tx,
+          main,
+          {
+            id: `${key}:task:${current.taskId}:reclaim`,
+            key,
+            status: "failed",
+            summary: `Stopped: ${reason}`,
+            createdAt: nowMs,
+            deliveredAt: null,
+          },
+          nowMs,
+        );
+      }
+      current.state = "failed";
+      current.lastError = reason;
+      current.inFlightTools = 0;
+      current.updatedAt = nowMs;
+      normalizeSessionPhase(current);
+      releaseLease(await tx.doc(SessionLeaseDoc), key);
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!reclaimed) return false;
+    // Then stop the work itself. Both halves are needed and they are not interchangeable:
+    // `abortTask` settles the task (its abort handler sees the row is no longer active and only
+    // releases the lease), `conversation.abort({background: true})` withdraws queued inputs — the
+    // nudge we just delivered, if any — and aborts live non-background work of the conversation.
+    // The task is `background: true`, which is why it needs the explicit `abortTask` as well.
+    if (taskId !== null) {
+      await this.harness
+        .abortTask(Number(taskId) as TaskId, BACKGROUND_CONTEXT)
+        .catch(() => undefined);
+    }
+    await conversation?.abort(BACKGROUND_CONTEXT, { background: true }).catch((error: unknown) => {
+      console.error(`[pi-phoenix] Could not abort the run of reclaimed ${key}:`, error);
+    });
+    this.auditSession("reclaim", `Reclaimed ${key}: ${reason}`, {
+      key,
+      reason,
+      turns: record.turns,
+      usedTokens: record.usedTokens,
+      costUsd: record.costUsd,
+    });
+    return true;
+  }
+
+  /**
+   * Boot sweep (#126): a session persisted as `running`/`waiting` when the process starts, whose
+   * durable task can no longer progress, will never be settled by anything — mark it and say so.
+   *
+   * The premise this used to encode was wrong, and it cost accounting on every restart with an
+   * in-flight session (#126 review P0-1). A pi-durable task is **durable**: `harness.resume()`
+   * continues the run the last process left unfinished, that run finishes, and its `afterRun` then
+   * finds the row already `failed` — so the settlement is skipped, `turns`/tokens/cost stay frozen,
+   * and the row reports "interrupted by restart" instead of its real outcome. The sweep therefore
+   * decides on **live task state**, not on the absence of a driver: a row whose task is
+   * `pending`/`running`/`waiting`/`sleeping`/`completing` can still be resumed or finalised, and
+   * sweeping it destroys work. Only `terminal` and `missing` are proof that nothing will ever settle
+   * the row. A row that is merely ambiguous (task parked, run gone) is caught by the tick at T1/T2,
+   * which nudges first, aborts the run properly, and admits the same report.
+   *
+   * Each swept row keeps its accounting (`turns`, tokens, cost) and its `lastSummary` — only the
+   * claim changes — and gets the report a settle would have delivered, because a reclaim that stays
+   * silent is worse than the hang it replaces (#126 finding a, `admitReport`). The lease is released
+   * only for rows this pass actually swept.
+   *
+   * Idempotent, and gated by `sessions.supervisor.enabled`: an operator who turns the supervisor off
+   * (the obvious escape hatch after a false reclaim) must not still get rows flipped at every boot.
+   */
+  async sweepOrphanedSessions(
+    reason = "interrupted by restart",
+  ): Promise<{ swept: string[]; reports: number }> {
+    if (!this.supervisorSettings().enabled) return { swept: [], reports: 0 };
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    const active = Object.values(await this.readAll()).filter((record) => isActive(record.state));
+    const kept: string[] = [];
+    const orphaned: string[] = [];
+    for (const record of active) {
+      if (taskMayResume(await this.taskStatusOf(record))) kept.push(record.key);
+      else orphaned.push(record.key);
+    }
+    const swept: string[] = [];
+    let reports = 0;
+    for (const key of orphaned) {
+      // One commit per row: an admission writes before the record does, and a commit may not read a
+      // table after its first write — so the admit has to be the first write of its own commit.
+      const sweptThisRow = await this.harness.commit(async (tx) => {
+        const doc = await tx.doc(SessionsDoc);
+        const record = doc.sessions[key];
+        // Re-read inside the commit: another boot phase may already have settled the row.
+        if (record === undefined || !isActive(record.state)) return false;
+        const previous = record.state;
+        const now = this.clock();
+        // A session driven by a durable task would have settled; only those ever admit a report.
+        if (record.taskId !== null) {
+          await admitReport(
+            tx,
+            main,
+            {
+              id: `${record.key}:task:${record.taskId}:sweep`,
+              key: record.key,
+              status: "failed",
+              summary: `Stopped: ${reason} while ${previous}`,
+              createdAt: now,
+              deliveredAt: null,
+            },
+            now,
+          );
+          reports += 1;
+        }
+        record.state = "failed";
+        normalizeSessionPhase(record);
+        record.lastError = `${reason} while ${previous}`;
+        record.inFlightTools = 0;
+        record.updatedAt = now;
+        releaseLease(await tx.doc(SessionLeaseDoc), record.key);
+        return true;
+      }, BACKGROUND_CONTEXT);
+      if (sweptThisRow) swept.push(key);
+    }
+    if (swept.length > 0) {
+      console.log(
+        `[pi-phoenix] Swept ${String(swept.length)} orphaned session(s) as ${reason}: ${swept.join(", ")}`,
+      );
+    }
+    // Nothing is executing yet at boot, so a kept row cannot have a tool in flight: clear the
+    // counter a crashed process may have left behind. Otherwise one leaked increment exempts that
+    // session from the supervisor forever (#130 re-review of P1-4).
+    if (kept.length > 0) {
+      await this.harness.commit(async (tx) => {
+        const sessions = await tx.doc(SessionsDoc);
+        for (const key of kept) {
+          const record = sessions.sessions[key];
+          if (record !== undefined && record.inFlightTools !== 0) record.inFlightTools = 0;
+        }
+        return undefined;
+      }, BACKGROUND_CONTEXT);
+    }
+    if (kept.length > 0) {
+      console.log(
+        `[pi-phoenix] Kept ${String(kept.length)} session(s) whose durable task can still resume: ${kept.join(", ")}`,
+      );
+    }
+    return { swept, reports };
+  }
+
+  /**
+   * The durable task status behind a row, or `missing` — never throws, because a boot phase must not
+   * fail over a diagnostic.
+   */
+  private async taskStatusOf(record: SessionRecord): Promise<DurableTaskStatus> {
+    if (record.taskId === null) return "missing";
+    const task = await this.harness
+      .getTask(Number(record.taskId) as TaskId, BACKGROUND_CONTEXT)
+      .catch(() => undefined);
+    return task === undefined ? "missing" : task.state.status;
+  }
+
   async ensureMain(conversationId: ConversationId): Promise<SessionRecord> {
     const existing = await this.get(MAIN_SESSION_KEY);
     if (existing !== undefined) return existing;
@@ -538,6 +1233,8 @@ export class SessionManager {
       costUsd: 0,
       costKnown: true,
       turns: 0,
+      lastActivityAt: now,
+      inFlightTools: 0,
     };
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
@@ -602,6 +1299,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[key] = record;
       return record;
@@ -663,6 +1362,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[key] = record;
       return record;
@@ -689,7 +1390,25 @@ export class SessionManager {
     }, BACKGROUND_CONTEXT);
   }
 
-  async steer(key: string, message: string): Promise<SessionActionResult> {
+  /**
+   * Send a steering message into a session's conversation.
+   *
+   * `fromConversationId` is the caller, and it decides the provenance (#128 review P0). Before this,
+   * `steer` submitted a plain `{type: "input"}` with no entry, and the harness then appends a
+   * `UserEntry` — byte-for-byte what the owner typing looks like. A child could therefore steer a
+   * sibling or a browser chat with owner-voiced text, which is the one thing #128 promised could not
+   * happen. The owner conversation still steers as itself (that *is* an owner turn); anything else is
+   * stamped as a subagent message, and a caller that is not a registered session is refused.
+   *
+   * It also refuses a session that is not active instead of silently *starting* it: `whenBusy: "steer"`
+   * on an idle conversation places an ordinary input and runs it, which is not steering and is what
+   * `session_send` is for.
+   */
+  async steer(
+    key: string,
+    message: string,
+    fromConversationId?: ConversationId,
+  ): Promise<SessionActionResult> {
     if (parseSessionKey(key) === undefined) {
       return {
         ok: false,
@@ -701,12 +1420,43 @@ export class SessionManager {
     }
     const conversation = await this.conversationFor(key);
     if (conversation === undefined) return { ok: false, error: `Unknown session "${key}".` };
+    const target = await this.get(key);
+    const fromKey =
+      fromConversationId === undefined
+        ? null
+        : await this.sessionKeyForConversation(fromConversationId);
+    const isOwnerTurn =
+      fromConversationId === undefined || fromConversationId === ROOT_CONVERSATION_ID;
+    if (!isOwnerTurn && fromKey === null) {
+      return {
+        ok: false,
+        error: "This conversation is not a registered session, so it cannot steer another one.",
+      };
+    }
+    // A session may only steer a session that is *running*; waking an idle one is `session_send`'s
+    // job, and `whenBusy: "steer"` on an idle conversation would place an ordinary input and run it.
+    // The owner keeps the old behaviour: `/agent <key> <message>` is an intentional wake.
+    if (!isOwnerTurn && (target === undefined || !isActive(target.state))) {
+      return {
+        ok: false,
+        error: `Session "${key}" is not running (${target?.state ?? "unknown"}). Use session_send to leave it a message instead.`,
+      };
+    }
+    const origin: MessageOrigin = isOwnerTurn
+      ? { source: "browser" }
+      : { source: "subagent", sessionKey: fromKey ?? "agent:unknown" };
     try {
       await conversation.submit(
         {
           type: "input",
-          content: message.trim(),
+          content: isOwnerTurn
+            ? message.trim()
+            : withOriginMarker(
+                `Steer from ${fromKey ?? "another session"}:\n${message.trim()}`,
+                origin,
+              ),
           requestId: `steer:${key}:${String(Date.now())}`,
+          ...(isOwnerTurn ? {} : { entry: originEntry(origin) }),
           whenBusy: "steer",
         },
         BACKGROUND_CONTEXT,
@@ -779,6 +1529,8 @@ export class SessionManager {
         costUsd: 0,
         costKnown: true,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
       };
       doc.sessions[WORKER_SESSION_KEY] = record;
       return record;
@@ -821,6 +1573,11 @@ export class SessionManager {
         usdBudget: input.usdBudget ?? null,
         maxTurns: input.maxTurns ?? null,
         turns: 0,
+        lastActivityAt: now,
+        inFlightTools: 0,
+        // A reused worker starts a new task: nothing about the previous idle stretch applies.
+        nudges: 0,
+        lastNudgedAt: null,
         lastSummary: null,
         lastError: null,
         updatedAt: now,

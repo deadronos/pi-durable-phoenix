@@ -71,6 +71,7 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
+  type SessionSupervisorConfig,
   SessionsDoc,
   textOf,
   thinkingOf,
@@ -98,6 +99,7 @@ import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
+import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
 import { type ChatSessionInput, createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
@@ -196,7 +198,10 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
-  sessions(): Promise<SessionRecord[]>;
+  /** Session rows, each annotated with `liveRun` when a run is in progress (#126). */
+  sessions(): Promise<(SessionRecord & { liveRun?: boolean })[]>;
+  /** The supervisor policy in force, hot-reloaded (#126). */
+  supervisorConfig(): SessionSupervisorConfig;
   createChatSession(input?: ChatSessionInput): Promise<SessionRecord>;
   enqueueControlUiPrompt(request: ControlUiPromptRequest): Promise<ControlUiPromptResult>;
   spawnSubagent(input: {
@@ -218,12 +223,43 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   }): Promise<SessionRecord>;
   leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
   breakLease(reason?: string): Promise<{ released: string | null }>;
-  steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  steerSession(
+    key: string,
+    message: string,
+    fromConversationId?: ConversationId,
+  ): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * The object handed to the session tools. Exposed because the tools reach the manager through
+   * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
+   * conversation id was dropped — the bug the #130 re-review found.
+   */
+  sessionTools: PhoenixSessionsApi;
   closeSession(
     key: string,
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  /** Send a message from one session to another (#128). */
+  sendSessionMessage(input: {
+    fromConversationId: ConversationId;
+    to: string;
+    body: string;
+    replyWithinMs?: number;
+  }): ReturnType<SessionManager["sendMessage"]>;
+  /** Read a session's inbox (#128). */
+  readSessionInbox(input: {
+    conversationId: ConversationId;
+    since?: number;
+    markRead?: boolean;
+  }): ReturnType<SessionManager["readInbox"]>;
+  /** Run one supervisor pass with an explicit clock (#126); used by tests and the timer. */
+  supervisorTick(nowMs?: number): Promise<{ nudged: string[]; reclaimed: string[] }>;
+  /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
+  sweepOrphanedSessions(): Promise<{ swept: string[]; reports: number }>;
+  /** Reclaim one wedged session: state, report, task abort and run abort in one pass (#126). */
+  reclaimSession(key: string, nowMs: number, reason: string): Promise<boolean>;
+  /** Activity bookkeeping for the session owning a conversation (#126). */
+  noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
   toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
   toolUsage(): Promise<string | null>;
@@ -539,6 +575,11 @@ export async function createPhoenixRuntime(
   });
 
   const skillsExtension = createSkillsExtension(getSkillManager);
+  // Session liveness (#126): bound to the SessionManager once it exists, like `sessionsProxy`.
+  let sessionActivityRef: SessionActivityApi | undefined;
+  const sessionActivityExtension = createSessionActivityExtension({
+    api: () => sessionActivityRef,
+  });
 
   let codemodeSandbox: CodemodeSandbox | undefined;
   const extraExtensions: Extension[] = [
@@ -551,6 +592,7 @@ export async function createPhoenixRuntime(
     untrusted.extension,
     toolSearchExt,
     approvalExt,
+    sessionActivityExtension,
   ];
   if (initialBehavior.codemode?.enabled) {
     const mb = initialBehavior.codemode.memoryLimitMb ?? 256;
@@ -583,10 +625,20 @@ export async function createPhoenixRuntime(
       sessionManagerRef === undefined
         ? { plan: { archive: [], delete: [], protected: [] }, applied: false }
         : sessionManagerRef.pruneSessions(pruneOptions),
-    steer: async (key, message) =>
+    // The caller's conversation must survive this hop: dropping it made every steer look like an
+    // owner turn, which is the forgery the #128 review found (#130 re-review).
+    steer: async (key, message, fromConversationId) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.steer(key, message),
+        : sessionManagerRef.steer(key, message, fromConversationId),
+    sendMessage: async (input) =>
+      sessionManagerRef === undefined
+        ? { ok: false, error: "Sessions are not ready yet." }
+        : sessionManagerRef.sendMessage(input),
+    readInbox: async (input) =>
+      sessionManagerRef === undefined
+        ? { key: null, messages: [] }
+        : sessionManagerRef.readInbox(input),
     close: async (key, closeOptions) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -722,6 +774,9 @@ export async function createPhoenixRuntime(
       modelId: initialBehavior.model.modelId,
     },
     stagingDir: config.stagingDir,
+    ...(options.now === undefined ? {} : { now: options.now }),
+    supervisor: () => configStore.get().sessions?.supervisor,
+    auditPath: join(config.dataDir, "deploy-history.jsonl"),
     retention: () => {
       const retention = configStore.get().sessions?.retention;
       if (retention === undefined) return DEFAULT_SESSION_RETENTION;
@@ -734,6 +789,10 @@ export async function createPhoenixRuntime(
     },
   });
   sessionManagerRef = sessionManager;
+  sessionActivityRef = {
+    noteTool: async (conversationId, delta) => sessionManager.noteActivity(conversationId, delta),
+    noteMessage: async (conversationId) => sessionManager.noteActivity(conversationId),
+  };
   const root = await harness.root(BACKGROUND_CONTEXT, {
     agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
   });
@@ -756,6 +815,10 @@ export async function createPhoenixRuntime(
 
   await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
   await sessionManager.normalizePhases();
+  // #126: anything still busy belongs to a process that is gone — say so before it is forgotten.
+  await sessionManager.sweepOrphanedSessions().catch((error: unknown) => {
+    console.error("[pi-phoenix] Session boot sweep failed:", error);
+  });
   await sessionManager.recoverReports();
   // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
   const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
@@ -784,6 +847,7 @@ export async function createPhoenixRuntime(
 
   let heartbeatTimer: NodeJS.Timeout | undefined;
   let backupTimer: NodeJS.Timeout | undefined;
+  let supervisorTimer: NodeJS.Timeout | undefined;
 
   const getUsage = async (): Promise<UsageSnapshot> => {
     const [usage, inspection] = await Promise.all([
@@ -884,6 +948,10 @@ export async function createPhoenixRuntime(
     if (backupTimer !== undefined) {
       clearInterval(backupTimer);
       backupTimer = undefined;
+    }
+    if (supervisorTimer !== undefined) {
+      clearInterval(supervisorTimer);
+      supervisorTimer = undefined;
     }
   };
 
@@ -1115,8 +1183,18 @@ export async function createPhoenixRuntime(
 
     getUsage,
 
-    sessions() {
-      return sessionManager.list();
+    async sessions() {
+      // `liveRun` is the evidence the record cannot carry on its own (#126): a session whose stream
+      // is live is working even though no hook has fired for minutes.
+      const [records, live] = await Promise.all([
+        sessionManager.list(),
+        sessionManager.liveSessions(),
+      ]);
+      return records.map((record) => ({ ...record, liveRun: live.has(record.key) }));
+    },
+
+    supervisorConfig() {
+      return sessionManager.supervisorSettings();
     },
 
     createChatSession(input) {
@@ -1198,9 +1276,16 @@ export async function createPhoenixRuntime(
       return sessionManager.breakLease(reason);
     },
 
-    steerSession(key, message) {
-      return sessionManager.steer(key, message);
+    steerSession(key, message, fromConversationId) {
+      return sessionManager.steer(key, message, fromConversationId);
     },
+
+    /**
+     * The object handed to the session tools. Exposed because the tools reach the manager through
+     * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
+     * conversation id was dropped, which is exactly the bug the #130 re-review found.
+     */
+    sessionTools: sessionsProxy,
 
     closeSession(key, closeOptions) {
       return sessionManager.close(key, closeOptions);
@@ -1208,6 +1293,30 @@ export async function createPhoenixRuntime(
 
     pruneSessions(pruneOptions) {
       return sessionManager.pruneSessions(pruneOptions);
+    },
+
+    sendSessionMessage(input) {
+      return sessionManager.sendMessage(input);
+    },
+
+    readSessionInbox(input) {
+      return sessionManager.readInbox(input);
+    },
+
+    supervisorTick(nowMs) {
+      return sessionManager.supervisorTick(nowMs);
+    },
+
+    sweepOrphanedSessions() {
+      return sessionManager.sweepOrphanedSessions();
+    },
+
+    reclaimSession(key, nowMs, reason) {
+      return sessionManager.reclaimSession(key, nowMs, reason);
+    },
+
+    noteSessionActivity(conversationId, delta) {
+      return sessionManager.noteActivity(conversationId, delta ?? 0);
     },
 
     thinking() {
@@ -1396,6 +1505,18 @@ export async function createPhoenixRuntime(
         void flushToolUsage().catch(() => undefined);
       }, 60_000);
       backupTimer.unref();
+      // #126: a map scan per interval that writes only when it acts. The interval is read at boot
+      // (the thresholds T1/T2 are hot-reloaded on every tick); the loop is deliberately not a durable
+      // task because a task phase cannot commit, and every supervisor action is a commit.
+      const supervisor = sessionManager.supervisorSettings();
+      if (supervisor.enabled) {
+        supervisorTimer = setInterval(() => {
+          void sessionManager.supervisorTick().catch((error: unknown) => {
+            console.error("[pi-phoenix] Session supervisor tick failed:", error);
+          });
+        }, supervisor.intervalMs);
+        supervisorTimer.unref();
+      }
     },
 
     stopHeartbeat,

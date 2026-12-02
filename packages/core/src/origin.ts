@@ -43,10 +43,24 @@ export function formatOriginMarker(origin: MessageOrigin): string {
 }
 
 const MARKER_PATTERN = /^\[from [^\]\n]{1,120}\]/;
+/** A marker opening at the start of *any* line of a body, which is how a forged one arrives (#128). */
+const ANY_LINE_MARKER = /^([^\S\n]*)\[from /gm;
 
 /** Remove a leading marker. The Control UI renders its own source badge, so it must not show both. */
 export function stripOriginMarker(text: string): string {
   return text.replace(MARKER_PATTERN, "").trimStart();
+}
+
+/**
+ * Neutralise marker-shaped text anywhere a body could carry it (#128 review P1-3).
+ *
+ * `withOriginMarker` only strips the *first* marker of the whole string, and `sendMessage` prefixes
+ * `✉️ Message from …` before stamping — so a body could bring its own `[from user:owner via telegram]`
+ * on a later line and the model would read two provenance claims, one of them forged. The text is
+ * the model's only provenance signal, so the body's markers are defanged, not trusted.
+ */
+export function neutralizeOriginMarkers(text: string): string {
+  return text.replaceAll(ANY_LINE_MARKER, (_match, indent: string) => `${indent}[from·`);
 }
 
 /** Prefix the model-facing text, idempotently: an existing marker is replaced, never stacked. */

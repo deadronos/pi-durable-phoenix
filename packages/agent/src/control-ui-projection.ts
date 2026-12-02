@@ -36,6 +36,7 @@ import {
   redactText,
   type SessionRecord,
   SessionsDoc,
+  sessionIsWedged,
   textOf,
   stripOriginMarker,
 } from "@pi-phoenix/core";
@@ -73,7 +74,17 @@ export function findPublicSession(
   return records.find((record) => publicSessionKey(record.key) === key);
 }
 
-export function projectControlUiSessions(records: readonly SessionRecord[]): ControlUiSession[] {
+/**
+ * `wedged` comes from the supervisor's own predicate (#126 review P2): a projection-local 15-minute
+ * constant could disagree with the configured T2, and it ignored `kind` — so a `steer` (which sets any
+ * row `running`) left `main` permanently "wedged" on the surface that has to be trustworthy. `live`
+ * carries the sessions with a run in progress, which a record cannot know on its own.
+ */
+export function projectControlUiSessions(
+  records: readonly SessionRecord[],
+  now: number = Date.now(),
+  live: ReadonlySet<string> = new Set<string>(),
+): ControlUiSession[] {
   return records.map((record) => ({
     key: publicSessionKey(record.key),
     parentKey: record.parentKey === null ? null : publicSessionKey(record.parentKey),
@@ -100,6 +111,10 @@ export function projectControlUiSessions(records: readonly SessionRecord[]): Con
     budgetTokens: record.budgetTokens,
     usdBudget: record.usdBudget,
     maxTurns: record.maxTurns,
+    lastActivityAt: record.lastActivityAt ?? record.updatedAt,
+    inFlightTools: record.inFlightTools ?? 0,
+    nudges: record.nudges ?? 0,
+    wedged: sessionIsWedged({ ...record, liveRun: live.has(record.key) }, now),
   }));
 }
 
@@ -246,8 +261,9 @@ export type ControlUiEventSink = {
 function buildSnapshot(
   records: readonly SessionRecord[],
   main: { usage?: UsageState; live?: LiveState; model?: SessionRecord["model"] },
+  liveSessions: ReadonlySet<string> = new Set<string>(),
 ): ControlUiSessionSnapshot {
-  const result = projectControlUiSessions(records);
+  const result = projectControlUiSessions(records, Date.now(), liveSessions);
   const row = result.find((record) => record.key === MAIN_SESSION_KEY);
   if (row !== undefined) {
     if (main.model !== undefined) {
@@ -299,13 +315,14 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
     },
 
     async controlUiSnapshot(): Promise<ControlUiSessionSnapshot> {
-      const [records, usage, live, agent] = await Promise.all([
+      const [records, usage, live, agent, liveKeys] = await Promise.all([
         sessions.list(),
         harness.snapshot(UsageDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
         harness.snapshot(LiveDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
         harness.snapshot(AgentDoc, ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT),
+        sessions.liveSessions(),
       ]);
-      return buildSnapshot(records, { usage, live, model: agent?.model });
+      return buildSnapshot(records, { usage, live, model: agent?.model }, liveKeys);
     },
 
     async controlUiSessionConversationId(key: string): Promise<ConversationId | undefined> {
@@ -367,12 +384,16 @@ export function createControlUiProjection(harness: Harness, sessions: SessionMan
         }
         emit({
           type: "snapshot",
-          data: buildSnapshot(records, {
-            usage: main?.docs["pi.usage"] as UsageState | undefined,
-            live: main?.docs["pi.live"] as LiveState | undefined,
-            model: (main?.docs["pi.agent"] as { model?: SessionRecord["model"] } | undefined)
-              ?.model,
-          }),
+          data: buildSnapshot(
+            records,
+            {
+              usage: main?.docs["pi.usage"] as UsageState | undefined,
+              live: main?.docs["pi.live"] as LiveState | undefined,
+              model: (main?.docs["pi.agent"] as { model?: SessionRecord["model"] } | undefined)
+                ?.model,
+            },
+            await sessions.liveSessions(),
+          ),
         });
         if (key === undefined || selection === undefined) return;
         const view = selection;

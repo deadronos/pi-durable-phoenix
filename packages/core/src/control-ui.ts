@@ -38,6 +38,12 @@ export type ControlUiSession = {
   budgetTokens: number | null;
   usdBudget: number | null;
   maxTurns: number | null;
+  /** Liveness (#126): what the supervisor decides on, exposed so the dashboard can show it. */
+  lastActivityAt: number;
+  inFlightTools: number;
+  nudges: number;
+  /** True when a running session has been idle past the reclaim window with no tool in flight. */
+  wedged: boolean;
 };
 
 export type ControlUiTranscriptEntry = {

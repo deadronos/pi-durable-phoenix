@@ -39,6 +39,9 @@ describe("Slot Preflight Regression (#16)", () => {
     // source compiles in CI but breaks `pnpm -r typecheck` inside a slot, which is where preflight
     // runs (#63).
     const slotPackages = new Set(["core", "channel-telegram", "agent"]);
+    // `../../src/...` from `test/fixtures/` stays inside this package; only a *package* that is
+    // absent from a slot breaks the slot typecheck.
+    const intraPackage = new Set(["src", "test"]);
     const offenders: string[] = [];
     for (const pkg of slotPackages) {
       const testDir = join(repoRoot, "packages", pkg, "test");
@@ -59,7 +62,11 @@ describe("Slot Preflight Regression (#16)", () => {
           const relative = /^\.\.\/\.\.\/([^/]+)\//.exec(target)?.[1];
           const workspace = /^@pi-phoenix\/([^/"]+)/.exec(target)?.[1];
           const cross = relative ?? workspace;
-          if (cross !== undefined && !slotPackages.has(cross)) {
+          if (
+            cross !== undefined &&
+            !slotPackages.has(cross) &&
+            !(relative !== undefined && intraPackage.has(cross))
+          ) {
             offenders.push(`packages/${pkg}/test/${entry} -> ${target}`);
           }
         }

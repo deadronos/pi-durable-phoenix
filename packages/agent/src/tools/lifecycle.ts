@@ -3,16 +3,25 @@ import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import type { Context } from "@earendil-works/chord/context";
 import {
+  type ConversationId,
   defineExtension,
   defineTool,
   hook,
   ROOT_CONVERSATION_ID,
   section,
+  type Tx,
+  type ToolExecutionApi,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import { bool, int, num, obj, opt, str } from "@earendil-works/pi-schema";
-import type { SessionRecord } from "@pi-phoenix/core";
+import {
+  type SessionMessage,
+  SessionMessagesDoc,
+  type SessionRecord,
+  SessionsDoc,
+} from "@pi-phoenix/core";
 import {
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -36,6 +45,15 @@ import {
 } from "@pi-phoenix/core";
 
 const execFileAsync = promisify(execFile);
+
+/** Where a tool commits its own session bookkeeping (see `SessionIo` in `sessions.ts`). */
+export type SessionIo = {
+  commit: <T>(change: (tx: Tx) => T | Promise<T>) => Promise<T>;
+  snapshotSessions: () => Promise<Record<string, SessionRecord>>;
+  snapshotMessages: () => Promise<
+    { messages: Record<string, SessionMessage>; nextSeq: number } | undefined
+  >;
+};
 
 /** Minimal session surface the lifecycle tools need (implemented by `SessionManager`). */
 export interface PhoenixSessionsApi {
@@ -61,7 +79,42 @@ export interface PhoenixSessionsApi {
     plan: { archive: string[]; delete: string[]; protected: string[] };
     applied: boolean;
   }>;
-  steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  steer(
+    key: string,
+    message: string,
+    fromConversationId?: ConversationId,
+  ): Promise<{ ok: boolean; error?: string }>;
+  /** Send a durable message from the caller's session to another (#128). */
+  sendMessage(
+    input: {
+      fromConversationId: ConversationId;
+      to: string;
+      body: string;
+      replyWithinMs?: number;
+    },
+    io?: SessionIo,
+  ): Promise<
+    | { ok: true; id: string; to: string; hops: number; reply: string | null }
+    | { ok: false; error: string }
+  >;
+  /** Read messages addressed to the caller's session (#128). */
+  readInbox(
+    input: {
+      conversationId: ConversationId;
+      since?: number;
+    },
+    io?: SessionIo,
+  ): Promise<{
+    key: string | null;
+    messages: {
+      id: string;
+      from: string;
+      to: string;
+      body: string;
+      hops: number;
+      createdAt: number;
+    }[];
+  }>;
   close(key: string, options?: { reason?: string }): Promise<{ ok: boolean; error?: string }>;
 }
 
@@ -193,6 +246,21 @@ export function syncLiveToStaging(liveDir: string, stagingDir: string): { copied
   }
 
   return { copied };
+}
+
+/**
+ * Bind session bookkeeping to the calling tool's own task. A tool may not use `harness.commit`
+ * (it runs inside its call's task), so `session_send`/`session_inbox` commit through `api`.
+ */
+function sessionIo(
+  api: Pick<ToolExecutionApi, "commit" | "snapshot">,
+  context: Context,
+): SessionIo {
+  return {
+    commit: (change) => api.commit(change, context),
+    snapshotSessions: async () => (await api.snapshot(SessionsDoc, context))?.sessions ?? {},
+    snapshotMessages: async () => api.snapshot(SessionMessagesDoc, context),
+  };
 }
 
 export function createPhoenixExtension(options: PhoenixExtensionOptions) {
@@ -510,16 +578,18 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const subagentSteer = defineTool({
     name: "subagent_steer",
     description:
-      "Send a steering message into a running subagent session (whenBusy: steer). Fails if the session is not running or is unknown.",
+      "Correct a running subagent session (whenBusy: steer). Fails if the session is idle, unknown or not addressable from here; use session_send to leave a message for an idle session instead. A steering message from a child arrives attributed to that child, never as owner input.",
     parameters: obj({
       key: str({ description: "Session key, e.g. agent:main:subagent-worker." }),
       message: str({ description: "What the subagent should do differently." }),
     }),
-    execute: async (args) => {
+    execute: async (args, api) => {
       if (sessionsApi === undefined) {
         return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
       }
-      const result = await sessionsApi.steer(args.key.trim(), args.message);
+      // The caller's conversation decides the provenance (#128 review P0): a child may steer a
+      // sibling, but its words arrive as a subagent message, never as an unmarked owner turn.
+      const result = await sessionsApi.steer(args.key.trim(), args.message, api.conversationId);
       return {
         output: [
           {
@@ -530,6 +600,118 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           },
         ],
         isError: !result.ok,
+      };
+    },
+  });
+
+  const sessionSend = defineTool({
+    name: "session_send",
+    description:
+      'Send a durable message to another session from inside a run: "parent", "main", or a sibling (same parent) session key. Delivered as an admission into the target conversation, stamped as a subagent message and fenced as untrusted text, so it can never appear as owner input. Rate-limited (3 per minute), hop-limited (3), budgeted (20 messages), bounded (4000 chars). replyWithinMs waits at most 60 s and returns "no reply yet" instead of blocking.',
+    parameters: obj({
+      to: str({
+        description:
+          '"parent", "main", or a sibling session key (same parent) from phoenix_sessions.',
+      }),
+      message: str({ description: "What to say. Max 4000 chars; put long content in a file." }),
+      replyWithinMs: opt(
+        int({
+          description:
+            "Wait up to this long for a reply (capped at 60000). A timeout is a normal result, not an error.",
+          minimum: 0,
+          maximum: 60_000,
+        }),
+      ),
+    }),
+    execute: async (args, api, context) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const result = await sessionsApi.sendMessage(
+        {
+          fromConversationId: api.conversationId,
+          to: args.to,
+          body: args.message,
+          ...(args.replyWithinMs === undefined ? {} : { replyWithinMs: args.replyWithinMs }),
+        },
+        sessionIo(api, context),
+      );
+      if (!result.ok) {
+        return { output: [{ type: "text", text: result.error }], isError: true };
+      }
+      const waited = args.replyWithinMs !== undefined && args.replyWithinMs > 0;
+      return {
+        output: [
+          {
+            type: "text",
+            text: [
+              `Sent ${result.id} to ${result.to} (hop ${String(result.hops)}/3).`,
+              waited
+                ? result.reply === null
+                  ? "No reply yet — carry on; the answer may arrive as a message later."
+                  : `Reply from ${result.to}:
+${result.reply}`
+                : "Delivery is durable; the target reads it as a subagent message.",
+            ].join("\n"),
+          },
+        ],
+      };
+    },
+  });
+
+  const sessionInbox = defineTool({
+    name: "session_inbox",
+    description:
+      "Read messages other sessions sent to this session and mark them read. Messages addressed to a session are also admitted into its conversation, so this is a catch-up view (for example after a restart), not the only way to see them.",
+    parameters: obj({
+      since: opt(
+        int({
+          description:
+            "Only messages created at or after this epoch-ms timestamp (includes read ones).",
+          minimum: 0,
+        }),
+      ),
+    }),
+    // Not replay-safe: it marks messages read, and a rerun after a crash would find them already
+    // read and return nothing — losing the content the first attempt never reported (#128 review P2-3).
+    replay: "unsafe",
+    execute: async (args, api, context) => {
+      if (sessionsApi === undefined) {
+        return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
+      }
+      const inbox = await sessionsApi.readInbox(
+        {
+          conversationId: api.conversationId,
+          ...(args.since === undefined ? {} : { since: args.since }),
+        },
+        sessionIo(api, context),
+      );
+      if (inbox.key === null) {
+        return {
+          output: [
+            {
+              type: "text",
+              text: "This conversation is not a registered session, so it has no inbox.",
+            },
+          ],
+          isError: true,
+        };
+      }
+      if (inbox.messages.length === 0) {
+        return { output: [{ type: "text", text: `No unread messages for ${inbox.key}.` }] };
+      }
+      return {
+        output: [
+          {
+            type: "text",
+            text: inbox.messages
+              .map(
+                (message) =>
+                  `— ${message.id} from ${message.from} (hop ${String(message.hops)}/3, ${new Date(message.createdAt).toISOString()}):\n${message.body}`,
+              )
+              .join("\n\n"),
+          },
+        ],
       };
     },
   });
@@ -780,6 +962,8 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       phoenixRequestRebuild,
       phoenixQueueWakeup,
       phoenixSessions,
+      sessionSend,
+      sessionInbox,
       subagentSpawn,
       subagentSteer,
       subagentClose,
@@ -801,7 +985,9 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
           if (
             role === "owner" &&
             api.conversationId !== ROOT_CONVERSATION_ID &&
-            (call.name === "phoenix_sessions" || call.name.startsWith("subagent_"))
+            (call.name === "phoenix_sessions" ||
+              call.name.startsWith("subagent_") ||
+              call.name.startsWith("session_"))
           ) {
             const users = await api.snapshot(UserConversationsDoc, context);
             if (Object.values(users?.byUserId ?? {}).includes(api.conversationId)) {
