@@ -16,7 +16,8 @@
     "fmt:check": "oxfmt --check .",
     "check": "pnpm typecheck && pnpm lint && pnpm fmt:check",
     "docs:check": "node scripts/check-agent-docs.ts",
-    "test": "node --test packages/*/test/*.test.ts"
+    "test": "node --test packages/*/test/*.test.ts",
+    "eval:decision": "KEV_EVAL=1 node --test packages/agent/test/decision-model-eval.test.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

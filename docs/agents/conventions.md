@@ -28,6 +28,9 @@
 - Place tests in `packages/<pkg>/test/*.test.ts` (or `scripts/*.test.ts` if added to the test glob).
 - Use `node:test` and `node:assert/strict`, isolating filesystem state in `mkdtempSync(join(tmpdir(), "phoenix-..."))` with `try/finally` cleanup.
 - Avoid network calls in unit tests; use `--prefer-offline` for pnpm workspace tests and local bare/init repos for git tests.
+- A test may not depend on a **live** service in the default run: gate it behind an explicit env
+  flag and give it its own `pnpm <name>:eval` script (`pnpm eval:decision` is the existing example).
+  A service that is merely slow then produces a skip with a reason, never a red suite (#160).
 - Retention tests: `planSessionPrune().protected` lists active, system-owned or explicitly kept
   sessions — a _recent_ session can be ineligible for pruning without appearing in that list, so
   assert on the action, not on membership of `protected`.
