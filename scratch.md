@@ -52,7 +52,7 @@ Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrash
 
 - [x] **#116** — `perf(storage)`: offload SQLite backups off main thread, remove duplicate `integrity_check`, fix hyphenated `stampOf()` & partial-set cleanup, add WAL/`busy_timeout`/statement caching to `memory.ts` & `delivery.ts`.
 - [x] **#117** — `perf(agent)`: key `SkillManager`/`PluginManager` ESM imports by `mtimeMs`, reject impossible cron dates (`0 0 31 2 *`), parallelize preflight/MCP/git-diff, hoist regexes & serialize `ApprovalManager.reconcile()`.
-- [ ] **#118** — `perf(watchdog)`: batch SSE log appends with `requestAnimationFrame`, replace `JSON.stringify` diffing in Sessions, cache `lastCrashLog`, tail-read audit log, fix $O(N^2)$ WebSocket framing & add gzip/ETag.
+- [x] **#118** — `perf(watchdog)`: batch SSE log appends with `requestAnimationFrame`, replace `JSON.stringify` diffing in Sessions, cache `lastCrashLog`, tail-read audit log, fix $O(N^2)$ WebSocket framing & add gzip/ETag.
 
 **Execution note:** `#116`, `#117`, and `#118` are largely disjoint and can run in parallel once Batch 3 lands.
 
@@ -64,7 +64,7 @@ Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrash
 
 Lock in stricter tooling/docs checks and pay down structural debt once active bugfixes have landed.
 
-- [ ] **#123** — `chore(ci,docs)`: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
+- [~] **#123** — `chore(ci,docs)` *(in progress)*: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
 - [ ] **#122** — `refactor(modularity)`: extract Watchdog Control UI JS/CSS into typechecked/linted assets, deduplicate Chat/Sessions control client, split `runtime.ts`, `telegram.ts`, `sessions.ts`, and `tools/lifecycle.ts`.
 
 **Execution note:** Land `#123` first so strict lint/TS checks protect the `#122` refactor.
