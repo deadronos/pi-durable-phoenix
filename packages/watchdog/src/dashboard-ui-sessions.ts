@@ -1,7 +1,7 @@
 import { CONTROL_UI_TRANSCRIPT_LIMIT } from "../../core/src/control-ui.ts";
 
 export function renderDashboardSessionsClient(): string {
-  return `      function createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv, onWedged }) {
+  return `      function createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv, onWedged, onOpenInChat }) {
         const baseUrl = "/api/control/v1";
         const pageSize = ${CONTROL_UI_TRANSCRIPT_LIMIT};
         const byId = (id) => document.getElementById(id);
@@ -16,6 +16,7 @@ export function renderDashboardSessionsClient(): string {
         const transcriptStatus = byId("session-transcript-status");
         const older = byId("session-transcript-older");
         const newer = byId("session-transcript-newer");
+        const openChat = byId("session-open-chat");
         const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
         const numberFormat = new Intl.NumberFormat();
         const costFormat = new Intl.NumberFormat(undefined, {
@@ -138,6 +139,9 @@ export function renderDashboardSessionsClient(): string {
 
         function renderDetails(item) {
           details.hidden = !item;
+          // #120: Sessions stays read-only, but a main/chat conversation can be opened in Chat.
+          // Worker and task sessions have no chat composer, so the action is hidden for them.
+          if (openChat) openChat.hidden = !item || !["main", "chat"].includes(item.kind);
           if (!item) return;
           byId("session-title").textContent = sessionName(item);
           byId("session-state").textContent = label(item.state);
@@ -438,6 +442,11 @@ export function renderDashboardSessionsClient(): string {
 
         search.addEventListener("input", renderList);
         byId("sessions-refresh").addEventListener("click", () => void refresh());
+        if (openChat) {
+          openChat.addEventListener("click", () => {
+            if (selection && typeof onOpenInChat === "function") onOpenInChat(selection.key);
+          });
+        }
         older.addEventListener("click", () => {
           const before = shownPage()?.nextBefore;
           if (before) void loadPage([...selection.history, before]);

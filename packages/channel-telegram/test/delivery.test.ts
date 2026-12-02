@@ -267,7 +267,7 @@ test("the bridge exposes skill discovery and owner-gated draft approval", async 
     role = "guest";
     await sendCommand(4, "/skill approve workflow-other");
     assert.deepEqual(approved, ["workflow-abc:deploy-recovery"]);
-    assert.match(sent[3] ?? "", /requires the `owner` role/);
+    assert.match(sent[3] ?? "", /requires the owner role/);
   } finally {
     queue.close();
     rmSync(dir, { recursive: true, force: true });

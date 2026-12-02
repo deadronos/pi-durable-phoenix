@@ -71,22 +71,45 @@ docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --bui
 
 ## Telegram Commands
 
-- `/status` — Show role, active persona, active/staging slot, generation, and model
-- `/agents` — List sessions (subagents) with state, kind, model and last summary (owner-only)
-- `/agent <session-key> <message>` — Steer a running subagent session (owner-only)
-- `/deploy` — Deploy report: recent boot/swap/rollback events plus code drift between the live slot, the image template, and `origin/main` (owner-only)
-- `/persona [name]` — List or switch active persona (`AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, `HEARTBEAT.md`); owners can create new personas
-- `/cron [list|add <sched> | <prompt>|remove <id>]` — Manage durable recurring cron jobs (owner-only)
-- `/heartbeat [on|off]` — Toggle or inspect proactive `HEARTBEAT.md` checks (owner-only)
-- `/memory [query]` — List or full-text search `MEMORY.md` and daily `memory/*.md` notes (owner-only)
-- `/plugins [reload]` — List or hot-reload Pi Durable plugins from `~/workspace/plugins` without restarting (owner-only)
-- `/skill list|search <query>|show <name>` — Discover reusable workflow skills; invocation and draft approval are owner-only
-- `/mcp [reload]` — Inspect or reconnect stdio MCP servers configured in `phoenix.config.json` (owner-only)
-- `/config` — View active hot-reloaded `phoenix.config.json` (owner-only)
-- `/roles` — List user roles (`owner`, `trusted`, `guest`) (owner-only)
-- `/allow <userId> [trusted|guest|owner]` — Grant or update user role (owner-only)
-- `/revoke <userId>` — Revoke user access (owner-only)
-- `/steer <message>` — Inject a steering message into an active run
-- `/abort` — Abort the active run
+The same table powers `/help` and the phone ☰ menu (`setMyCommands`); this list is hand-written and a
+test compares it with that table (`packages/channel-telegram/test/commands.test.ts`), so drift fails CI.
+Anything that is not a command is just a message to the agent.
+
+**Everyday**
+
+- `/start` — Greeting plus the shared status block (slot, staging, model, config health, tools, thinking, backups)
+- `/status` — Role, conversation id, persona, then the same status block as `/start`
+- `/help` — This list
 - `/compact [instructions]` — Compact conversation history
 - `/reset [handoff]` — Start a fresh context (with optional handoff note)
+- `/steer <message>` — Inject a steering message into an active run
+- `/abort` — Abort the active run
+- `/usage` — Token usage and cost so far
+
+**Deploy**
+
+- `/deploy` — Deploy report (UTC timestamps): recent boot/swap/rollback events, code drift between the live slot, the image template and `origin/main`, and every warning (owner-only)
+- `/rebuild [ref]` — Queue a host rebuild request for `ref` (default `main`). This does **not** rebuild: the host deploy broker only runs a request the owner approves on the host with `node deploy/host-deploy-broker.ts --approve <id> <digest>` (owner-only)
+
+**Data & config**
+
+- `/backup [now]` — List SQLite backup sets, or create one now (owner-only)
+- `/config` — View the active hot-reloaded `phoenix.config.json` with secrets redacted (owner-only)
+- `/roles` — List user roles (`owner`, `trusted`, `guest`) (owner-only)
+- `/allow <userId> [trusted|guest|owner]` — Grant or update a user role (owner-only)
+- `/revoke <userId>` — Revoke user access (owner-only)
+- `/persona [name]` — List or switch the active persona (`AGENTS.md`, `SOUL.md`, `USER.md`, `MEMORY.md`, `HEARTBEAT.md`); owners can create new personas
+
+**Sessions & memory**
+
+- `/agents [lease [--break] | prune [--dry-run]]` — Sessions with state, kind, model, usage, liveness and retention plan (owner-only)
+- `/agent <session-key> <message>` — Message a running subagent session (owner-only)
+- `/memory [query]` — List or full-text search `MEMORY.md` and daily `memory/*.md` notes (owner-only)
+- `/skill list|search <query>|show <name>|invoke <name> [JSON]|drafts|show-draft <id>|approve <id> [name]|reject <id>` — Reusable workflow skills; invocation and draft approval are owner-only
+
+**Integrations**
+
+- `/plugins [reload]` — List or hot-reload Pi Durable plugins from `~/workspace/plugins` without restarting (owner-only)
+- `/mcp [reload]` — Inspect or reconnect stdio MCP servers configured in `phoenix.config.json` (owner-only)
+- `/cron [list|add <sched>|<prompt>|remove <id>]` — Manage durable recurring cron jobs (owner-only)
+- `/heartbeat [on|off]` — Toggle or inspect proactive `HEARTBEAT.md` checks (owner-only)

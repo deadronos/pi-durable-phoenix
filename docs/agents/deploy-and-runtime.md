@@ -23,6 +23,13 @@ Check the reported slot and generation against the activation output. Watchdog c
 - The agent container has no Docker socket. Its bind-mounted queue `./.phoenix-broker` carries requests and results. The Watchdog supervises crashes inside the same container, where the agent user has passwordless sudo.
 - `phoenix_request_rebuild` opens a Telegram approval prompt and then queues the request. The broker's default watcher only previews requests. On the host, inspect the pending request and authorize its exact ID and digest.
 
+  `/rebuild [ref]` is the same request path from Telegram (#121): it writes `rebuild-request.json`
+  through `writeRebuildRequest()` and replies with the request id **and** the sha256 digest of the
+  bytes just written. Nothing is rebuilt yet — the broker still requires
+  `--approve <id> <digest>`, and it refuses a dirty host tree, a request older than 15 minutes, or a
+  request during the cooldown. The `/rebuild` reply says so explicitly; a command that implied the
+  rebuild had started would be wrong.
+
   ```bash
   node deploy/host-deploy-broker.ts --once
   node deploy/host-deploy-broker.ts --approve <id> <digest>
@@ -30,6 +37,10 @@ Check the reported slot and generation against the activation output. Watchdog c
 
 - The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in `hostStateDir` (the host Git metadata directory, `phoenix-broker/`) and is never written to the bind-mounted queue, so nothing inside the container can rewrite it.
 - **Compose overlays are preserved.** Every `docker compose` call gets the files from `COMPOSE_FILE` as `-f` (or `composeFiles` when called as a library), in the order compose parses them. Recreating `phoenix` with only the base file would drop the Tailscale sidecar and publish host ports again (#110). Set the same `COMPOSE_FILE` for the broker process as you use manually.
+- **The deploy report never hides a warning (#121).** `formatDeployReport()` renders every
+  `report.warnings` entry, not only the ones that happen to coincide with drift, and a tree scan
+  that stops at the 4,000-file cap is reported as `⚠️ tree scan capped at 4000 files`. Timestamps are
+  UTC by default; `/deploy` no longer hardcodes `Europe/Berlin`.
 - **Requests are bounded at 64 KiB** (`MAX_REQUEST_BYTES`): an oversized `rebuild-request.json` is recorded as `rejected` and left in place instead of being parsed.
 - Host approvals run one deploy at a time via `phoenix-broker/deploy-active`. The lock records its owner PID; a lock whose PID is gone (host crash, `SIGKILL`) is recovered automatically on the next `--approve`, and an in-progress deploy is still refused. Only a lock directory with no owner file and a fresh mtime is treated as held.
 - **Recovery is one critical section** (`deploy-active.recovery`), because two brokers recovering the same dead lock used to delete each other's fresh lock — two deploys at once. A contender that arrives mid-recovery retries instead of stealing; the stale lock is moved aside with `rename` and inspected (`deploy-active.stolen-<uuid>`, removed immediately unless it turns out to be live, in which case it is put back); ownership is verified by reading `owner.json` back; `release()` only removes a lock that still names its own PID. See `docs/agents/architecture.md` and `packages/watchdog/test/deploy-lock-race.test.ts`. If recovery ever looks wedged, `deploy-active.recovery` is safe to inspect; a lock whose recorded PID is dead is reclaimed on the next `--approve`.

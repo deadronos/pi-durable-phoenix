@@ -1,5 +1,4 @@
 import { execFile } from "node:child_process";
-import { randomBytes } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -38,12 +37,12 @@ import {
   type PersonaManager,
   type PhoenixConfigStore,
   readJsonIfExists,
-  type RebuildRequest,
   type RestartFlagPayload,
   type SlotName,
   UserConversationsDoc,
   type WakeupNotice,
   writeJsonAtomic,
+  writeRebuildRequest,
 } from "@pi-phoenix/core";
 
 const execFileAsync = promisify(execFile);
@@ -459,19 +458,15 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
         };
       }
 
-      mkdirSync(brokerDir, { recursive: true });
-      const request: RebuildRequest = {
-        id: `rebuild-${Date.now()}-${randomBytes(4).toString("hex")}`,
+      // One writer for the request file: /rebuild and phoenix_request_rebuild must produce the
+      // same digest the host broker is asked to approve (#121).
+      const { request, path: requestPath } = writeRebuildRequest(brokerDir, {
         ref,
         reason: args.reason.trim() || "Agent-requested container rebuild",
         resyncSlots: args.resyncSlots ?? true,
-        approvedByOwner: true,
-        requestedAt: Date.now(),
-        requestedFromSlot: options.slot,
-        requestedFromGeneration: options.generation,
-      };
-      const requestPath = join(brokerDir, "rebuild-request.json");
-      writeJsonAtomic(requestPath, request);
+        slot: options.slot,
+        generation: options.generation,
+      });
 
       return {
         output: [

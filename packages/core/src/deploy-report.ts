@@ -22,6 +22,8 @@ export interface TreeDiff {
   onlyA: string[];
   onlyB: string[];
   error?: string;
+  /** The walk stopped at MAX_FILES_PER_TREE, so `equal` may be optimistic (#121). */
+  truncated?: boolean;
 }
 
 export interface OriginRef {
@@ -96,11 +98,18 @@ async function runWithStdin(
   });
 }
 
-export function listFilesRecursive(root: string, prefix = ""): string[] {
+export interface FileScan {
+  files: string[];
+  /** More files existed than the cap allows; `files` is a prefix, not the whole tree. */
+  truncated: boolean;
+}
+
+export function scanFilesRecursive(root: string, prefix = ""): FileScan {
   const absolute = prefix === "" ? root : join(root, prefix);
-  if (!existsSync(absolute)) return [];
+  if (!existsSync(absolute)) return { files: [], truncated: false };
 
   const collected: string[] = [];
+  let truncated = false;
   const walk = (dirAbsolute: string, relDir: string): void => {
     let entries;
     try {
@@ -109,6 +118,7 @@ export function listFilesRecursive(root: string, prefix = ""): string[] {
       return;
     }
     for (const entry of entries) {
+      if (truncated) return;
       if (entry.isDirectory()) {
         if (IGNORED_DIRS.has(entry.name)) continue;
         walk(join(dirAbsolute, entry.name), relDir === "" ? entry.name : `${relDir}/${entry.name}`);
@@ -116,12 +126,19 @@ export function listFilesRecursive(root: string, prefix = ""): string[] {
       }
       if (!entry.isFile()) continue;
       collected.push(relDir === "" ? entry.name : `${relDir}/${entry.name}`);
-      if (collected.length >= MAX_FILES_PER_TREE) return;
+      if (collected.length >= MAX_FILES_PER_TREE) {
+        truncated = true;
+        return;
+      }
     }
   };
 
   walk(absolute, "");
-  return collected.toSorted((a, b) => a.localeCompare(b));
+  return { files: collected.toSorted((a, b) => a.localeCompare(b)), truncated };
+}
+
+export function listFilesRecursive(root: string, prefix = ""): string[] {
+  return scanFilesRecursive(root, prefix).files;
 }
 
 function hashFileContents(absolutePath: string): string {
@@ -136,12 +153,13 @@ function hashFileContents(absolutePath: string): string {
   }
 }
 
-function hashTree(root: string): Map<string, string> {
+function hashTree(root: string): { hashes: Map<string, string>; truncated: boolean } {
+  const scan = scanFilesRecursive(root);
   const hashes = new Map<string, string>();
-  for (const relPath of listFilesRecursive(root)) {
+  for (const relPath of scan.files) {
     hashes.set(relPath, hashFileContents(join(root, relPath)));
   }
-  return hashes;
+  return { hashes, truncated: scan.truncated };
 }
 
 export function diffTrees(rootA: string, rootB: string): TreeDiff {
@@ -158,15 +176,15 @@ export function diffTrees(rootA: string, rootB: string): TreeDiff {
 
   const a = hashTree(rootA);
   const b = hashTree(rootB);
-  const keys = sortStrings(new Set([...a.keys(), ...b.keys()]));
+  const keys = sortStrings(new Set([...a.hashes.keys(), ...b.hashes.keys()]));
 
   const modified: string[] = [];
   const onlyA: string[] = [];
   const onlyB: string[] = [];
 
   for (const key of keys) {
-    const left = a.get(key);
-    const right = b.get(key);
+    const left = a.hashes.get(key);
+    const right = b.hashes.get(key);
     if (left === undefined) {
       onlyB.push(key);
       continue;
@@ -178,13 +196,15 @@ export function diffTrees(rootA: string, rootB: string): TreeDiff {
     if (left !== right) modified.push(key);
   }
 
-  return {
+  const result: TreeDiff = {
     equal: modified.length === 0 && onlyA.length === 0 && onlyB.length === 0,
     checked: keys.length,
     modified,
     onlyA,
     onlyB,
   };
+  if (a.truncated || b.truncated) result.truncated = true;
+  return result;
 }
 
 function prefixDiff(diff: TreeDiff, prefix: string): TreeDiff {
@@ -197,6 +217,7 @@ function prefixDiff(diff: TreeDiff, prefix: string): TreeDiff {
     onlyB: withPrefix(diff.onlyB),
   };
   if (diff.error !== undefined) prefixed.error = diff.error;
+  if (diff.truncated === true) prefixed.truncated = true;
   return prefixed;
 }
 
@@ -216,6 +237,7 @@ export function mergeTreeDiffs(diffs: TreeDiff[]): TreeDiff {
     merged.onlyA.length === 0 &&
     merged.onlyB.length === 0;
   if (errors.length > 0) merged.error = errors.join("; ");
+  if (diffs.some((diff) => diff.truncated === true)) merged.truncated = true;
   return merged;
 }
 
@@ -278,7 +300,8 @@ export async function diffWorkingTreeVsGit(options: {
       gitHashes.set(entry.path, entry.sha);
     }
 
-    const workFiles = listFilesRecursive(workDir);
+    const workScan = scanFilesRecursive(workDir);
+    const workFiles = workScan.files;
     const absolutePaths = workFiles.map((rel) => join(workDir, rel));
     const hashes = await gitHashObjects(repoRoot, absolutePaths);
 
@@ -307,13 +330,15 @@ export async function diffWorkingTreeVsGit(options: {
       if (committed !== working) modified.push(key);
     }
 
-    return {
+    const result: TreeDiff = {
       equal: modified.length === 0 && onlyA.length === 0 && onlyB.length === 0,
       checked: keys.length,
       modified,
       onlyA,
       onlyB,
     };
+    if (workScan.truncated) result.truncated = true;
+    return result;
   } catch (error) {
     return {
       equal: false,
@@ -505,10 +530,16 @@ function shortSha(commit: string): string {
 function formatDriftLine(label: string, diff: TreeDiff | null): string {
   if (diff === null) return `${label}: ⚠️ not checked`;
   if (diff.error !== undefined) return `${label}: ⚠️ ${diff.error}`;
-  if (diff.equal) return `${label}: ✅ identical (${String(diff.checked)} files)`;
+  if (diff.equal) {
+    return diff.truncated === true
+      ? `${label}: ✅ identical (${String(diff.checked)} files · scan capped at ${String(MAX_FILES_PER_TREE)})`
+      : `${label}: ✅ identical (${String(diff.checked)} files)`;
+  }
   const samples = [...diff.modified, ...diff.onlyA, ...diff.onlyB].slice(0, 3);
   const suffix = samples.length > 0 ? ` — ${samples.join(", ")}` : "";
-  return `${label}: ❌ drift (${String(diff.modified.length)} modified, ${String(diff.onlyA.length)} missing, ${String(diff.onlyB.length)} extra)${suffix}`;
+  const capped =
+    diff.truncated === true ? ` · ⚠️ tree scan capped at ${String(MAX_FILES_PER_TREE)} files` : "";
+  return `${label}: ❌ drift (${String(diff.modified.length)} modified, ${String(diff.onlyA.length)} missing, ${String(diff.onlyB.length)} extra)${suffix}${capped}`;
 }
 
 function formatTimestamp(iso: string, timeZone: string): string {
@@ -552,10 +583,11 @@ export function formatDeployReport(
     lines.push(`  ${stamp} ${event.type}${slot} — ${event.summary}`);
   }
 
-  if (report.warnings.length > 0 && report.slotVsImage?.equal === false) {
-    lines.push("", "⚠️ " + report.warnings.join("\n⚠️ "));
-  } else if (report.warnings.some((warning) => warning.includes("Could not resolve"))) {
-    lines.push("", "⚠️ " + report.warnings.join("\n⚠️ "));
+  if (report.warnings.length > 0) {
+    // #121: every warning is a reason the report may be incomplete. Suppressing all but the
+    // drift case made a skipped check look like a clean one.
+    lines.push("", `⚠️ ${String(report.warnings.length)} warning(s):`);
+    for (const warning of report.warnings) lines.push(`  • ${warning}`);
   }
 
   return lines.join("\n");

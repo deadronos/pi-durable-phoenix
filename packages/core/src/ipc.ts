@@ -6,6 +6,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 
 export type SlotName = "blue" | "green";
@@ -56,6 +57,12 @@ export interface RebuildRequest {
   ref: string;
   reason: string;
   resyncSlots: boolean;
+  /**
+   * Not proof of anything by itself: the container writes `true` when it *requests* a rebuild, so a
+   * request queued by `/rebuild` or `phoenix_request_rebuild` carries this field before the owner
+   * has approved. The real gate is the host broker, which refuses to run a request whose digest was
+   * not approved in a host terminal (#121 review — the name overstates it, the check is the digest).
+   */
   approvedByOwner: true;
   requestedAt: number;
   requestedFromSlot: SlotName;
@@ -129,6 +136,54 @@ export function writeJsonAtomic(filePath: string, value: unknown): void {
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
   renameSync(tmpPath, filePath);
+}
+
+export interface RebuildRequestInput {
+  ref: string;
+  reason?: string;
+  slot: SlotName;
+  generation: number;
+  resyncSlots?: boolean;
+  now?: number;
+}
+
+export interface QueuedRebuildRequest {
+  request: RebuildRequest;
+  path: string;
+  /** sha256 over the exact bytes written; the host broker's `--approve` takes this value. */
+  digest: string;
+}
+
+/**
+ * Write `rebuild-request.json` for the host deploy broker. The request is inert until the owner
+ * runs `host-deploy-broker --approve <id> <digest>` on the host: the broker additionally checks
+ * that the file still hashes to the approved digest, so queueing never rebuilds on its own (#121).
+ */
+export function writeRebuildRequest(
+  brokerDir: string,
+  input: RebuildRequestInput,
+): QueuedRebuildRequest {
+  const ref = input.ref.trim();
+  if (!isValidGitRef(ref)) {
+    throw new Error(
+      `Invalid git ref "${input.ref}". Must match ^[a-zA-Z0-9._/-]{1,80}$ without "..", leading "-", or ".lock".`,
+    );
+  }
+  const now = input.now ?? Date.now();
+  const request: RebuildRequest = {
+    id: `rebuild-${String(now)}-${randomBytes(4).toString("hex")}`,
+    ref,
+    reason: input.reason?.trim() || "Owner-requested rebuild",
+    resyncSlots: input.resyncSlots ?? true,
+    approvedByOwner: true,
+    requestedAt: now,
+    requestedFromSlot: input.slot,
+    requestedFromGeneration: input.generation,
+  };
+  const path = join(brokerDir, "rebuild-request.json");
+  writeJsonAtomic(path, request);
+  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  return { request, path, digest };
 }
 
 export function readJsonIfExists<T>(filePath: string): T | undefined {

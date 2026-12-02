@@ -15,20 +15,18 @@ export function renderDashboardClient(): string {
         "backups",
         "audit",
       ];
-      const ROUTES = ["overview", "chat", "sessions", "automations", "runtime", "settings"];
+      const ROUTES = ["overview", "chat", "sessions", "runtime", "settings"];
 
+      // #120: only preferences that the client actually reads are offered in Settings. A toggle
+      // that is never consulted is worse than no toggle at all.
       function defaultChatDefaults() {
         return {
-          streamReplies: true,
           showToolActivity: true,
           expandToolOutput: false,
           preserveDrafts: true,
           enterSends: true,
-          showReasoning: false,
           defaultLanding: "overview",
           defaultChatScope: "shared-main",
-          autoExpandInspectorOnFailure: true,
-          autoTitleSessions: true,
         };
       }
 
@@ -48,60 +46,45 @@ export function renderDashboardClient(): string {
         return Array.from(new Set(value.filter((item) => typeof item === "string")));
       }
 
+      const WORKSPACE_PRESETS = {
+        expanded: [],
+        compact: ["context-rail", "runtime-inspector"],
+        focus: [...COLLAPSIBLE_REGIONS],
+      };
+
       function regionsForWorkspaceMode(mode) {
-        if (mode === "focus") return [...COLLAPSIBLE_REGIONS];
-        if (mode === "compact") return ["context-rail", "runtime-inspector"];
-        return [];
+        return [...(WORKSPACE_PRESETS[mode] || WORKSPACE_PRESETS.expanded)];
       }
 
-      function normalizeWorkspacePresentation(regions) {
-        const collapsed = new Set(
-          (Array.isArray(regions)
-            ? Array.from(new Set(regions.filter((item) => typeof item === "string")))
-            : []
-          ).filter((region) => COLLAPSIBLE_REGIONS.includes(region)),
-        );
-        const candidates = [
-          { mode: "expanded", collapsedRegions: [] },
-          { mode: "compact", collapsedRegions: ["context-rail", "runtime-inspector"] },
-          { mode: "focus", collapsedRegions: [...COLLAPSIBLE_REGIONS] },
-        ];
-        let nearest = candidates[0];
-        let nearestDistance = Number.POSITIVE_INFINITY;
-        let nearestCoverage = -1;
-        for (const candidate of candidates) {
-          const candidateRegions = new Set(candidate.collapsedRegions);
-          const distance =
-            COLLAPSIBLE_REGIONS.filter(
-              (region) => collapsed.has(region) !== candidateRegions.has(region),
-            ).length;
-          const coverage = COLLAPSIBLE_REGIONS.filter(
-            (region) => collapsed.has(region) && candidateRegions.has(region),
-          ).length;
-          if (
-            distance < nearestDistance ||
-            (distance === nearestDistance && coverage > nearestCoverage)
-          ) {
-            nearest = candidate;
-            nearestDistance = distance;
-            nearestCoverage = coverage;
+      // #120: collapsedRegions is the source of truth and every region collapses on its own.
+      // The named workspace modes are shortcuts that write a preset; a manual toggle never snaps
+      // back to the nearest preset (which used to reopen primary-rail and re-collapse the
+      // inspector). A combination that matches no preset is simply reported as "custom".
+      function workspaceModeForRegions(regions) {
+        const collapsed = new Set(regions);
+        for (const mode of WORKSPACE_MODES) {
+          const preset = WORKSPACE_PRESETS[mode];
+          if (preset.length === collapsed.size && preset.every((region) => collapsed.has(region))) {
+            return mode;
           }
         }
-        return {
-          mode: nearest.mode,
-          collapsedRegions: [...nearest.collapsedRegions],
-        };
+        return "custom";
       }
 
-      function renderAsyncState(target, state, safeMessage) {
+      function normalizeCollapsedRegions(regions) {
+        const collapsed = new Set(normalizedStrings(regions));
+        return COLLAPSIBLE_REGIONS.filter((region) => collapsed.has(region));
+      }
+
+      function renderAsyncState(target, state, safeMessage, options = {}) {
         if (!target) return;
         target.dataset.asyncState = state;
         target.setAttribute("aria-busy", String(state === "loading"));
-        target.setAttribute(
-          "role",
-          state === "error" || state === "unauthorized" ? "alert" : "status",
-        );
-        target.setAttribute("aria-live", state === "error" || state === "unauthorized" ? "assertive" : "polite");
+        // #120: a single assertive announcement is enough. quiet keeps secondary panels from
+        // shouting the same failure six times at a screen reader.
+        const assertive = !options.quiet && (state === "error" || state === "unauthorized");
+        target.setAttribute("role", assertive ? "alert" : "status");
+        target.setAttribute("aria-live", assertive ? "assertive" : "polite");
         target.textContent = safeMessage;
       }
 
@@ -119,10 +102,6 @@ export function renderDashboardClient(): string {
               ? parsed.chatDefaults
               : {};
           const chatDefaults = {
-            streamReplies:
-              typeof storedChat.streamReplies === "boolean"
-                ? storedChat.streamReplies
-                : defaults.chatDefaults.streamReplies,
             showToolActivity:
               typeof storedChat.showToolActivity === "boolean"
                 ? storedChat.showToolActivity
@@ -139,10 +118,6 @@ export function renderDashboardClient(): string {
               typeof storedChat.enterSends === "boolean"
                 ? storedChat.enterSends
                 : defaults.chatDefaults.enterSends,
-            showReasoning:
-              typeof storedChat.showReasoning === "boolean"
-                ? storedChat.showReasoning
-                : defaults.chatDefaults.showReasoning,
             defaultLanding: ["overview", "chat", "sessions", "runtime"].includes(
               storedChat.defaultLanding,
             )
@@ -153,28 +128,18 @@ export function renderDashboardClient(): string {
             )
               ? storedChat.defaultChatScope
               : defaults.chatDefaults.defaultChatScope,
-            autoExpandInspectorOnFailure:
-              typeof storedChat.autoExpandInspectorOnFailure === "boolean"
-                ? storedChat.autoExpandInspectorOnFailure
-                : defaults.chatDefaults.autoExpandInspectorOnFailure,
-            autoTitleSessions:
-              typeof storedChat.autoTitleSessions === "boolean"
-                ? storedChat.autoTitleSessions
-                : defaults.chatDefaults.autoTitleSessions,
           };
-          const mode = WORKSPACE_MODES.includes(parsed.mode) ? parsed.mode : defaults.mode;
-          const storedCollapsedRegions = normalizedStrings(parsed.collapsedRegions).filter(
-            (region) => COLLAPSIBLE_REGIONS.includes(region),
-          );
+          // Older builds persisted a mode alongside the regions. Regions win; mode is only
+          // used to reconstruct them when the stored object has no collapsedRegions array.
+          const storedMode = WORKSPACE_MODES.includes(parsed.mode) ? parsed.mode : defaults.mode;
           const requestedRegions = Array.isArray(parsed.collapsedRegions)
-            ? storedCollapsedRegions
-            : regionsForWorkspaceMode(mode);
-          const presentation = normalizeWorkspacePresentation(requestedRegions);
+            ? normalizeCollapsedRegions(parsed.collapsedRegions)
+            : regionsForWorkspaceMode(storedMode);
           return {
             version: PREFERENCE_VERSION,
             theme: THEMES.includes(parsed.theme) ? parsed.theme : defaults.theme,
-            mode: presentation.mode,
-            collapsedRegions: presentation.collapsedRegions,
+            mode: workspaceModeForRegions(requestedRegions),
+            collapsedRegions: requestedRegions,
             collapsedPanels: normalizedStrings(parsed.collapsedPanels).filter((panel) =>
               COLLAPSIBLE_PANELS.includes(panel),
             ),
@@ -368,20 +333,13 @@ export function renderDashboardClient(): string {
           return;
         }
         const collapsed = new Set(preferences.collapsedRegions);
-        const collapsing = !collapsed.has(region);
-        if (collapsing) {
-          collapsed.add(region);
-        } else {
-          collapsed.delete(region);
-        }
-        const presentation = collapsing
-          ? normalizeWorkspacePresentation(Array.from(collapsed))
-          : { mode: "expanded", collapsedRegions: [] };
-        preferences.mode = presentation.mode;
-        preferences.collapsedRegions = presentation.collapsedRegions;
+        if (collapsed.has(region)) collapsed.delete(region);
+        else collapsed.add(region);
+        preferences.collapsedRegions = normalizeCollapsedRegions(Array.from(collapsed));
+        preferences.mode = workspaceModeForRegions(preferences.collapsedRegions);
         applyPreferences();
         savePreferences();
-        focusRegion(region, collapsing);
+        focusRegion(region, preferences.collapsedRegions.includes(region));
       }
 
       function openMobileSheet(region, returnFocus) {
@@ -476,8 +434,12 @@ export function renderDashboardClient(): string {
         savePreferences();
       }
 
+      let currentRoute = null;
+
       function setRoute(route) {
         if (!ROUTES.includes(route)) route = "overview";
+        const changed = route !== currentRoute;
+        currentRoute = route;
         for (const view of document.querySelectorAll("[data-route-view]")) {
           view.hidden = view.dataset.routeView !== route;
         }
@@ -486,6 +448,18 @@ export function renderDashboardClient(): string {
             link.setAttribute("aria-current", "page");
           } else {
             link.removeAttribute("aria-current");
+          }
+        }
+        // #120: a route change is a context switch for keyboard and screen-reader users too, so
+        // focus follows the new view instead of staying on the link that was just used.
+        if (changed) {
+          const activeView = Array.from(document.querySelectorAll("[data-route-view]")).find(
+            (view) => view.dataset.routeView === route,
+          );
+          const heading = activeView ? activeView.querySelector("h1") : null;
+          if (heading) {
+            heading.tabIndex = -1;
+            heading.focus();
           }
         }
         void sessionsView.setActive(route === "sessions");
@@ -549,6 +523,34 @@ export function renderDashboardClient(): string {
 
       const authBanner = document.getElementById("auth-banner");
       let activeEventSource = null;
+      let bootstrapRetry = null;
+      let bootstrapAttempts = 0;
+      let bootstrapAuthFailed = false;
+
+      // #120: a failed first load used to leave a dead shell with no way back. Back off 1s, 2s, 4s
+      // … 30s and keep the manual Retry control in the toolbar available alongside it.
+      function nextBootstrapDelay(attempts) {
+        return Math.min(30000, 1000 * 2 ** Math.max(0, attempts - 1));
+      }
+
+      function scheduleBootstrapRetry() {
+        if (bootstrapRetry !== null) return;
+        // A rejected token is not transient: retrying every 30 s forever keeps a dead shell alive
+        // and hides the cause behind a spinner (#121 review). Network/5xx failures still retry.
+        if (bootstrapAuthFailed) return;
+        bootstrapAttempts += 1;
+        const delay = nextBootstrapDelay(bootstrapAttempts);
+        bootstrapRetry = setTimeout(() => {
+          bootstrapRetry = null;
+          void bootstrap();
+        }, delay);
+      }
+
+      function cancelBootstrapRetry() {
+        if (bootstrapRetry === null) return;
+        clearTimeout(bootstrapRetry);
+        bootstrapRetry = null;
+      }
 
       function withTokenQuery(url) {
         if (!dashboardToken) return url;
@@ -564,6 +566,11 @@ export function renderDashboardClient(): string {
         const res = await fetch(url, { ...init, headers });
         if (res.status === 401 && authBanner) {
           authBanner.hidden = false;
+          // #120: without this the rejected token just re-opened the same empty banner.
+          if (els.authError) {
+            els.authError.textContent =
+              "That token was rejected (401). Check PHOENIX_DASHBOARD_TOKEN and try again.";
+          }
         }
         return res;
       }
@@ -591,6 +598,15 @@ export function renderDashboardClient(): string {
         dialogTitle: document.getElementById("confirm-title"),
         dialogMessage: document.getElementById("confirm-message"),
         dialogOk: document.getElementById("confirm-ok-btn"),
+        newChatDialog: document.getElementById("new-chat-dialog"),
+        newChatName: document.getElementById("new-chat-name"),
+        contextKv: document.getElementById("context-kv"),
+        inspectorKv: document.getElementById("inspector-kv"),
+        inspectorCrash: document.getElementById("inspector-crash"),
+        authError: document.getElementById("auth-error"),
+        retryButton: document.getElementById("btn-bootstrap-retry"),
+        logsFilter: document.getElementById("logs-filter"),
+        logsNote: document.getElementById("logs-note"),
         ocStatus: document.getElementById("opencode-status"),
         ocModel: document.getElementById("oc-model"),
         ocKey: document.getElementById("oc-key"),
@@ -604,6 +620,7 @@ export function renderDashboardClient(): string {
       };
 
       let pendingAction = null;
+      let pendingSpec = null;
       let confirmationRequested = false;
       let logLines = [];
       let lastValidSnapshot = null;
@@ -665,9 +682,9 @@ export function renderDashboardClient(): string {
         );
       }
 
-      async function renderResponseFailure(target, res, safeMessage) {
+      async function renderResponseFailure(target, res, safeMessage, options = {}) {
         if (res.status === 401) {
-          renderAsyncState(target, "unauthorized", "Dashboard authorization required.");
+          renderAsyncState(target, "unauthorized", "Dashboard authorization required.", options);
           return;
         }
         const payload = await responsePayload(res);
@@ -676,10 +693,13 @@ export function renderDashboardClient(): string {
           target,
           "error",
           detail === safeMessage ? detail : safeMessage + " " + detail,
+          options,
         );
       }
 
       async function renderBootstrapFailure(res) {
+        // #120: one assertive announcement for the whole failure. The remaining panels still show
+        // their own error state, but politely, so a screen reader hears the outage once.
         const targets = [
           [els.sseText, "Unable to load runtime status."],
           [els.usage, "Unable to load token usage."],
@@ -688,11 +708,14 @@ export function renderDashboardClient(): string {
           [els.cfgFeedback, "Unable to load runtime config."],
           [els.ocStatus, "Unable to load OpenCode auth status."],
         ];
+        let first = true;
         for (const [target, message] of targets) {
+          const options = first ? {} : { quiet: true };
+          first = false;
           if (res) {
-            await renderResponseFailure(target, res, message);
+            await renderResponseFailure(target, res, message, options);
           } else {
-            renderAsyncState(target, "error", message);
+            renderAsyncState(target, "error", message, options);
           }
         }
       }
@@ -722,7 +745,16 @@ export function renderDashboardClient(): string {
               (wedgedSessions === 1 ? " wedged session" : " wedged sessions") +
               " (idle, no tool in flight)."
             : "";
-        els.attentionSummary.textContent = lastStatusView.attention + wedged;
+        const trailingSpace = lastStatusView.crashLogAvailable ? " " : "";
+        els.attentionSummary.textContent = lastStatusView.attention + wedged + trailingSpace;
+        // #120: "a crash log is available" is an action, not prose — link straight to it.
+        if (lastStatusView.crashLogAvailable) {
+          const link = document.createElement("a");
+          link.textContent = "A crash log is available on Runtime";
+          link.setAttribute("href", "#route-runtime");
+          link.dataset.route = "runtime";
+          els.attentionSummary.append(link);
+        }
       }
 
       function fmtMs(ms) {
@@ -779,9 +811,21 @@ export function renderDashboardClient(): string {
         if (!slots[lastKnownGoodSlot].exists) {
           attention.push("Last-known-good slot is not ready");
         }
-        if (lastCrashLog) {
-          attention.push("A crash log is available on Runtime");
-        }
+
+        // #120: the Context and Runtime Inspector rails were static placeholder text in a 15rem
+        // column. They now carry the same snapshot the page uses, so they are worth the width.
+        const contextRows = [
+          ["Active slot", activeSlot],
+          ["Last known good", lastKnownGoodSlot],
+          ["Generation", deployState.generation],
+          ["Last swap", deployState.lastSwapReason ?? "-"],
+        ];
+        const inspectorRows = [
+          ["PID", proc.pid ?? "none"],
+          ["Uptime", proc.pid !== null ? fmtMs(proc.uptimeMs) : "-"],
+          ["Heartbeat", heartbeat ? fmtMs(heartbeat.ageMs) + " ago" : "none"],
+          ["Crashes", proc.consecutiveCrashes],
+        ];
 
         return {
           snapshot: snap,
@@ -814,6 +858,9 @@ export function renderDashboardClient(): string {
           ],
           attention:
             attention.length > 0 ? attention.join(". ") + "." : "No operator attention required.",
+          contextRows,
+          inspectorRows,
+          crashLogAvailable: Boolean(lastCrashLog),
           recentLogs: recentLogs.slice(-200),
           lastCrashLog,
         };
@@ -879,6 +926,9 @@ export function renderDashboardClient(): string {
         setKv(els.kvBlue, view.blueRows);
         setKv(els.kvGreen, view.greenRows);
         setKv(els.kvRuntime, view.runtimeRows);
+        setKv(els.contextKv, view.contextRows);
+        setKv(els.inspectorKv, view.inspectorRows);
+        if (els.inspectorCrash) els.inspectorCrash.hidden = !view.crashLogAvailable;
         lastStatusView = view;
         applyAttention();
         logLines = mergeReconnectLogLines(logLines, view.recentLogs);
@@ -903,15 +953,35 @@ export function renderDashboardClient(): string {
         renderLiveStatus();
       }
 
+      // #120: operators asked for search/copy/clear instead of scrolling a 200-line tail.
+      function filterLogLines(lines, filter) {
+        const needle = String(filter || "").trim().toLowerCase();
+        if (!needle) return lines;
+        return lines.filter((line) => line.toLowerCase().includes(needle));
+      }
+
+      function visibleLogLines() {
+        return filterLogLines(logLines, els.logsFilter ? els.logsFilter.value : "");
+      }
+
       function renderLogs() {
-        els.logsView.textContent = logLines.length > 0 ? logLines.join("\\n") : "No logs yet.";
+        const lines = visibleLogLines();
+        els.logsView.textContent =
+          lines.length > 0
+            ? lines.join("\\n")
+            : logLines.length > 0
+              ? "No log lines match that filter."
+              : "No logs yet.";
         if (els.autoscroll.checked) {
           els.logsView.scrollTop = els.logsView.scrollHeight;
         }
       }
 
-      function openConfirm(title, message, endpoint, isDanger) {
+      // #120: one confirmed-action path for everything destructive or disruptive. Callers pass the
+      // request to send; the dialog alone decides whether it happens.
+      function openConfirm(title, message, endpoint, isDanger, spec = {}) {
         pendingAction = endpoint;
+        pendingSpec = { method: "POST", body: {}, action: "Action", onDone: null, ...spec };
         confirmationRequested = false;
         els.dialogTitle.textContent = title;
         els.dialogMessage.textContent = message;
@@ -927,32 +997,33 @@ export function renderDashboardClient(): string {
         els.dialog.returnValue = "cancel";
         confirmationRequested = false;
         pendingAction = null;
+        pendingSpec = null;
       });
 
       els.dialog.addEventListener("close", async () => {
         const result = els.dialog.returnValue;
         els.dialog.returnValue = "";
         const endpoint = pendingAction;
+        const spec = pendingSpec || { method: "POST", body: {}, action: "Action", onDone: null };
         if (result !== "confirm" || !confirmationRequested || !endpoint) {
           confirmationRequested = false;
           pendingAction = null;
+          pendingSpec = null;
           return;
         }
         confirmationRequested = false;
         pendingAction = null;
-        const action = endpoint.includes("/swap")
-          ? "Swap"
-          : endpoint.includes("/restart")
-            ? "Restart"
-            : "Rollback";
+        pendingSpec = null;
+        const action = spec.action;
         renderAsyncState(els.actionStatus, "loading", action + " in progress...");
         try {
           const res = await apiFetch(endpoint, {
-            method: "POST",
+            method: spec.method,
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({}),
+            body: JSON.stringify(spec.body ?? {}),
           });
           await renderMutationResponse(els.actionStatus, action, res);
+          if (typeof spec.onDone === "function") await spec.onDone(res);
         } catch {
           renderAsyncState(
             els.actionStatus,
@@ -968,6 +1039,7 @@ export function renderDashboardClient(): string {
           "The Watchdog will stop the active slot, flip the current symlink to the staging slot, and monitor the boot grace window.",
           "/api/actions/swap",
           false,
+          { action: "Swap" },
         );
       });
 
@@ -977,6 +1049,7 @@ export function renderDashboardClient(): string {
           "The Watchdog will gracefully stop and respawn the currently active slot.",
           "/api/actions/restart",
           false,
+          { action: "Restart" },
         );
       });
 
@@ -986,8 +1059,24 @@ export function renderDashboardClient(): string {
           "The Watchdog will immediately flip back to the last known good slot and restart.",
           "/api/actions/rollback",
           true,
+          { action: "Rollback" },
         );
       });
+
+      // #120: a configured model that is not in the built-in list used to be silently replaced by
+      // whatever the <select> defaulted to on the next save. Keep it as an explicit option.
+      function selectConfiguredModel(select, modelId) {
+        if (!select || typeof modelId !== "string" || !modelId) return false;
+        const options = Array.from(select.options || []);
+        if (!options.some((option) => option.value === modelId)) {
+          const custom = document.createElement("option");
+          custom.value = modelId;
+          custom.textContent = modelId + " (custom)";
+          select.append(custom);
+        }
+        select.value = modelId;
+        return true;
+      }
 
       async function loadOpenCodeAuth() {
         renderAsyncState(els.ocStatus, "loading", "checking...");
@@ -1000,6 +1089,8 @@ export function renderDashboardClient(): string {
           const data = await res.json();
           const cliBtn = document.getElementById("btn-oc-cli");
           if (cliBtn) cliBtn.hidden = !data.cliAvailable;
+          const disconnectBtn = document.getElementById("btn-oc-disconnect");
+          if (disconnectBtn) disconnectBtn.hidden = !data.configured;
           if (data.configured) {
             renderAsyncState(
               els.ocStatus,
@@ -1010,50 +1101,65 @@ export function renderDashboardClient(): string {
             renderAsyncState(els.ocStatus, "empty", "not configured");
           }
           if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
-            const opt = Array.from(els.ocModel.options).find((o) => o.value === data.modelConfig.modelId);
-            if (opt) els.ocModel.value = data.modelConfig.modelId;
+            selectConfiguredModel(els.ocModel, data.modelConfig.modelId);
           }
         } catch {
           renderAsyncState(els.ocStatus, "error", "Unable to load OpenCode auth status.");
         }
       }
 
-      document.getElementById("opencode-form").addEventListener("submit", async (e) => {
+      // #120: saving a key restarts the active slot, so it goes through the confirm dialog instead
+      // of firing on a stray submit.
+      document.getElementById("opencode-form").addEventListener("submit", (e) => {
         e.preventDefault();
-        renderAsyncState(els.ocFeedback, "loading", "Saving OpenCode Go config...");
-        renderAsyncState(els.actionStatus, "loading", "Saving OpenCode Go config...");
-        try {
-          const res = await apiFetch("/api/auth/opencode", {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({
-              apiKey: els.ocKey.value.trim() || undefined,
-              provider: "opencode-go",
-              modelId: els.ocModel.value,
-              restart: true,
-            }),
-          });
-          if (res.ok) {
-            els.ocKey.value = "";
-            renderAsyncState(
-              els.ocFeedback,
-              "ready",
-              "Saved to auth.json & model-config.json. Restarting active slot...",
-            );
-            await loadOpenCodeAuth();
-            await renderMutationResponse(els.actionStatus, "OpenCode configuration", res.clone());
-          } else {
-            await renderMutationResponse(els.actionStatus, "OpenCode configuration", res.clone());
-            await renderResponseFailure(els.ocFeedback, res, "Failed to save OpenCode Go settings.");
-          }
-        } catch {
-          renderAsyncState(els.ocFeedback, "error", "Failed to save OpenCode Go settings.");
-          renderAsyncState(
-            els.actionStatus,
-            "error",
-            "OpenCode configuration failed: unable to reach the watchdog.",
-          );
-        }
+        const modelId = els.ocModel.value;
+        const apiKey = els.ocKey.value.trim();
+        openConfirm(
+          "Save OpenCode Go settings and restart?",
+          "This writes auth.json and model-config.json, then restarts the active slot (" +
+            (modelId || "no model") + "). The agent is unavailable for a few seconds.",
+          "/api/auth/opencode",
+          false,
+          {
+            action: "OpenCode configuration",
+            body: { apiKey: apiKey || undefined, provider: "opencode-go", modelId, restart: true },
+            onDone: async (res) => {
+              if (res.ok) {
+                els.ocKey.value = "";
+                renderAsyncState(
+                  els.ocFeedback,
+                  "ready",
+                  "Saved to auth.json & model-config.json. Restarting active slot...",
+                );
+                await loadOpenCodeAuth();
+              } else {
+                await renderResponseFailure(els.ocFeedback, res, "Failed to save OpenCode Go settings.");
+              }
+            },
+          },
+        );
+      });
+
+      document.getElementById("btn-oc-disconnect").addEventListener("click", () => {
+        openConfirm(
+          "Disconnect OpenCode Go?",
+          "This removes the stored OpenCode credentials (auth.json). The agent keeps running with whatever model is configured until the next restart.",
+          "/api/auth/opencode",
+          true,
+          {
+            action: "OpenCode disconnect",
+            method: "DELETE",
+            body: {},
+            onDone: async (res) => {
+              if (res.ok) {
+                renderAsyncState(els.ocFeedback, "ready", "OpenCode credentials removed.");
+              } else {
+                await renderResponseFailure(els.ocFeedback, res, "Failed to disconnect OpenCode Go.");
+              }
+              await loadOpenCodeAuth();
+            },
+          },
+        );
       });
 
       document.getElementById("btn-oc-cli").addEventListener("click", async () => {
@@ -1337,31 +1443,70 @@ export function renderDashboardClient(): string {
         dashboardToken = val;
         sessionStorage.setItem(TOKEN_STORAGE_KEY, val);
         input.value = "";
+        bootstrapAuthFailed = false;
         if (authBanner) authBanner.hidden = true;
+        if (els.authError) els.authError.textContent = "";
+        bootstrapAttempts = 0;
         void sessionsView.refresh();
         void bootstrap();
       });
 
+      if (els.retryButton) {
+        els.retryButton.addEventListener("click", () => {
+          cancelBootstrapRetry();
+          bootstrapAttempts = 0;
+          void bootstrap();
+        });
+      }
+
+      if (els.logsFilter) {
+        els.logsFilter.addEventListener("input", () => renderLogs());
+      }
+      document.getElementById("btn-logs-clear").addEventListener("click", () => {
+        logLines = [];
+        renderLogs();
+        if (els.logsNote) els.logsNote.textContent = "Log view cleared (the log file is untouched).";
+      });
+      document.getElementById("btn-logs-copy").addEventListener("click", async () => {
+        const text = visibleLogLines().join("\\n");
+        try {
+          if (!navigator.clipboard) throw new Error("no clipboard");
+          await navigator.clipboard.writeText(text);
+          if (els.logsNote) els.logsNote.textContent = "Copied " + visibleLogLines().length + " log line(s).";
+        } catch {
+          if (els.logsNote) els.logsNote.textContent = "Clipboard unavailable — select the log text and copy it manually.";
+        }
+      });
+
       async function bootstrap() {
+        cancelBootstrapRetry();
         renderAsyncState(els.sseText, "loading", "Connecting to live stream...");
         let statusRes;
         try {
           statusRes = await apiFetch("/api/status");
         } catch {
           await renderBootstrapFailure();
+          scheduleBootstrapRetry();
           return;
         }
         if (!statusRes.ok) {
+          // 401/403 is a credential problem, not a transient one: stop retrying and let the token
+          // form be the way out, instead of re-failing every 30 s forever (#121 review).
+          bootstrapAuthFailed = statusRes.status === 401 || statusRes.status === 403;
           await renderBootstrapFailure(statusRes);
+          scheduleBootstrapRetry();
           return;
         }
         if (authBanner) authBanner.hidden = true;
+        if (els.authError) els.authError.textContent = "";
         try {
           renderSnapshot(await statusRes.json());
         } catch {
           await renderBootstrapFailure();
+          scheduleBootstrapRetry();
           return;
         }
+        bootstrapAttempts = 0;
 
         await Promise.all([
           loadOpenCodeAuth(),
@@ -1443,6 +1588,9 @@ export function renderDashboardClient(): string {
         let sourceUrl = null;
         let retry = null;
         let request = null;
+        let busy = false;
+        let lastControls = { connected: false, canApprove: false };
+        let draftKey = null;
 
         const chatDefaults = () => presets();
         const sessionName = (session) => session.key === MAIN_KEY ? "Shared Main" : session.title || session.key;
@@ -1505,6 +1653,22 @@ export function renderDashboardClient(): string {
           return "web:" + random;
         }
 
+        // #120: drafts are per session and were only restored on the first activation, before a
+        // session had even been chosen. Restore whenever the selected conversation changes.
+        function syncDraft() {
+          if (!key) {
+            input.value = "";
+            draftNote.textContent = "";
+            draftKey = null;
+            return;
+          }
+          if (key === draftKey) return;
+          draftKey = key;
+          const draft = chatDefaults().preserveDrafts ? readDraft(key) : null;
+          input.value = draft ? draft.text : "";
+          draftNote.textContent = draft ? "Draft restored" : "";
+        }
+
         function renderSessions() {
           const visible = sessions.filter(validSession);
           select.textContent = "";
@@ -1517,7 +1681,11 @@ export function renderDashboardClient(): string {
           byId("chat-scope").textContent = key === MAIN_KEY ? "Shared Main" : "Independent chat";
         }
 
+        // #120: a collapsed tool card used to render an empty <details> next to a 160-char
+        // teaser, so the triangle opened nothing. The disclosure now carries the whole output.
         function renderTranscript() {
+          const previousScrollTop = transcript.scrollTop;
+          const previousScrollHeight = transcript.scrollHeight;
           transcript.textContent = "";
           const latest = entries.slice(-50);
           for (const entry of latest) {
@@ -1527,13 +1695,30 @@ export function renderDashboardClient(): string {
             if (Number.isFinite(entry.timestamp)) information.push(dateFormat.format(entry.timestamp));
             row.append(element("div", information.join(" · "), "muted"));
             if (entry.role === "tool" && !chatDefaults().expandToolOutput) {
-              row.append(element("details", ""), element("p", entry.text.split("\\n")[0].slice(0, 160), "session-output"));
+              const disclosure = element("details", "");
+              const lines = entry.text.split("\\n").length;
+              disclosure.append(
+                element(
+                  "summary",
+                  "Tool output · " + entry.text.length + " chars · " + lines +
+                    (lines === 1 ? " line" : " lines"),
+                ),
+                element("pre", entry.text, "session-output"),
+              );
+              row.append(disclosure);
             } else {
               row.append(element("p", entry.text, "session-output"));
             }
             transcript.append(row);
           }
           if (!latest.length) transcript.append(element("li", "No messages yet.", "muted"));
+          // #120: keep the newest message in view — but only when the reader is already at the
+          // bottom. Scrolling up to read history while a reply streams in must not yank them back
+          // (#121 review).
+          const distanceFromBottom = previousScrollHeight - previousScrollTop - transcript.clientHeight;
+          if (previousScrollTop === 0 || distanceFromBottom < 48) {
+            transcript.scrollTop = transcript.scrollHeight;
+          }
         }
 
         function renderLive(value) {
@@ -1556,22 +1741,48 @@ export function renderDashboardClient(): string {
             }
             live.append(tools);
           }
-          const approval = value.approvals && value.approvals[0];
-          if (approval) {
-            pendingApproval = approval.requestId;
-            live.append(element("p", "Approval needed · " + approval.toolName + " · " + approval.summary, "session-output"));
+          // #120: show every pending approval, not just the first. Each row carries its own
+          // decision buttons; the toolbar pair stays wired to the oldest one for convenience.
+          const approvals = Array.isArray(value.approvals) ? value.approvals : [];
+          if (approvals.length) {
+            const list = element("ul", "", "approval-list");
+            for (const approval of approvals) {
+              const row = element(
+                "li",
+                "Approval needed · " + approval.toolName + " · " + approval.summary,
+                "session-output",
+              );
+              const allow = element("button", "Approve");
+              allow.type = "button";
+              allow.addEventListener("click", () => void decide(true, approval.requestId));
+              const deny = element("button", "Deny");
+              deny.type = "button";
+              deny.addEventListener("click", () => void decide(false, approval.requestId));
+              row.append(allow, deny);
+              list.append(row);
+            }
+            live.append(list);
+            pendingApproval = approvals[0].requestId;
           }
           renderControls(true, value.status === "approval" && Boolean(pendingApproval));
         }
 
         function renderControls(connected, canApprove) {
+          lastControls = { connected, canApprove };
           const flags = capabilities || {};
-          sendButton.disabled = !active || !flags.prompts || !connected;
-          steerButton.disabled = !active || !flags.steer || !connected;
-          stopButton.disabled = !active || !flags.cancel || !connected;
-          compactButton.disabled = !active || !flags.compact || !connected;
-          approveButton.disabled = !active || !flags.approvals || !canApprove;
-          denyButton.disabled = !active || !flags.approvals || !canApprove;
+          // #120: one in-flight mutation at a time — a double click must not queue two prompts.
+          sendButton.disabled = busy || !active || !flags.prompts || !connected;
+          steerButton.disabled = busy || !active || !flags.steer || !connected;
+          stopButton.disabled = busy || !active || !flags.cancel || !connected;
+          compactButton.disabled = busy || !active || !flags.compact || !connected;
+          approveButton.disabled = busy || !active || !flags.approvals || !canApprove;
+          denyButton.disabled = busy || !active || !flags.approvals || !canApprove;
+          if (form) form.setAttribute("aria-busy", String(busy));
+        }
+
+        function setBusy(next) {
+          busy = next;
+          renderControls(lastControls.connected, lastControls.canApprove);
         }
 
         async function readJson(path, signal) {
@@ -1612,13 +1823,21 @@ export function renderDashboardClient(): string {
             sessions = snapshot.sessions;
             const known = sessions.filter(validSession);
             if (!known.some((session) => session.key === key)) {
-              key = known.some((session) => session.key === MAIN_KEY) ? MAIN_KEY : known[0]?.key || null;
+              const preferIndependent = chatDefaults().defaultChatScope === "independent";
+              const independent = known.find((session) => session.kind === "chat");
+              const sharedMain = known.find((session) => session.key === MAIN_KEY);
+              key = (
+                preferIndependent ? independent || sharedMain : sharedMain || independent
+              )?.key || known[0]?.key || null;
             }
             renderSessions();
             if (!key) {
               renderAsyncState(status, "ready", "No conversations available.");
               return;
             }
+            // #120: defaultChatScope was an unwired Settings toggle; it now picks the landing
+            // conversation instead of always forcing Shared Main.
+            syncDraft();
             await loadTranscript(controller.signal);
             connect();
             renderAsyncState(status, "ready", sessionName({ key, title: "" }) + " ready");
@@ -1688,7 +1907,8 @@ export function renderDashboardClient(): string {
         }
 
         async function mutate(path, body, done) {
-          if (!key) return;
+          if (!key || busy) return undefined;
+          setBusy(true);
           renderAsyncState(status, "loading", "Sending…");
           let result;
           try {
@@ -1707,10 +1927,14 @@ export function renderDashboardClient(): string {
                 error === 404 ? "That conversation is no longer available." :
                   error === 409 ? result?.error || "The agent rejected that action." :
                     "The action could not be delivered.");
+            return undefined;
+          } finally {
+            setBusy(false);
           }
         }
 
         async function send(mode) {
+          if (busy) return;
           const text = input.value.trim();
           if (!key || !text) return;
           const existing = readDraft(key);
@@ -1733,31 +1957,50 @@ export function renderDashboardClient(): string {
           entries = [];
           renderTranscript();
           renderLive(null);
+          syncDraft();
           closeStream();
           void loadTranscript().then(() => connect()).catch(() => renderAsyncState(status, "error", "Unable to load that conversation."));
         });
-        newButton.addEventListener("click", () => {
-          void (async () => {
-            const title = window.prompt("Name this conversation", "");
-            if (title === null) return;
-            const response = await apiFetch(baseUrl + "/sessions", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(title.trim() ? { title } : {}),
-            });
-            const session = await response.json().catch(() => null);
-            if (!response.ok || !isText(session?.key)) {
-              renderAsyncState(status, "error", "The conversation could not be created.");
-              return;
-            }
-            await refresh();
-            key = session.key;
-            renderSessions();
-            await loadTranscript();
-            connect();
-            input.focus();
-          })();
-        });
+        // #120: the blocking browser prompt() cannot be styled or dismissed by keyboard in every
+        // browser; new conversations use a real modal dialog.
+        const newChatDialog = byId("new-chat-dialog");
+        const newChatName = byId("new-chat-name");
+        function openNewChatDialog() {
+          if (!newChatDialog) return;
+          if (newChatName) newChatName.value = "";
+          newChatDialog.returnValue = "";
+          newChatDialog.showModal();
+          if (newChatName) newChatName.focus();
+        }
+        async function createConversation(title) {
+          const response = await apiFetch(baseUrl + "/sessions", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify(isText(title) && title.trim() ? { title: title.trim() } : {}),
+          });
+          const session = await response.json().catch(() => null);
+          if (!response.ok || !isText(session?.key)) {
+            renderAsyncState(status, "error", "The conversation could not be created.");
+            return;
+          }
+          await refresh();
+          key = session.key;
+          draftKey = null;
+          renderSessions();
+          syncDraft();
+          await loadTranscript();
+          connect();
+          input.focus();
+        }
+        newButton.addEventListener("click", openNewChatDialog);
+        if (newChatDialog) {
+          newChatDialog.addEventListener("close", () => {
+            const result = newChatDialog.returnValue;
+            newChatDialog.returnValue = "";
+            if (result !== "create") return;
+            void createConversation(newChatName ? newChatName.value : "");
+          });
+        }
         refreshButton.addEventListener("click", () => void refresh());
         form.addEventListener("submit", (event) => {
           event.preventDefault();
@@ -1777,13 +2020,27 @@ export function renderDashboardClient(): string {
         steerButton.addEventListener("click", () => void send("steer"));
         stopButton.addEventListener("click", () => void mutate("/sessions/" + encodeURIComponent(key) + "/actions/abort", { action: "abort" }, "Stop requested"));
         compactButton.addEventListener("click", () => void mutate("/sessions/" + encodeURIComponent(key) + "/actions/compact", { action: "compact" }, "Compaction requested"));
-        const decide = (allow) => {
-          if (!pendingApproval) return;
-          void mutate("/approvals/" + encodeURIComponent(pendingApproval), { allow, actor: "control-ui" },
+        function decide(allow, requestId) {
+          const target = requestId || pendingApproval;
+          if (!target || busy) return;
+          void mutate("/approvals/" + encodeURIComponent(target), { allow, actor: "control-ui" },
             allow ? "Approved" : "Denied");
-        };
-        approveButton.addEventListener("click", () => decide(true));
-        denyButton.addEventListener("click", () => decide(false));
+        }
+        approveButton.addEventListener("click", () => decide(true, pendingApproval));
+        denyButton.addEventListener("click", () => decide(false, pendingApproval));
+
+        async function selectConversation(nextKey) {
+          if (!isText(nextKey) || nextKey === key) return;
+          key = nextKey;
+          entries = [];
+          renderSessions();
+          renderTranscript();
+          renderLive(null);
+          syncDraft();
+          closeStream();
+          await loadTranscript().then(() => connect()).catch(() =>
+            renderAsyncState(status, "error", "Unable to load that conversation."));
+        }
 
         async function setActive(next) {
           if (next === active) return;
@@ -1795,15 +2052,11 @@ export function renderDashboardClient(): string {
             renderControls(false, false);
             return;
           }
-          if (chatDefaults().preserveDrafts && key) {
-            const draft = readDraft(key);
-            if (draft) input.value = draft.text;
-          }
           await refresh();
         }
 
         renderControls(false, false);
-        return { setActive, refresh };
+        return { setActive, refresh, select: selectConversation };
       }
 
 ${renderDashboardSessionsClient()}      const sessionsView = createSessionsView({
@@ -1815,6 +2068,11 @@ ${renderDashboardSessionsClient()}      const sessionsView = createSessionsView(
         onWedged: (count) => {
           wedgedSessions = count;
           applyAttention();
+        },
+        // #120: Sessions is read-only, but a main/chat session can be opened in Chat.
+        onOpenInChat: (sessionKey) => {
+          setRoute("chat");
+          void chatView.select(sessionKey);
         },
       });
       const chatView = createChatView({

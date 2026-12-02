@@ -119,8 +119,10 @@ export {
   diffTrees,
   diffWorkingTreeVsGit,
   formatDeployReport,
+  type FileScan,
   listFilesRecursive,
   mergeTreeDiffs,
+  scanFilesRecursive,
   type OriginRef,
   resolveOriginMain,
   type TreeDiff,
@@ -133,7 +135,9 @@ export {
   isValidGitRef,
   oppositeSlot,
   readJsonIfExists,
+  type QueuedRebuildRequest,
   type RebuildRequest,
+  type RebuildRequestInput,
   type RebuildResult,
   removeFileIfExists,
   type RestartFlagPayload,
@@ -143,6 +147,7 @@ export {
   type SwapSuccessNotice,
   type WakeupNotice,
   writeJsonAtomic,
+  writeRebuildRequest,
 } from "./ipc.ts";
 export {
   createMemoryExtension,
