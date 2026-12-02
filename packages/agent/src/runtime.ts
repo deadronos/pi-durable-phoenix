@@ -23,10 +23,8 @@ import {
   type AgentConfig,
   appendAuditEvent,
   type BackupEntry,
-  serialised,
   type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
-  describeDecisionModel,
   type ConfigHealth,
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -56,7 +54,6 @@ import {
   type SessionSupervisorConfig,
   type WakeupNotice,
   writeJsonAtomic,
-  ToolUsageDoc,
   type ToolExposurePolicy,
   type ToolUsageState,
   type ToolExposure,
@@ -303,10 +300,10 @@ import { buildConversationAgentChange } from "./runtime/agent-change.ts";
 import { createMcpApi } from "./runtime/mcp.ts";
 import { createPluginsApi } from "./runtime/plugins.ts";
 import { createSessionsApi } from "./runtime/sessions.ts";
-import { createToolingApi } from "./runtime/tooling.ts";
+import { createToolingApi, createToolUsageWriter } from "./runtime/tooling.ts";
 import { createSkillsApi } from "./runtime/skills.ts";
 import { readConversationEntryText } from "./runtime/entry-text.ts";
-import { summarizeUsage, type UsageSnapshot } from "./runtime/usage.ts";
+import { createUsage, type UsageSnapshot } from "./runtime/usage.ts";
 
 export { readConversationEntryText } from "./runtime/entry-text.ts";
 export { formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
@@ -400,10 +397,6 @@ export async function createPhoenixRuntime(
     () => configStore.get().decisionModel,
     (id) => pluginManager.decisionProvider(id),
   );
-  const decisionModelStatus = async () => {
-    const status = await decisionService.status();
-    return status === undefined ? undefined : describeDecisionModel(status);
-  };
   const cronBundle = createCronExtension(
     {
       configStore,
@@ -766,71 +759,9 @@ export async function createPhoenixRuntime(
   let backupTimer: NodeJS.Timeout | undefined;
   let supervisorTimer: NodeJS.Timeout | undefined;
 
-  const getUsage = async (): Promise<UsageSnapshot> => {
-    const [usage, inspection] = await Promise.all([
-      harness.usage(BACKGROUND_CONTEXT),
-      harness.inspect(BACKGROUND_CONTEXT),
-    ]);
-    return summarizeUsage(usage, inspection.tasks.length);
-  };
-
-  const flushPendingToolUsage = async (): Promise<void> => {
-    if (toolCounters.updatedAt === 0) return;
-    // #113: the counters in memory are *deltas since the last flush*. Overwriting the doc with them
-    // erased every persisted count on restart (one `read` after a boot reset 412 to 1).
-    const pending = {
-      calls: { ...toolCounters.calls },
-      nested: { ...toolCounters.nested },
-      updatedAt: toolCounters.updatedAt,
-    };
-    await harness.commit(async (tx) => {
-      const doc = await tx.doc(ToolUsageDoc);
-      for (const [name, count] of Object.entries(pending.calls)) {
-        doc.calls[name] = (doc.calls[name] ?? 0) + count;
-      }
-      for (const [name, count] of Object.entries(pending.nested)) {
-        doc.nested[name] = (doc.nested[name] ?? 0) + count;
-      }
-      const guardStats = loopGuard.stats();
-      if (guardStats !== null) doc.guards = guardStats;
-      doc.updatedAt = pending.updatedAt;
-    }, BACKGROUND_CONTEXT);
-    // Only now drop what was written: a tool call that landed during the commit stays pending, and a
-    // failed commit leaves everything pending for the next pass instead of losing it.
-    for (const [name, count] of Object.entries(pending.calls)) {
-      const left = (toolCounters.calls[name] ?? 0) - count;
-      if (left > 0) toolCounters.calls[name] = left;
-      else delete toolCounters.calls[name];
-    }
-    for (const [name, count] of Object.entries(pending.nested)) {
-      const left = (toolCounters.nested[name] ?? 0) - count;
-      if (left > 0) toolCounters.nested[name] = left;
-      else delete toolCounters.nested[name];
-    }
-    toolCounters.updatedAt =
-      Object.keys(toolCounters.calls).length + Object.keys(toolCounters.nested).length === 0
-        ? 0
-        : Date.now();
-  };
-  // One flush at a time (#113 review): the 60 s pass and `close()` can overlap, and both would
-  // snapshot the same pending delta before either committed — the subtraction then removed a counter
-  // that had already been written, inflating a lifetime total whose only job is being trustworthy.
-  // The close path queues behind a running pass instead of skipping it, so nothing that landed in the
-  // meantime is dropped.
-  const flushToolUsage = serialised(flushPendingToolUsage);
-
-  const writeUsageSnapshot = async (): Promise<void> => {
-    try {
-      const snap = await getUsage();
-      const decisionModel = await decisionModelStatus();
-      writeJsonAtomic(
-        usageSnapshotPath,
-        decisionModel === undefined ? snap : { ...snap, decisionModel },
-      );
-    } catch {
-      // Non-fatal: snapshot is best-effort for Watchdog Dashboard
-    }
-  };
+  const usage = createUsage({ harness, decisionService, snapshotPath: usageSnapshotPath });
+  const writeUsageSnapshot = usage.writeUsageSnapshot;
+  const flushToolUsage = createToolUsageWriter({ harness, loopGuard, toolCounters }).flush;
 
   // A backup of agent.sqlite alone is not a restore: memory.sqlite, telegram.sqlite and the config
   // are written against it. One stamp per set keeps them coherent (#57).
@@ -897,8 +828,7 @@ export async function createPhoenixRuntime(
 
     ...createApprovalsApi(approvalManager),
 
-    getUsage,
-    decisionModelStatus,
+    ...usage.api,
 
     ...createSessionsApi(sessionManager, sessionsProxy),
     ...createControlUiApi({

@@ -17,7 +17,8 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   live progress line (`formatLiveStatus`, thinking and the running-output tail), `runtime/usage.ts`
   aggregates token/cost totals, `runtime/entry-text.ts` reads assistant-entry text,
   `runtime/agent-change.ts` builds the per-turn agent change; `runtime/tooling.ts` owns model
-  thinking/compaction resolution and the tool-exposure surface; `runtime/backup.ts` owns the backup
+  thinking/compaction resolution, the tool-exposure surface and the tool-call counter flush;
+  `runtime/usage.ts` also owns the `/usage` reader and the dashboard snapshot writer; `runtime/backup.ts` owns the backup
   set (sources, worker-thread copy, 60 s schedule); `runtime/control.ts` the deploy/rebuild/view
   surface; `runtime/conversation.ts` the turn path (`prepareConversation`, `prompt`,
   abort/reset/compact) and the Telegram user ↔ conversation mapping — which is why the factory now

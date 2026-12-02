@@ -11,6 +11,7 @@ import {
   type PhoenixConfigStore,
   resolveCompactionSettings,
   resolveThinkingLevel,
+  serialised,
   summarizeToolUsage,
   type ThinkingResolution,
   type ToolExposurePolicy,
@@ -126,4 +127,58 @@ export function createToolingApi(deps: {
       );
     },
   };
+}
+
+/**
+ * The tool-call counters (#66/#113): `beforeTool` increments an in-memory delta, the 60 s heartbeat
+ * pass commits it and subtracts exactly what it wrote. One flush at a time — the tick and `close()`
+ * can overlap, and both snapshotting the same delta would inflate a lifetime total (#113 review).
+ */
+export function createToolUsageWriter(deps: {
+  harness: Harness;
+  loopGuard: ReturnType<typeof createLoopGuardExtension>;
+  toolCounters: ToolUsageState;
+}): { flush: () => Promise<void> } {
+  const { harness, loopGuard, toolCounters } = deps;
+
+  const flushPendingToolUsage = async (): Promise<void> => {
+    if (toolCounters.updatedAt === 0) return;
+    // #113: the counters in memory are *deltas since the last flush*. Overwriting the doc with them
+    // erased every persisted count on restart (one `read` after a boot reset 412 to 1).
+    const pending = {
+      calls: { ...toolCounters.calls },
+      nested: { ...toolCounters.nested },
+      updatedAt: toolCounters.updatedAt,
+    };
+    await harness.commit(async (tx) => {
+      const doc = await tx.doc(ToolUsageDoc);
+      for (const [name, count] of Object.entries(pending.calls)) {
+        doc.calls[name] = (doc.calls[name] ?? 0) + count;
+      }
+      for (const [name, count] of Object.entries(pending.nested)) {
+        doc.nested[name] = (doc.nested[name] ?? 0) + count;
+      }
+      const guardStats = loopGuard.stats();
+      if (guardStats !== null) doc.guards = guardStats;
+      doc.updatedAt = pending.updatedAt;
+    }, BACKGROUND_CONTEXT);
+    // Only now drop what was written: a tool call that landed during the commit stays pending, and a
+    // failed commit leaves everything pending for the next pass instead of losing it.
+    for (const [name, count] of Object.entries(pending.calls)) {
+      const left = (toolCounters.calls[name] ?? 0) - count;
+      if (left > 0) toolCounters.calls[name] = left;
+      else delete toolCounters.calls[name];
+    }
+    for (const [name, count] of Object.entries(pending.nested)) {
+      const left = (toolCounters.nested[name] ?? 0) - count;
+      if (left > 0) toolCounters.nested[name] = left;
+      else delete toolCounters.nested[name];
+    }
+    toolCounters.updatedAt =
+      Object.keys(toolCounters.calls).length + Object.keys(toolCounters.nested).length === 0
+        ? 0
+        : Date.now();
+  };
+
+  return { flush: serialised(flushPendingToolUsage) };
 }
