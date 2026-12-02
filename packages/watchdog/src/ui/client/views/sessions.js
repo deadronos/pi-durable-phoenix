@@ -1,4 +1,5 @@
 function createSessionsView({
+  ui,
   apiFetch,
   withTokenQuery,
   renderAsyncState,
@@ -8,7 +9,7 @@ function createSessionsView({
 }) {
   const baseUrl = "/api/control/v1";
   const pageSize = 50;
-  const byId = (id) => document.getElementById(id);
+  const { byId, element, label, sessionStateLabel, readJson, openEventStream } = ui;
   // `checkJs` cannot know which element type an id maps to, so the lookups whose subtype matters
   // (`.value`, `.disabled`) declare it once, here.
   const search = /** @type {HTMLInputElement} */ (byId("sessions-search"));
@@ -48,17 +49,6 @@ function createSessionsView({
   const nullable = (value, check) => value === null || check(value);
   const optional = (value, check) => value === undefined || check(value);
   const date = (value) => (value == null ? "—" : dateFormat.format(value));
-  const label = (value) => value[0].toUpperCase() + value.slice(1).replaceAll("-", " ");
-  const sessionStateLabel = (state) =>
-    ["idle", "running", "waiting", "done", "failed", "interrupted", "archived"].includes(state)
-      ? label(state)
-      : "Unknown";
-  const element = (tag, text, className = "") => {
-    const node = document.createElement(tag);
-    node.textContent = text;
-    node.className = className;
-    return node;
-  };
   const sessionName = (session) => session.title || session.key;
   const sessionByKey = (key) => sessions?.find((session) => session.key === key);
   const quantity = (current, limit, format = numberFormat) =>
@@ -336,46 +326,9 @@ function createSessionsView({
     return true;
   }
 
-  // #118: the transcript event repeats the current page on every live turn, and serialising it
-  // was the per-event cost. Entry ids are stable and the streaming assistant entry updates its
-  // text in place, so compare the rendered fields — no allocation.
-  function sameEntry(previous, next) {
-    if (previous === next) return true;
-    return (
-      Boolean(previous && next) &&
-      previous.id === next.id &&
-      previous.text === next.text &&
-      previous.role === next.role &&
-      previous.source === next.source &&
-      previous.toolName === next.toolName &&
-      previous.timestamp === next.timestamp
-    );
-  }
-  function samePage(previous, next) {
-    if (previous === next) return true;
-    if (!previous || !next) return false;
-    if (previous.nextBefore !== next.nextBefore) return false;
-    if (previous.entries.length !== next.entries.length) return false;
-    for (let index = 0; index < previous.entries.length; index += 1) {
-      if (!sameEntry(previous.entries[index], next.entries[index])) return false;
-    }
-    return true;
-  }
-
   function renderPage() {
     const page = shownPage();
-    transcript.textContent = "";
-    for (const entry of page?.entries || []) {
-      const row = element("li", "");
-      const information = [label(entry.role), label(entry.source)];
-      if (entry.toolName) information.push(entry.toolName);
-      if (entry.timestamp != null) information.push(date(entry.timestamp));
-      row.append(
-        element("div", information.join(" · "), "muted"),
-        element("p", entry.text, "session-output"),
-      );
-      transcript.append(row);
-    }
+    ui.renderSessionsTranscript(transcript, page, date);
     renderAsyncState(
       transcriptStatus,
       page?.entries.length ? "ready" : "empty",
@@ -396,11 +349,7 @@ function createSessionsView({
     newer.disabled = disabled || !selection?.history.length;
   }
 
-  async function readJson(path, signal) {
-    const response = await apiFetch(baseUrl + path, { signal });
-    if (!response.ok) throw response.status;
-    return response.json();
-  }
+  const readControlJson = (path, signal) => readJson(apiFetch, baseUrl, path, signal);
 
   function presentFailure(target, error, fallback) {
     const message =
@@ -425,7 +374,7 @@ function createSessionsView({
     updatePageControls();
     renderAsyncState(transcriptStatus, "loading", "Loading transcript…");
     try {
-      const page = await readJson(
+      const page = await readControlJson(
         "/sessions/" + encodeURIComponent(current.key) + "/transcript?" + params,
         request.signal,
       );
@@ -486,42 +435,35 @@ function createSessionsView({
     closeStream();
     renderAsyncState(connection, "loading", "Connecting to session activity…");
     const stream = new EventSource(url);
+    openEventStream(
+      stream,
+      (candidate) => source === candidate,
+      (currentStream) => {
+        renderAsyncState(connection, "loading", "Session stream reconnecting…");
+        if (currentStream.readyState === EventSource.CLOSED) {
+          closeStream();
+          retryConnection();
+        }
+      },
+      (listen) => {
+        listen("snapshot", (snapshot) => {
+          if (!validSnapshot(snapshot)) return;
+          void applySnapshot(snapshot);
+          if (source === stream) renderAsyncState(connection, "ready", "Live");
+        });
+        listen("session", (update) => {
+          if (update?.key === current.key && validLive(update.live)) renderLive(update.live);
+        });
+        listen("transcript", (page) => {
+          if (!capabilities.transcriptRead || !validPage(page)) return;
+          if (ui.sameTranscriptPage(current.latest, page)) return;
+          current.latest = page;
+          if (!current.history.length && !current.request) renderPage();
+        });
+      },
+    );
     source = stream;
     sourceUrl = url;
-    stream.onerror = () => {
-      if (source !== stream) return;
-      renderAsyncState(connection, "loading", "Session stream reconnecting…");
-      if (stream.readyState === EventSource.CLOSED) {
-        closeStream();
-        retryConnection();
-      }
-    };
-    function listen(event, handle) {
-      stream.addEventListener(event, (message) => {
-        if (source !== stream) return;
-        let value;
-        try {
-          value = JSON.parse(message.data);
-        } catch {
-          return;
-        }
-        handle(value);
-      });
-    }
-    listen("snapshot", (snapshot) => {
-      if (!validSnapshot(snapshot)) return;
-      void applySnapshot(snapshot);
-      if (source === stream) renderAsyncState(connection, "ready", "Live");
-    });
-    listen("session", (update) => {
-      if (update?.key === current.key && validLive(update.live)) renderLive(update.live);
-    });
-    listen("transcript", (page) => {
-      if (!capabilities.transcriptRead || !validPage(page)) return;
-      if (samePage(current.latest, page)) return;
-      current.latest = page;
-      if (!current.history.length && !current.request) renderPage();
-    });
   }
 
   async function select(key) {
@@ -570,7 +512,7 @@ function createSessionsView({
     const previousSessions = sessions;
     renderAsyncState(listStatus, "loading", "Loading sessions…");
     try {
-      const flags = await readJson("/capabilities", request.signal);
+      const flags = await readControlJson("/capabilities", request.signal);
       if (request.signal.aborted) return;
       if (
         !["sessionsRead", "transcriptRead", "events"].every(
@@ -586,7 +528,7 @@ function createSessionsView({
         renderAsyncState(listStatus, "ready", "Session access is unavailable.");
         return;
       }
-      const snapshot = await readJson("/sessions", request.signal);
+      const snapshot = await readControlJson("/sessions", request.signal);
       if (request.signal.aborted) return;
       if (!validSnapshot(snapshot)) throw new Error("Invalid session list");
       const previous = selection;

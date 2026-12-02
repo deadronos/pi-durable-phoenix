@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { renderDashboardClient } from "../src/dashboard-ui-client.ts";
+import { createControlUiKit } from "../src/dashboard-ui-client-kit.ts";
 import { renderDashboardShell } from "../src/dashboard-ui-shell.ts";
 import { renderDashboardStyles } from "../src/dashboard-ui-styles.ts";
 import { renderDashboardHtml } from "../src/dashboard-ui.ts";
@@ -621,6 +622,7 @@ function sessionsViewHarness() {
     },
     (callback: () => void) => timers.delete(callback),
   ) as (dependencies: {
+    ui: ReturnType<typeof createControlUiKit>;
     apiFetch: typeof apiFetch;
     renderAsyncState: typeof renderAsyncState;
     setKv: typeof setKv;
@@ -629,10 +631,11 @@ function sessionsViewHarness() {
   }) => { setActive: (active: boolean) => Promise<void>; refresh: () => Promise<void> };
   return {
     view: createView({
+      ui: createControlUiKit({ document }),
       apiFetch,
       renderAsyncState,
       setKv,
-      withTokenQuery: (url) => url + "&token=test",
+      withTokenQuery: (url: string) => url + "&token=test",
       onOpenInChat: (key: string) => opened.push(key),
     }),
     opened,
@@ -796,6 +799,7 @@ function chatViewHarness() {
     (callback: () => void) => timers.delete(callback),
     undefined,
   ) as (dependencies: {
+    ui: ReturnType<typeof createControlUiKit>;
     apiFetch: typeof apiFetch;
     withTokenQuery: (url: string) => string;
     renderAsyncState: typeof renderAsyncState;
@@ -806,8 +810,9 @@ function chatViewHarness() {
     select: (sessionKey: string) => Promise<void>;
   };
   const view = createView({
+    ui: createControlUiKit({ document }),
     apiFetch,
-    withTokenQuery: (url) => url,
+    withTokenQuery: (url: string) => url,
     renderAsyncState,
     presets: () => defaults,
   });
