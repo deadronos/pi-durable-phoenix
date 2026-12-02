@@ -1,0 +1,129 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Models } from "@earendil-works/pi-ai/models";
+import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
+import type { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import type { Harness } from "@earendil-works/pi-durable";
+import {
+  describeCompaction,
+  describeLoopGuard,
+  describeToolUsage,
+  type PhoenixBehaviorConfig,
+  type PhoenixConfigStore,
+  resolveCompactionSettings,
+  resolveThinkingLevel,
+  summarizeToolUsage,
+  type ThinkingResolution,
+  type ToolExposurePolicy,
+  ToolUsageDoc,
+  type ToolUsageState,
+} from "@pi-phoenix/core";
+import type { createLoopGuardExtension } from "../loop-guard.ts";
+import type { HotZone } from "../hotzone.ts";
+import type { PhoenixRuntime } from "../runtime.ts";
+import { describeToolPolicy } from "../tools/index.ts";
+import type { buildPhoenixRegistry } from "../tools/index.ts";
+
+/**
+ * Model selection, compaction status and the tool surface (`/status`, `phoenix_status`, the role
+ * gate's name classification). Moved verbatim out of the factory (#122 criterion 3).
+ */
+export function resolveModelThinking(
+  behavior: PhoenixBehaviorConfig,
+  models: Models,
+): ThinkingResolution {
+  const provider = behavior.model.provider;
+  const modelId = behavior.model.modelId;
+  const model = models.getModel(provider, modelId);
+  const supported =
+    model === undefined
+      ? []
+      : (getSupportedThinkingLevels(model) as ThinkingResolution["supported"]);
+  return resolveThinkingLevel(behavior.model.thinkingLevel, supported);
+}
+
+export function createToolingApi(deps: {
+  configStore: PhoenixConfigStore;
+  models: Models;
+  harness: Harness;
+  registry: ReturnType<typeof buildPhoenixRegistry>;
+  toolPolicy: () => ToolExposurePolicy;
+  codemodeSandbox: CodemodeSandbox | undefined;
+  loopGuard: ReturnType<typeof createLoopGuardExtension>;
+  toolCounters: ToolUsageState;
+  hotZone: HotZone;
+}): Pick<
+  PhoenixRuntime,
+  | "thinking"
+  | "loopGuardStats"
+  | "toolUsage"
+  | "toolExposure"
+  | "hotZoneStatus"
+  | "reloadHotZone"
+  | "compactionStatus"
+> {
+  const { configStore, models, harness, registry, toolPolicy, codemodeSandbox, loopGuard } = deps;
+  const { toolCounters, hotZone } = deps;
+  return {
+    thinking() {
+      return resolveModelThinking(configStore.get(), models);
+    },
+
+    loopGuardStats() {
+      return loopGuard.stats();
+    },
+
+    async toolUsage() {
+      // The durable doc holds the lifetime counts; the in-memory map holds what this process has
+      // seen since the last flush, so the two add up (#113).
+      const stored = await harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
+      const merged: ToolUsageState = {
+        calls: { ...stored?.calls },
+        nested: { ...stored?.nested },
+        updatedAt: 0,
+      };
+      for (const [name, count] of Object.entries(toolCounters.calls)) {
+        merged.calls[name] = (merged.calls[name] ?? 0) + count;
+      }
+      for (const [name, count] of Object.entries(toolCounters.nested)) {
+        merged.nested[name] = (merged.nested[name] ?? 0) + count;
+      }
+      const parts = [
+        describeToolUsage(summarizeToolUsage(merged)),
+        loopGuard.stats() === null
+          ? null
+          : describeLoopGuard(loopGuard.stats() ?? { soft: 0, hard: 0 }),
+      ].filter((part): part is string => part !== null);
+      return parts.length === 0 ? null : parts.join(" · ");
+    },
+
+    toolExposure() {
+      const exposure = describeToolPolicy(registry.snapshot().installed(), toolPolicy());
+      return {
+        ...exposure,
+        codemode: codemodeSandbox !== undefined,
+        // Every name the registry holds, whatever the exposure policy did with it: the role gate
+        // classifies names, not exposures, so a tool removed from the model surface is still a name
+        // a conversation could reach through `codemode` (#114).
+        names: [
+          ...new Set([...exposure.offered, ...exposure.deferred, ...exposure.removed]),
+        ].toSorted(),
+      };
+    },
+
+    hotZoneStatus() {
+      return hotZone.status();
+    },
+
+    reloadHotZone(force = false) {
+      return hotZone.reload(force);
+    },
+
+    compactionStatus() {
+      const behavior = configStore.get();
+      const model = models.getModel(behavior.model.provider, behavior.model.modelId);
+      return describeCompaction(
+        resolveCompactionSettings(behavior.harness.compaction, model?.contextWindow ?? 0),
+      );
+    },
+  };
+}

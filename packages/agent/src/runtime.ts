@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
-import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
@@ -28,12 +27,10 @@ import {
   appendAuditEvent,
   type BackupEntry,
   describeThinking,
-  resolveThinkingLevel,
   serialised,
   type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
   describeDecisionModel,
-  buildDeployReport,
   type ConfigHealth,
   ConversationPersonaDoc,
   ConversationRoleDoc,
@@ -41,21 +38,16 @@ import {
   type ControlUiPromptRequest,
   type ControlUiPromptResult,
   createMemoryExtension,
-  createBackupSetAsync,
-  describeCompaction,
   resolveCompactionSettings,
   type DeployReport,
   getIpcPaths,
   getOrCreateUserConversationId,
   type OpenCodeAuthSummary,
   type HeartbeatPayload,
-  listBackups,
-  listBackupSets,
   MemoryManager,
   PersonaManager,
   type PhoenixBehaviorConfig,
   PhoenixConfigStore,
-  type BackupSource,
   readJsonIfExists,
   redactText,
   type RebuildResult,
@@ -75,10 +67,6 @@ import {
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
-  writeRebuildRequest,
-  describeLoopGuard,
-  describeToolUsage,
-  summarizeToolUsage,
   ToolUsageDoc,
   type ToolExposurePolicy,
   type ToolUsageState,
@@ -117,7 +105,7 @@ import {
   type SkillInvocation,
   type SkillSummary,
 } from "./skills.ts";
-import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
+import { buildPhoenixRegistry } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
 import { guardedStep } from "./process-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
@@ -320,11 +308,14 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
 }
 
 import { createApprovalsApi } from "./runtime/approvals.ts";
+import { createBackup } from "./runtime/backup.ts";
 import { createControlUiApi } from "./runtime/control-ui.ts";
+import { createControlApi } from "./runtime/control.ts";
 import { buildConversationAgentChange } from "./runtime/agent-change.ts";
 import { createMcpApi } from "./runtime/mcp.ts";
 import { createPluginsApi } from "./runtime/plugins.ts";
 import { createSessionsApi } from "./runtime/sessions.ts";
+import { createToolingApi, resolveModelThinking } from "./runtime/tooling.ts";
 import { createSkillsApi } from "./runtime/skills.ts";
 import { extractTextFromEntry, readConversationEntryText } from "./runtime/entry-text.ts";
 import { extractThinking, formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
@@ -782,7 +773,6 @@ export async function createPhoenixRuntime(
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
   const backupsDir = resolve(config.dataDir, "../backups");
-  const auditPath = join(config.dataDir, "deploy-history.jsonl");
   const usageSnapshotPath = join(config.dataDir, "usage-snapshot.json");
 
   let heartbeatTimer: NodeJS.Timeout | undefined;
@@ -857,61 +847,7 @@ export async function createPhoenixRuntime(
 
   // A backup of agent.sqlite alone is not a restore: memory.sqlite, telegram.sqlite and the config
   // are written against it. One stamp per set keeps them coherent (#57).
-  const backupSources = (): BackupSource[] => [
-    { label: "agent", path: ipc.sqlitePath, kind: "sqlite" },
-    { label: "memory", path: join(config.dataDir, "memory.sqlite"), kind: "sqlite" },
-    { label: "telegram", path: join(config.dataDir, "telegram.sqlite"), kind: "sqlite" },
-    { label: "config", path: join(config.dataDir, "phoenix.config.json"), kind: "file" },
-  ];
-
-  const createBackupNow = async (): Promise<BackupEntry> => {
-    const behavior = configStore.get();
-    // #116: the copy, its `PRAGMA integrity_check` and retention all run in a worker thread. On this
-    // instance `agent.sqlite` is ~43 MB, so the synchronous version blocked timers, the heartbeat
-    // and every HTTP handler for the duration of a VACUUM INTO plus an integrity check.
-    const { set } = await createBackupSetAsync(backupSources(), backupsDir, {
-      retainCount: behavior.backups.retainCount,
-    });
-    const totalBytes = set.files.reduce((sum, file) => sum + file.sizeBytes, 0);
-    appendAuditEvent(auditPath, {
-      timestamp: new Date().toISOString(),
-      type: "backup",
-      slot: config.slot,
-      generation: config.generation,
-      summary: `Created backup set ${set.stamp}: ${String(set.files.length)} file(s), ${Math.round(totalBytes / 1024)} KiB`,
-      details: { stamp: set.stamp, files: set.files.map((file) => file.name), totalBytes },
-    });
-    const primary = set.files.find((file) => file.name.startsWith("agent-")) ?? set.files[0];
-    if (primary === undefined) {
-      throw new Error("Backup set contained no files.");
-    }
-    return primary;
-  };
-
-  // A copy set can take longer than the 60 s tick, and the gate below reads the sets *on disk* — a
-  // set only appears there when the worker has finished (#116). Without this flag a slow volume
-  // starts a second worker under a new stamp: two concurrent `VACUUM INTO`s and two retention passes.
-  let backupInFlight = false;
-
-  const maybeRunScheduledBackup = async (): Promise<void> => {
-    if (backupInFlight) return;
-    // Section defaults are merged at config load (#57), so `enabled` is present and defaults to true.
-    const cfg = configStore.get().backups;
-    if (!cfg.enabled || !existsSync(ipc.sqlitePath)) {
-      return;
-    }
-    const existing = listBackupSets(backupsDir);
-    const intervalMs = cfg.intervalHours * 3_600_000;
-    const latestMs = existing[0] ? Date.parse(existing[0].createdAt) : 0;
-    if (Date.now() - latestMs >= intervalMs) {
-      backupInFlight = true;
-      try {
-        await createBackupNow();
-      } finally {
-        backupInFlight = false;
-      }
-    }
-  };
+  const backup = createBackup(config, configStore, ipc, backupsDir);
 
   const writeHeartbeat = () => {
     const payload: HeartbeatPayload = {
@@ -944,17 +880,6 @@ export async function createPhoenixRuntime(
       return root;
     }
     return (await harness.conversation(conversationId, BACKGROUND_CONTEXT)) ?? root;
-  };
-
-  const resolveModelThinking = (behavior: PhoenixBehaviorConfig): ThinkingResolution => {
-    const provider = behavior.model.provider;
-    const modelId = behavior.model.modelId;
-    const model = (options.models ?? defaultModels()).getModel(provider, modelId);
-    const supported =
-      model === undefined
-        ? []
-        : (getSupportedThinkingLevels(model) as ThinkingResolution["supported"]);
-    return resolveThinkingLevel(behavior.model.thinkingLevel, supported);
   };
 
   /**
@@ -1032,7 +957,7 @@ export async function createPhoenixRuntime(
 
     // Report (and apply) the level the selected model actually supports, instead of letting a
     // provider silently ignore an unsupported one.
-    const thinkingInfo = resolveModelThinking(behavior);
+    const thinkingInfo = resolveModelThinking(behavior, models);
     if (thinkingInfo.clamped) {
       console.warn(
         `[pi-phoenix] Thinking level: ${describeThinking(thinkingInfo)} — using ${thinkingInfo.effective}.`,
@@ -1166,131 +1091,24 @@ export async function createPhoenixRuntime(
       controlUiChatTask,
     }),
 
-    thinking() {
-      return resolveModelThinking(configStore.get());
-    },
-
-    loopGuardStats() {
-      return loopGuard.stats();
-    },
-
-    async toolUsage() {
-      // The durable doc holds the lifetime counts; the in-memory map holds what this process has
-      // seen since the last flush, so the two add up (#113).
-      const stored = await harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
-      const merged: ToolUsageState = {
-        calls: { ...stored?.calls },
-        nested: { ...stored?.nested },
-        updatedAt: 0,
-      };
-      for (const [name, count] of Object.entries(toolCounters.calls)) {
-        merged.calls[name] = (merged.calls[name] ?? 0) + count;
-      }
-      for (const [name, count] of Object.entries(toolCounters.nested)) {
-        merged.nested[name] = (merged.nested[name] ?? 0) + count;
-      }
-      const parts = [
-        describeToolUsage(summarizeToolUsage(merged)),
-        loopGuard.stats() === null
-          ? null
-          : describeLoopGuard(loopGuard.stats() ?? { soft: 0, hard: 0 }),
-      ].filter((part): part is string => part !== null);
-      return parts.length === 0 ? null : parts.join(" · ");
-    },
-
-    toolExposure() {
-      const exposure = describeToolPolicy(registry.snapshot().installed(), toolPolicy());
-      return {
-        ...exposure,
-        codemode: codemodeSandbox !== undefined,
-        // Every name the registry holds, whatever the exposure policy did with it: the role gate
-        // classifies names, not exposures, so a tool removed from the model surface is still a name
-        // a conversation could reach through `codemode` (#114).
-        names: [
-          ...new Set([...exposure.offered, ...exposure.deferred, ...exposure.removed]),
-        ].toSorted(),
-      };
-    },
-
-    hotZoneStatus() {
-      return hotZone.status();
-    },
-
-    reloadHotZone(force = false) {
-      return hotZone.reload(force);
-    },
+    ...createToolingApi({
+      configStore,
+      models,
+      harness,
+      registry,
+      toolPolicy,
+      codemodeSandbox,
+      loopGuard,
+      toolCounters,
+      hotZone,
+    }),
 
     setOwnerNotifier(fn) {
       ownerNotifier = fn;
     },
 
-    configHealth() {
-      return configStore.health();
-    },
-
-    openCodeAuthSummary() {
-      // Report what *this process* hydrated at boot, not what is on disk now: a key saved through
-      // the dashboard only becomes effective after the restart it triggers (#131). The old `??`
-      // re-resolved the stores, but hydration has already set OPENCODE_API_KEY, so the fallback
-      // labelled a file key as `env` (#140 P2-5). No fallback beats a wrong answer.
-      return config.openCodeAuth;
-    },
-
-    compactionStatus() {
-      const behavior = configStore.get();
-      const model = (options.models ?? defaultModels()).getModel(
-        behavior.model.provider,
-        behavior.model.modelId,
-      );
-      return describeCompaction(
-        resolveCompactionSettings(behavior.harness.compaction, model?.contextWindow ?? 0),
-      );
-    },
-
-    createBackup: createBackupNow,
-
-    backupStatus() {
-      const sets = listBackupSets(backupsDir);
-      const newest = sets[0];
-      const enabled = configStore.get().backups.enabled;
-      if (newest === undefined) {
-        return { sets: 0, newestAt: null, ageHours: null, enabled };
-      }
-      const ageHours =
-        Math.round(((Date.now() - Date.parse(newest.createdAt)) / 3_600_000) * 10) / 10;
-      return { sets: sets.length, newestAt: newest.createdAt, ageHours, enabled };
-    },
-
-    listBackups() {
-      return listBackups(backupsDir);
-    },
-
-    deployReport() {
-      return buildDeployReport({
-        dataDir: config.dataDir,
-        slot: config.slot,
-        generation: config.generation,
-        liveDir: config.liveDir,
-        stagingDir: config.stagingDir,
-        ...(config.workspaceDir !== undefined ? { workspaceDir: config.workspaceDir } : {}),
-        historyLimit: 8,
-      });
-    },
-
-    async requestRebuild(ref: string, reason?: string) {
-      const queued = writeRebuildRequest(config.brokerDir ?? resolve(config.dataDir, "../broker"), {
-        ref,
-        reason,
-        slot: config.slot,
-        generation: config.generation,
-      });
-      return {
-        id: queued.request.id,
-        ref: queued.request.ref,
-        digest: queued.digest,
-        path: queued.path,
-      };
-    },
+    ...createControlApi(config, configStore),
+    ...backup.api,
 
     resolveTelegramUser(userId: number) {
       return resolveUserAccess(userId, configStore.get());
@@ -1377,7 +1195,7 @@ export async function createPhoenixRuntime(
         void budgetGuard.ensure().catch((err: unknown) => {
           console.error("[pi-phoenix] Budget guard startup failed:", err);
         });
-        void maybeRunScheduledBackup().catch((err: unknown) => {
+        void backup.maybeRunScheduled().catch((err: unknown) => {
           console.error("[pi-phoenix] Scheduled SQLite backup failed:", err);
         });
         void writeUsageSnapshot();

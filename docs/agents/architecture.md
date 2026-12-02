@@ -16,8 +16,11 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   `src/runtime.ts` is being split the same way (#122 criterion 3): `runtime/status.ts` renders the
   live progress line (`formatLiveStatus`, thinking and the running-output tail), `runtime/usage.ts`
   aggregates token/cost totals, `runtime/entry-text.ts` reads assistant-entry text,
-  `runtime/agent-change.ts` builds the per-turn agent change, and the returned object's surfaces are
-  built by `runtime/{skills,approvals,plugins,mcp,sessions,control-ui}.ts` — each a
+  `runtime/agent-change.ts` builds the per-turn agent change; `runtime/tooling.ts` owns model
+  thinking/compaction resolution and the tool-exposure surface; `runtime/backup.ts` owns the backup
+  set (sources, worker-thread copy, 60 s schedule); `runtime/control.ts` the deploy/rebuild/view
+  surface; and the returned object's remaining surfaces are built by
+  `runtime/{skills,approvals,plugins,mcp,sessions,control-ui}.ts` — each a
   `(deps) => Pick<PhoenixRuntime, …>` constructor, so the interface keeps typing every member and
   its parameters. `runtime.ts` keeps the composition root, and `test/runtime-surface.test.ts` pins
   the pre-split export list, every runtime member with its arity, and the helper output for fixed
