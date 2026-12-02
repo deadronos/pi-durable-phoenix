@@ -134,10 +134,17 @@ function harness(
 describe("desktop lifecycle (#78)", () => {
   it("does nothing when disabled, and says why", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "phoenix-desktop-off-"));
+    const commands: string[] = [];
     const desktop = createDesktop({
-      config: () => resolveDesktopConfig(undefined),
+      config() {
+        assert.equal(this.dataDir, dataDir);
+        return resolveDesktopConfig(undefined);
+      },
       dataDir,
-      run: async () => ({ code: 1, stdout: "", stderr: "" }),
+      run: async (command) => {
+        commands.push(command);
+        return { code: 1, stdout: "", stderr: "" };
+      },
       spawnDaemon: () => {
         throw new Error("must not spawn when disabled");
       },
@@ -146,9 +153,16 @@ describe("desktop lifecycle (#78)", () => {
       const status = await desktop.status();
       assert.equal(status.enabled, false);
       assert.match(status.reason ?? "", /desktop\.enabled is false/);
+      const started = await desktop.ensureStarted();
+      assert.equal(started.running, false);
+      assert.match(started.reason ?? "", /desktop\.enabled is false/);
       const shot = await desktop.screenshot();
       assert.equal(shot.ok, false);
       assert.match(shot.ok === false ? shot.error : "", /desktop\.enabled is false/);
+      const input = await desktop.input({ action: "start" });
+      assert.equal(input.ok, false);
+      assert.match(input.message, /desktop\.enabled is false/);
+      assert.deepEqual(commands, [], "disabled runner does not invoke external commands");
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
