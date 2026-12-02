@@ -106,4 +106,57 @@ describe("loop guard (#70)", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("does not let one conversation's repeats trip another conversation's guard", async () => {
+    // #113: the guard held a single process-wide run counter, so two sessions making the same call
+    // were counted as one loop. Two conversations, two identical reads each: with softAfter=3 that
+    // is nothing to report — pre-fix the second conversation continued the first's count.
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-loop-guard-scope-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+
+      const target = join(dir, "scoped-target.txt");
+      writeFileSync(target, "unchanged\n", "utf8");
+      const readTwiceThenAnswer = () => [
+        fauxAssistantMessage(fauxToolCall("read", { path: target }), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("read", { path: target }), { stopReason: "toolUse" }),
+        fauxAssistantMessage("done reading"),
+      ];
+      faux.setResponses([...readTwiceThenAnswer(), ...readTwiceThenAnswer()]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        runtime.configStore.update((prev) => ({
+          ...prev,
+          tools: { ...prev.tools, loopGuard: { softAfter: 3, hardAfter: 6, ignore: [] } },
+        }));
+        const first = await runtime.createChatSession({ title: "one" });
+        const second = await runtime.createChatSession({ title: "two" });
+        await runtime.prompt("Read that file twice.", {
+          conversationId: first.conversationId,
+          requestId: "web:guard-1",
+        });
+        await runtime.prompt("Read that file twice.", {
+          conversationId: second.conversationId,
+          requestId: "web:guard-2",
+        });
+        assert.equal(
+          runtime.loopGuardStats(),
+          null,
+          "two conversations x two identical reads is not a loop in either of them",
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

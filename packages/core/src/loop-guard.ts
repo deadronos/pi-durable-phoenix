@@ -64,10 +64,16 @@ export type LoopVerdict =
 const NUDGE = (count: number, name: string): string =>
   `\n\n[loop guard] This is identical call #${String(count)} to \`${name}\` with identical arguments and unchanged output. If it is not converging, change approach or stop and report.`;
 
+/** Trigger counts, monotonic for the life of whatever owns them (one process, or one guard set). */
+export type LoopGuardCounters = { soft: number; hard: number };
+
 /**
  * Stateful detector for one conversation's run. Call {@link begin} before a tool executes and
  * {@link settle} with the result's text afterwards; the counters are per signature run, and any
  * different call starts a new run.
+ *
+ * One guard watches **one conversation** (#113). Pass a shared {@link LoopGuardCounters} to keep the
+ * trigger totals across the guards of a {@link LoopGuardSet}; the run state stays per instance.
  */
 export class LoopGuard {
   private current: {
@@ -76,12 +82,17 @@ export class LoopGuard {
     count: number;
     outputHash: string | null;
   } | null = null;
-  private softCount = 0;
-  private hardCount = 0;
+  private counters: LoopGuardCounters;
 
-  private readonly config: LoopGuardConfig;
+  private config: LoopGuardConfig;
 
-  constructor(config: LoopGuardConfig = DEFAULT_LOOP_GUARD) {
+  constructor(config: LoopGuardConfig = DEFAULT_LOOP_GUARD, counters?: LoopGuardCounters) {
+    this.config = config;
+    this.counters = counters ?? { soft: 0, hard: 0 };
+  }
+
+  /** Hot config reload: the run in progress keeps its count, only the thresholds move. */
+  configure(config: LoopGuardConfig): void {
     this.config = config;
   }
 
@@ -102,7 +113,7 @@ export class LoopGuard {
     }
     const count = this.current.count;
     if (count >= this.config.hardAfter) {
-      this.hardCount += 1;
+      this.counters.hard += 1;
       return {
         action: "block",
         count,
@@ -133,18 +144,103 @@ export class LoopGuard {
     this.current.outputHash = outputHash;
     if (this.current.count < this.config.softAfter)
       return { count: this.current.count, nudge: null };
-    this.softCount += 1;
+    this.counters.soft += 1;
     return { count: this.current.count, nudge: NUDGE(this.current.count, name) };
   }
 
-  /** Trigger counts for the usage doc; monotonic for the life of the process. */
-  stats(): { soft: number; hard: number } {
-    return { soft: this.softCount, hard: this.hardCount };
+  /** Trigger counts for the usage doc; monotonic for the life of the counter object. */
+  stats(): LoopGuardCounters {
+    return { soft: this.counters.soft, hard: this.counters.hard };
   }
 
   /** Current run length, for tests and `/status`. */
   runLength(): number {
     return this.current?.count ?? 0;
+  }
+}
+
+/** How many conversations a set remembers before it forgets the least recently used one. */
+export const DEFAULT_LOOP_GUARD_CONVERSATIONS = 256;
+
+/**
+ * One {@link LoopGuard} per conversation (#113).
+ *
+ * The guard is process-global by necessity — one extension instance serves every conversation —
+ * but its *state* must not be: two sessions making the identical call are not a loop, and
+ * interleaving them into a single run both hid real loops and blocked innocent ones. So the state
+ * is keyed by conversation, the trigger totals are shared, and the map is bounded so a long-lived
+ * process cannot grow one entry per conversation it ever saw.
+ *
+ * Config reloads call {@link configure}: thresholds follow the config, the run in progress and the
+ * accumulated totals survive (a config edit used to recreate `new LoopGuard()` and wipe them).
+ */
+export class LoopGuardSet {
+  private readonly guards = new Map<string, LoopGuard>();
+  private readonly counters: LoopGuardCounters = { soft: 0, hard: 0 };
+  private readonly maxConversations: number;
+  private config: LoopGuardConfig;
+
+  constructor(
+    config: LoopGuardConfig = DEFAULT_LOOP_GUARD,
+    options: { maxConversations?: number } = {},
+  ) {
+    this.config = config;
+    this.maxConversations = Math.max(
+      1,
+      options.maxConversations ?? DEFAULT_LOOP_GUARD_CONVERSATIONS,
+    );
+  }
+
+  /** Hot-reload the thresholds without dropping the run state or the totals. */
+  configure(config: LoopGuardConfig): void {
+    this.config = config;
+    for (const guard of this.guards.values()) guard.configure(config);
+  }
+
+  /** The guard for one conversation, least-recently-used eviction beyond the cap. */
+  private guardFor(conversationId: string): LoopGuard {
+    const existing = this.guards.get(conversationId);
+    if (existing !== undefined) {
+      // Re-insert so `Map` insertion order tracks recency: the first key is the stalest.
+      this.guards.delete(conversationId);
+      this.guards.set(conversationId, existing);
+      return existing;
+    }
+    const guard = new LoopGuard(this.config, this.counters);
+    this.guards.set(conversationId, guard);
+    if (this.guards.size > this.maxConversations) {
+      const oldest = this.guards.keys().next();
+      if (!oldest.done) this.guards.delete(oldest.value);
+    }
+    return guard;
+  }
+
+  begin(conversationId: string, name: string, args: unknown): LoopVerdict {
+    return this.guardFor(conversationId).begin(name, args);
+  }
+
+  settle(
+    conversationId: string,
+    name: string,
+    args: unknown,
+    output: string,
+  ): { count: number; nudge: string | null } {
+    return this.guardFor(conversationId).settle(name, args, output);
+  }
+
+  /** Totals across every conversation this set has seen; shared by all its guards. */
+  stats(): LoopGuardCounters {
+    return { soft: this.counters.soft, hard: this.counters.hard };
+  }
+
+  /** Run length for one conversation, for tests and `/status`. */
+  runLength(conversationId: string): number {
+    return this.guards.get(conversationId)?.runLength() ?? 0;
+  }
+
+  /** Tracked conversations, so the bound is testable. */
+  size(): number {
+    return this.guards.size;
   }
 }
 

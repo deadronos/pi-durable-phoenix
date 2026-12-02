@@ -63,10 +63,13 @@ export {
 export {
   canonicalJson,
   DEFAULT_LOOP_GUARD,
+  DEFAULT_LOOP_GUARD_CONVERSATIONS,
   describeLoopGuard,
   hashText,
   LoopGuard,
   type LoopGuardConfig,
+  type LoopGuardCounters,
+  LoopGuardSet,
   type LoopVerdict,
   resolveLoopGuardConfig,
   toolCallSignature,

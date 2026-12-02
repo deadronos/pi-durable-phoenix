@@ -5,6 +5,7 @@ import {
   DEFAULT_LOOP_GUARD,
   describeLoopGuard,
   LoopGuard,
+  LoopGuardSet,
   resolveLoopGuardConfig,
   toolCallSignature,
 } from "../src/loop-guard.ts";
@@ -81,5 +82,67 @@ describe("loop guard (#70)", () => {
       hardAfter: 5,
       ignore: [],
     });
+  });
+
+  // #113: one process serves many conversations; the run state must not be shared by them.
+  it("keeps two conversations' identical calls apart", () => {
+    const guards = new LoopGuardSet({ softAfter: 3, hardAfter: 6, ignore: [] });
+    // Three identical calls, but two from one conversation and one from another: neither is a loop.
+    for (let index = 0; index < 2; index += 1) {
+      assert.equal(guards.begin("conv-a", "read", { path: "/tmp/x" }).action, "allow", "index");
+      guards.settle("conv-a", "read", { path: "/tmp/x" }, "same");
+    }
+    const other = guards.begin("conv-b", "read", { path: "/tmp/x" });
+    assert.deepEqual(other, { action: "allow", count: 1 }, "the second conversation starts at 1");
+    assert.deepEqual(
+      guards.settle("conv-b", "read", { path: "/tmp/x" }, "same"),
+      { count: 1, nudge: null },
+      "no nudge: conversation b has seen this call once",
+    );
+    assert.deepEqual(guards.stats(), { soft: 0, hard: 0 });
+    assert.equal(guards.runLength("conv-a"), 2);
+    assert.equal(guards.runLength("conv-b"), 1);
+
+    // A genuine loop in one conversation still fires, and only for that one.
+    for (let index = 0; index < 4; index += 1) {
+      guards.begin("conv-a", "read", { path: "/tmp/x" });
+      guards.settle("conv-a", "read", { path: "/tmp/x" }, "same");
+    }
+    const blocked = guards.begin("conv-a", "read", { path: "/tmp/x" });
+    assert.equal(blocked.action, "block");
+    assert.equal(guards.begin("conv-b", "read", { path: "/tmp/x" }).action, "allow");
+    assert.ok(guards.stats().hard >= 1);
+  });
+
+  it("keeps the trigger totals across a config reload", () => {
+    const guards = new LoopGuardSet({ softAfter: 2, hardAfter: 3, ignore: [] });
+    guards.begin("conv-a", "bash", { command: "ls" });
+    guards.settle("conv-a", "bash", { command: "ls" }, "same");
+    guards.begin("conv-a", "bash", { command: "ls" });
+    guards.settle("conv-a", "bash", { command: "ls" }, "same");
+    assert.deepEqual(guards.stats(), { soft: 1, hard: 0 });
+    assert.equal(guards.runLength("conv-a"), 2, "the run in progress survives the reload");
+
+    // A config edit used to recreate the guard and wipe both. It now only moves the thresholds.
+    guards.configure({ softAfter: 4, hardAfter: 8, ignore: [] });
+    assert.deepEqual(guards.stats(), { soft: 1, hard: 0 });
+    assert.equal(guards.runLength("conv-a"), 2);
+    assert.equal(
+      guards.settle("conv-a", "bash", { command: "ls" }, "same").nudge,
+      null,
+      "the new softAfter (4) applies to the same run",
+    );
+  });
+
+  it("bounds the number of tracked conversations, evicting the least recently used", () => {
+    const guards = new LoopGuardSet(DEFAULT_LOOP_GUARD, { maxConversations: 2 });
+    guards.begin("a", "read", {});
+    guards.begin("b", "read", {});
+    guards.begin("a", "read", {}); // a is now the most recently used
+    guards.begin("c", "read", {}); // evicts b, not a
+    assert.equal(guards.size(), 2);
+    assert.equal(guards.runLength("a"), 2, "the recently used conversation keeps its run");
+    assert.equal(guards.runLength("b"), 0, "the stalest conversation was dropped");
+    assert.equal(guards.runLength("c"), 1);
   });
 });
