@@ -50,11 +50,13 @@ Fix broken user-facing controls and command drift before refactoring the UI and 
 
 Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrashing.
 
-- [ ] **#116** — `perf(storage)`: offload SQLite backups off main thread, remove duplicate `integrity_check`, fix hyphenated `stampOf()` & partial-set cleanup, add WAL/`busy_timeout`/statement caching to `memory.ts` & `delivery.ts`.
-- [ ] **#117** — `perf(agent)`: key `SkillManager`/`PluginManager` ESM imports by `mtimeMs`, reject impossible cron dates (`0 0 31 2 *`), parallelize preflight/MCP/git-diff, hoist regexes & serialize `ApprovalManager.reconcile()`.
+- [x] **#116** — `perf(storage)`: offload SQLite backups off main thread, remove duplicate `integrity_check`, fix hyphenated `stampOf()` & partial-set cleanup, add WAL/`busy_timeout`/statement caching to `memory.ts` & `delivery.ts`.
+- [x] **#117** — `perf(agent)`: key `SkillManager`/`PluginManager` ESM imports by `mtimeMs`, reject impossible cron dates (`0 0 31 2 *`), parallelize preflight/MCP/git-diff, hoist regexes & serialize `ApprovalManager.reconcile()`.
 - [ ] **#118** — `perf(watchdog)`: batch SSE log appends with `requestAnimationFrame`, replace `JSON.stringify` diffing in Sessions, cache `lastCrashLog`, tail-read audit log, fix $O(N^2)$ WebSocket framing & add gzip/ETag.
 
 **Execution note:** `#116`, `#117`, and `#118` are largely disjoint and can run in parallel once Batch 3 lands.
+
+**Status: #116 and #117 ✅ merged** — PR #138, merge `216ce40`, 495 tests. `#118` is deliberately excluded: it is watchdog code and rides the next image rebuild. The review round found no P0 but two P1s worth the round: a backup set was not atomic and the manifest was never read, so a worker killed mid-copy left members that **counted for retention and reported as healthy** (now temp-named and renamed only when complete, and a stamp without a manifest is not listed or retained); and the "4× faster memory search" measured a cold-reindex baseline the pre-fix code never ran — the real win is ~15 µs of a ~425 µs call (~4 %), which the PR now says instead.
 
 ---
 
