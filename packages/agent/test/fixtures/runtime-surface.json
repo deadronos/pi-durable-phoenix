@@ -1,0 +1,765 @@
+{
+  "moduleExports": [
+    "createPhoenixRuntime",
+    "formatLiveStatus",
+    "normalizeShowThinking",
+    "readConversationEntryText"
+  ],
+  "moduleFunctions": [
+    "createPhoenixRuntime",
+    "formatLiveStatus",
+    "normalizeShowThinking",
+    "readConversationEntryText"
+  ],
+  "runtimeObject": [
+    {
+      "name": "abort",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "approvalManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "approveSkillDraft",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "backupStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "breakLease",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "close",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "closeSession",
+      "kind": "function",
+      "arity": 3
+    },
+    {
+      "name": "compact",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "compactionStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "config",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "configHealth",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "configStore",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "continueSession",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "controlUiCapabilities",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "controlUiObserve",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "controlUiSessionConversationId",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "controlUiSnapshot",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "controlUiTranscript",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "conversationForUser",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "createBackup",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "createChatSession",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "cronManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "decisionModelStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "deployReport",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "enqueueControlUiPrompt",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "getConversationPersona",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "getUsage",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "handlePostBootNotices",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "harness",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "hotZoneStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "invokeSkill",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "leaseStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "listBackups",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "listPendingApprovals",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "listPlugins",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "listSkillDrafts",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "listSkills",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "loopGuardStats",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "mcpManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "mcpStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "memoryManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "noteSessionActivity",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "openCodeAuthSummary",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "personaManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "pluginManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "prompt",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "pruneSessions",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "readSessionInbox",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "reclaimSession",
+      "kind": "function",
+      "arity": 3
+    },
+    {
+      "name": "rejectSkillDraft",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "reloadHotZone",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "reloadMcp",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "reloadPlugins",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "requestRebuild",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "reset",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "resolveApproval",
+      "kind": "function",
+      "arity": 4
+    },
+    {
+      "name": "resolveTelegramUser",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "root",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "searchSkills",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "sendSessionMessage",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "sessionTools",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "sessions",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "setApprovalHandler",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "setConversationPersona",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "setOwnerNotifier",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "showSkill",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "showSkillDraft",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "skillManager",
+      "kind": "object",
+      "arity": null
+    },
+    {
+      "name": "spawnSubagent",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "spawnWarmSubagent",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "startHeartbeat",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "steerSession",
+      "kind": "function",
+      "arity": 3
+    },
+    {
+      "name": "stopHeartbeat",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "supervisorConfig",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "supervisorTick",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "sweepOrphanedSessions",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "thinking",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "toolExposure",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "toolUsage",
+      "kind": "function",
+      "arity": 0
+    }
+  ],
+  "sessionTools": [
+    {
+      "name": "breakLease",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "close",
+      "kind": "function",
+      "arity": 2
+    },
+    {
+      "name": "continue",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "leaseStatus",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "list",
+      "kind": "function",
+      "arity": 0
+    },
+    {
+      "name": "pruneSessions",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "readInbox",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "sendMessage",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "spawn",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "spawnWarm",
+      "kind": "function",
+      "arity": 1
+    },
+    {
+      "name": "steer",
+      "kind": "function",
+      "arity": 3
+    }
+  ],
+  "toolExposure": {
+    "offered": [
+      "read",
+      "write",
+      "edit",
+      "bash",
+      "phoenix_status",
+      "phoenix_sync_staging",
+      "phoenix_preflight",
+      "phoenix_request_swap",
+      "phoenix_request_rebuild",
+      "phoenix_queue_wakeup",
+      "phoenix_sessions",
+      "session_send",
+      "session_inbox",
+      "subagent_spawn",
+      "subagent_steer",
+      "subagent_continue",
+      "subagent_close",
+      "subagent_prune",
+      "subagent_lease_break",
+      "desktop_status",
+      "desktop_screenshot",
+      "desktop_input",
+      "cron_add",
+      "cron_list",
+      "cron_remove",
+      "budget_status",
+      "memory_search",
+      "memory_write",
+      "memory_read",
+      "skill_list",
+      "skill_search",
+      "skill_show",
+      "skill_invoke",
+      "skill_drafts",
+      "tool_search",
+      "current_time"
+    ],
+    "deferred": [],
+    "removed": [],
+    "codemode": false,
+    "names": [
+      "bash",
+      "budget_status",
+      "cron_add",
+      "cron_list",
+      "cron_remove",
+      "current_time",
+      "desktop_input",
+      "desktop_screenshot",
+      "desktop_status",
+      "edit",
+      "memory_read",
+      "memory_search",
+      "memory_write",
+      "phoenix_preflight",
+      "phoenix_queue_wakeup",
+      "phoenix_request_rebuild",
+      "phoenix_request_swap",
+      "phoenix_sessions",
+      "phoenix_status",
+      "phoenix_sync_staging",
+      "read",
+      "session_inbox",
+      "session_send",
+      "skill_drafts",
+      "skill_invoke",
+      "skill_list",
+      "skill_search",
+      "skill_show",
+      "subagent_close",
+      "subagent_continue",
+      "subagent_lease_break",
+      "subagent_prune",
+      "subagent_spawn",
+      "subagent_steer",
+      "tool_search",
+      "write"
+    ]
+  },
+  "usageSnapshotKeys": ["activeTasks", "models", "tools", "totals", "updatedAt"],
+  "usageTotalsKeys": ["cacheRead", "cacheWrite", "costUsd", "input", "output", "totalTokens"],
+  "usageTotals": {
+    "input": 0,
+    "output": 0,
+    "cacheRead": 0,
+    "cacheWrite": 0,
+    "totalTokens": 0,
+    "costUsd": 0
+  },
+  "usageActiveTasks": 0,
+  "liveStatus": [
+    {
+      "label": "no run",
+      "output": null
+    },
+    {
+      "label": "thinking",
+      "output": "⏳ Thinking (turn 1)..."
+    },
+    {
+      "label": "thinking live",
+      "output": "⏳ Thinking (turn 3)..."
+    },
+    {
+      "label": "compacting",
+      "output": "⏳ Compacting conversation context (turn 2)..."
+    },
+    {
+      "label": "approval",
+      "output": "🔐 Waiting for approval on bash (turn 1)..."
+    },
+    {
+      "label": "running with output",
+      "output": "⏳ Running bash (turn 1)...\n  └ bash\n  │ (+6 earlier lines)\n  │ line 5\n  │ line 6\n  │ line 7\n  │ line 8\n  │ line 9\n  │ line 10\n  │ line 11\n  │ line 12"
+    },
+    {
+      "label": "retry",
+      "output": "⏳ Retrying model request (attempt 3, turn 1)..."
+    },
+    {
+      "label": "thinking with reasoning",
+      "output": "⏳ Thinking (turn 1)...\n  🧠 why"
+    }
+  ],
+  "thinkingValues": [
+    {
+      "input": "off",
+      "output": "off"
+    },
+    {
+      "input": "live",
+      "output": "live"
+    },
+    {
+      "input": "final",
+      "output": "final"
+    },
+    {
+      "input": " LIVE ",
+      "output": "live"
+    },
+    {
+      "input": "",
+      "output": "off"
+    },
+    {
+      "input": null,
+      "output": "off"
+    },
+    {
+      "input": "weird",
+      "output": "off"
+    }
+  ],
+  "usageCases": [
+    {
+      "label": "empty buckets",
+      "totals": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "costUsd": 0
+      },
+      "models": {},
+      "tools": {},
+      "activeTasks": 0,
+      "updatedAtIsIso": true
+    },
+    {
+      "label": "two models one tool",
+      "totals": {
+        "input": 6,
+        "output": 2,
+        "cacheRead": 3,
+        "cacheWrite": 4,
+        "totalTokens": 22,
+        "costUsd": 0.75
+      },
+      "models": {
+        "m1": {
+          "input": 1,
+          "output": 2,
+          "cacheRead": 3,
+          "cacheWrite": 4,
+          "totalTokens": 10,
+          "cost": {
+            "total": 0.5
+          }
+        },
+        "m2": {
+          "input": 5,
+          "output": 0,
+          "totalTokens": 5
+        }
+      },
+      "tools": {
+        "t1": {
+          "totalTokens": 7,
+          "cost": {
+            "total": 0.25
+          }
+        }
+      },
+      "activeTasks": 2,
+      "updatedAtIsIso": true
+    }
+  ],
+  "agentChangeCases": [
+    {
+      "label": "owner default",
+      "output": {
+        "model": {
+          "provider": "p",
+          "modelId": "m"
+        },
+        "thinkingLevel": "medium",
+        "cwd": "/tmp/cwd",
+        "maxTurns": 7
+      }
+    },
+    {
+      "label": "guest default",
+      "output": {
+        "model": {
+          "provider": "p",
+          "modelId": "m"
+        },
+        "thinkingLevel": "medium",
+        "cwd": "/tmp/cwd",
+        "maxTurns": 7
+      }
+    },
+    {
+      "label": "user override",
+      "output": {
+        "model": {
+          "provider": "p",
+          "modelId": "m"
+        },
+        "thinkingLevel": "medium",
+        "cwd": "/tmp/cwd",
+        "maxTurns": 3
+      }
+    },
+    {
+      "label": "no harness maxTurns",
+      "output": {
+        "model": {
+          "provider": "p",
+          "modelId": "m"
+        },
+        "thinkingLevel": "medium",
+        "cwd": "/tmp/cwd",
+        "maxTurns": null
+      }
+    },
+    {
+      "label": "no harness maxTurns guest",
+      "output": {
+        "model": {
+          "provider": "p",
+          "modelId": "m"
+        },
+        "thinkingLevel": "medium",
+        "cwd": "/tmp/cwd",
+        "maxTurns": 5
+      }
+    }
+  ],
+  "tailCases": [
+    {
+      "label": "empty",
+      "output": []
+    },
+    {
+      "label": "blank",
+      "output": []
+    },
+    {
+      "label": "long tail",
+      "output": [
+        "  │ (+7 earlier lines)",
+        "  │ 5-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 6-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 7-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 8-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 9-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 10-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 11-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…",
+        "  │ 12-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx…"
+      ]
+    }
+  ]
+}
