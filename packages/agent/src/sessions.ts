@@ -1524,7 +1524,7 @@ export class SessionManager {
 
   private async updateState(
     key: string,
-    patch: Partial<Pick<SessionRecord, "state" | "lastSummary" | "lastError">>,
+    patch: Partial<Pick<SessionRecord, "state" | "lastSummary" | "lastError" | "continuable">>,
   ): Promise<void> {
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
@@ -1610,7 +1610,10 @@ export class SessionManager {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
-    await this.updateState(key, { state: "running" });
+    // A steer starts a run on a row that may have been *paused* (`continuable: true`, #141). The
+    // flag has to die with the pause: while it lingers on a `running` row, `continueSession()` will
+    // happily start a second run on a session that is already executing.
+    await this.updateState(key, { state: "running", continuable: false });
     return { ok: true };
   }
 

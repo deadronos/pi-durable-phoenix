@@ -175,8 +175,13 @@ Each spawned session is driven by a durable task (`phoenix.subagent`, registered
 `maxTurns` with `unanswered` + `reason: "turn_limit"`, and documents that "a continue resumes on its
 results". Phoenix now uses that: the settle sets `continuable: true` on the row and on the report, the
 summary reads `Stopped at N turns — resumable: subagent_continue <key>`, `lastError` stays `null` (so
-the dashboard does not render it as a Failure), and the report line says `paused (resumable)`. The
-state stays `failed` on purpose — both supervisor predicates already treat it as terminal-but-quiet:
+the dashboard does not render it as a Failure), and the report line says `paused (resumable)`.
+
+A steer or a fresh input on a paused row starts a run, and **clears `continuable`** at the same time
+(`steerSession`): while the flag lingered on a `running` row, `continueSession()` would start a second
+run on a session that was already executing (#143 review).
+
+The state stays `failed` on purpose — both supervisor predicates already treat it as terminal-but-quiet:
 `decideSupervisorAction()` answers `none/not-running` (the tick asks "is something executing now?")
 and `sweepOrphanedSessions()` only looks at active rows (the boot sweep asks "can anything still
 settle this row?"). A new `SessionState` value would instead be rejected by validators baked into the

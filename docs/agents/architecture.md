@@ -122,12 +122,16 @@ Watchdog and the agent share an OS user in the deployment. The watchdog uses the
 host allowlist and authentication for all four routes, including SSE. It forwards only the request
 fields shown here and does not forward the dashboard token or upstream response headers.
 
-| Dashboard GET                                     | Agent GET                             | Accepted query fields |
-| ------------------------------------------------- | ------------------------------------- | --------------------- |
-| `/api/control/v1/capabilities`                    | `/v1/capabilities`                    | —                     |
-| `/api/control/v1/sessions`                        | `/v1/sessions`                        | —                     |
-| `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before`     |
-| `/api/control/v1/events`                          | `/v1/events`                          | `session`             |
+| Dashboard GET                  | Agent GET          | Accepted query fields |
+| ------------------------------ | ------------------ | --------------------- |
+| `/api/control/v1/capabilities` | `/v1/capabilities` | —                     |
+
+- **Session resume (#141)** — a run that hits its tool-round cap is a _pause_: the row keeps
+  `continuable: true` and `subagent_continue <key>` starts a fresh run on the same context. Detail in
+  [sessions.md](sessions.md).
+  | `/api/control/v1/sessions` | `/v1/sessions` | — |
+  | `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before` |
+  | `/api/control/v1/events` | `/v1/events` | `session` |
 
 The proxy's shared protocol helpers use no package dependencies at runtime. Only the agent reads
 Pi Durable. It resolves public keys against `SessionsDoc` before reading a conversation and applies
