@@ -291,6 +291,31 @@ reports stored by the earlier worker, and normalises session rows so no `phase` 
 transition that settled a session (`state` is authoritative; see the invariant in sessions.md).
 See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and retention policy.
 
+## A worktree per session (#158)
+
+The staging write lease serialises _writes_; it never serialised branch switches or test runs, so two
+repo-writing subagents on one checkout collided repeatedly (a reviewer pushed into a fixer's tree, a
+continuation ran beside its own original). `subagent_spawn({worktree: true})` gives a session its own
+checkout at `<workspaceDir>/worktrees/<slug>` on branch `session/<slug>`, created by
+`packages/agent/src/worktrees.ts` (`git worktree add -b`, from `origin/main` when it exists) and used
+as that conversation's `cwd` — set at creation in `createWorkerConversation` and re-applied per turn
+by `runtime.ts`'s `conversationCwd()`, which reads `SessionRecord.worktreePath`.
+The option defaults to **off**, so nothing changes unless a caller asks for it.
+
+`node_modules` is never installed: the root tree is a symlink to the source checkout and each
+`packages/<pkg>/node_modules` is a real directory of per-entry symlinks, with `@pi-phoenix/*` pointing
+at the _worktree's_ packages so a session typechecks its own edits. The asymmetry is deliberate — a
+real root `node_modules` makes `pnpm -r` treat the worktree as an installed project and run an install
+that rewires the source checkout's workspace links (observed once, hence the symlink and pnpm's
+`ERR_PNPM_UNSAFE_TASK_RUN_STATE_PATH` refusal). Inside a worktree, run `tsc -p <pkg>`, `oxlint` and
+`node --test` directly rather than `pnpm -r`.
+
+Lifecycle: a clean worktree is reclaimed when the session settles, one with uncommitted changes is
+**kept** (and audited) by `releaseWorktree`, `subagent_close` forces removal and reports the discarded
+paths, and the boot sweep (`sweepWorktrees()`) reclaims orphans whose session row is gone while
+reporting dirty ones instead of deleting them. `git worktree remove` leaves the branch ref behind, so
+committed work is never lost by a cleanup.
+
 ## Session liveness (#126)
 
 `state` is a claim, not evidence: it moves only on lifecycle transitions, so a run that never settles

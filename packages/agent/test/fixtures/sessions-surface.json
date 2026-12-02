@@ -50,7 +50,7 @@
     },
     {
       "name": "createWorkerConversation",
-      "arity": 6
+      "arity": 7
     },
     {
       "name": "ensureMain",
@@ -117,6 +117,10 @@
       "arity": 0
     },
     {
+      "name": "releaseWorktree",
+      "arity": 1
+    },
+    {
       "name": "sendMessage",
       "arity": 2
     },
@@ -150,6 +154,10 @@
     },
     {
       "name": "sweepOrphanedSessions",
+      "arity": 0
+    },
+    {
+      "name": "sweepWorktrees",
       "arity": 0
     },
     {
