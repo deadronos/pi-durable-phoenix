@@ -13,7 +13,8 @@ export function createDesktopInputHandler(deps: {
   now: () => Date;
   settle: (ms: number) => Promise<void>;
   stop: () => Promise<void>;
-  launchBrowser: (config: DesktopConfig, url?: string) => boolean;
+  launchBrowser: (config: DesktopConfig, url?: string) => void;
+  isBrowserRunning: () => boolean;
 }): (action: DesktopInputAction) => Promise<{ ok: boolean; message: string }> {
   return async function input(
     action: DesktopInputAction,
@@ -110,9 +111,10 @@ export function createDesktopInputHandler(deps: {
         };
       }
       case "launch_browser": {
-        const browserRunning = deps.launchBrowser(config, action.url);
+        deps.launchBrowser(config, action.url);
         deps.record({ ts: stamp, action: "launch_browser", url: action.url, window });
         await deps.settle(config.inputSettleMs);
+        const browserRunning = deps.isBrowserRunning();
         return {
           ok: browserRunning,
           message: browserRunning

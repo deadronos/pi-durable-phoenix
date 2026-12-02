@@ -360,7 +360,7 @@ export function createDesktop(deps: DesktopDeps): Desktop {
   }
 
   const input = createDesktopInputHandler({
-    config: deps.config,
+    config: () => deps.config(),
     run,
     ensureStarted,
     activeWindow,
@@ -372,8 +372,8 @@ export function createDesktop(deps: DesktopDeps): Desktop {
       browserRunning = spawnDaemon(config.browser, buildBrowserArgs(config, url), {
         DISPLAY: desktopDisplay(config),
       });
-      return browserRunning;
     },
+    isBrowserRunning: () => browserRunning,
   });
 
   async function stop(): Promise<void> {

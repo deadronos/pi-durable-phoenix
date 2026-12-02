@@ -136,7 +136,10 @@ describe("desktop lifecycle (#78)", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "phoenix-desktop-off-"));
     const commands: string[] = [];
     const desktop = createDesktop({
-      config: () => resolveDesktopConfig(undefined),
+      config() {
+        assert.equal(this.dataDir, dataDir);
+        return resolveDesktopConfig(undefined);
+      },
       dataDir,
       run: async (command) => {
         commands.push(command);
