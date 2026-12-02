@@ -148,7 +148,7 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
 - **Container isolation + `sudo`:** Runs as non-root `phoenix` with passwordless `sudo` inside the container so the agent can install system packages without touching the host OS.
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`, including optional `data/init.sh` replayed on boot), `phoenix_home` (`/home/phoenix`, including pre-cloned `~/workspace/pi-durable-phoenix`), `phoenix_opt` (`/opt/phoenix`), and `phoenix_pnpm_store` (`/pnpm-store`).
 - **Private Tailnet HTTPS:** `docker-compose.tailscale.yml` attaches `phoenix` to a `tailscale/tailscale` sidecar (`network_mode: service:tailscale`) with `deploy/tailscale-serve.json`, exposing the Dashboard privately over HTTPS with zero host ports published.
-- **OpenCode Go Auth:** The Dashboard can save an `opencode-go` API key to `~/.local/share/opencode/auth.json` (`0600`) and write `runtime/data/model-config.json`, which `packages/agent/src/config.ts` loads automatically on boot.
+- **OpenCode Go Auth:** The Dashboard can save an `opencode-go` API key to `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` (`0600`, atomic replace) and write `runtime/data/model-config.json`, which `packages/core/src/config.ts` loads automatically on boot and hydrates into `OPENCODE_API_KEY`. Resolution order, the separate pi CLI store (`~/.pi/agent/auth.json`) and the boot-scoped hydration trap are documented in [docs/agents/deploy-and-runtime.md](agents/deploy-and-runtime.md#opencode-credentials-which-store-wins-131).
 
 ---
 

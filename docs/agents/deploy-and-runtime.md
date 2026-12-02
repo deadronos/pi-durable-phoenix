@@ -76,7 +76,9 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 
 For local headless workers, keep `PHOENIX_DATA_DIR` short enough for `phoenix-control.sock` to fit
 the operating system's filesystem Unix-socket limit. The worker binds the socket before reporting
-readiness.
+readiness. Validate the **full path in UTF-8 bytes** before binding or probing for a stale socket:
+libuv silently truncates a long socket name, so a too-long path yields a socket the adapter can
+never reach.
 
 ## Agent Docs in the Image and in Slots
 
@@ -382,6 +384,33 @@ fixture.
 
 **Practical rule:** stage `src` (plus `core/test` if you changed it) into a slot; test-only changes are
 verified in CI, not by preflight.
+
+## OpenCode Credentials: Which Store Wins (#131)
+
+The agent and the dashboard resolve an `opencode-go` key from **exactly two** sources, in order:
+
+| Order | Source                                                                                                                                       | Written by                                                 |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| 1     | `OPENCODE_API_KEY` (env) — an **empty** value counts as absent                                                                               | container env                                              |
+| 2     | `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` → `opencode-go` (falling back to `opencode`), or `PHOENIX_OPENCODE_AUTH_PATH` when set | dashboard `POST /api/auth/opencode`, `opencode auth login` |
+
+`~/.pi/agent/auth.json` is the **pi CLI's own** store (`pi auth login`, `pi auth check`) and is _not_
+read by Phoenix. So `pi auth check --provider opencode-go` can report `ready` while every agent turn
+fails with `Provider is not configured: opencode-go` — two different files, two correct answers to
+different questions. `GET /api/auth/opencode` is the Phoenix-side answer; it reports `configured`,
+`source`, the `maskedKey` and the `authFilePath` it actually used.
+
+**Hydration is boot-scoped.** `hydrateOpenCodeKeyFromAuthJson()` in `packages/core/src/config.ts`
+runs once, from `loadAgentConfig()`, and copies the key into `process.env`. A key removed from
+`auth.json` therefore does _not_ break the running process — it keeps serving the value it already
+has — and the failure appears at the **next restart**, an hour or a day later. Re-saving through the
+dashboard is enough because that POST also restarts the slot (`restart: true`); editing the file by
+hand needs an explicit restart.
+
+Recognise it in a transcript or the DB: `pi.assistant` entries with `stopReason: "error"`,
+`errorMessage: "Provider is not configured: <provider>"`, `usage: 0`, while `model-config.json` and
+`phoenix.config.json` still name the model. The model is _selected_; only the credential is missing,
+so a filled-in model picker is not evidence of a working key.
 
 ## Key Runtime Gotchas
 
