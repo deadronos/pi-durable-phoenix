@@ -119,7 +119,7 @@ async function recordOf(runtime: Runtime, key: string): Promise<SessionRecord | 
 }
 
 describe("Session boot sweep (#126)", () => {
-  it("marks sessions left running by a dead process failed, keeps their accounting and reports why", async () => {
+  it("marks sessions left running by a dead process interrupted, keeps their accounting and reports why", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-boot-sweep-"));
     try {
       const config = makeTempConfig(dir);
@@ -171,7 +171,8 @@ describe("Session boot sweep (#126)", () => {
       const reopened = await open(config, second.models);
       try {
         const swept = await recordOf(reopened, wedged);
-        assert.equal(swept?.state, "failed");
+        assert.equal(swept?.state, "interrupted");
+        assert.equal(swept?.continuable, true);
         assert.equal(swept?.phase, null, "a terminal write must not leave a phase behind");
         assert.equal(swept?.lastError, "interrupted by restart while running");
         assert.equal(swept?.turns, 3, "the work that did happen is not erased");
@@ -186,7 +187,7 @@ describe("Session boot sweep (#126)", () => {
         );
 
         const waiting = await recordOf(reopened, "agent:main:subagent-waiting");
-        assert.equal(waiting?.state, "failed");
+        assert.equal(waiting?.state, "interrupted");
         assert.equal(waiting?.lastError, "interrupted by restart while waiting");
 
         const finished = await recordOf(reopened, "agent:main:subagent-finished");
@@ -198,7 +199,8 @@ describe("Session boot sweep (#126)", () => {
           const reports = await tx.doc(SubagentReportsDoc);
           const report = reports.reports[`${wedged}:task:7:sweep`];
           assert.ok(report, "the sweep must queue a report");
-          assert.equal(report.status, "failed");
+          assert.equal(report.status, "interrupted");
+          assert.match(report.summary, /subagent_continue/);
           assert.match(report.summary, /interrupted by restart/);
           assert.ok(report.deliveredAt, "the report must be admitted, not only stored");
           const submission = await tx.submissionByRequest(
@@ -579,9 +581,12 @@ describe("Inter-session messaging (#128)", () => {
  * A pi-durable task is durable: the second process resumes the run the first left unfinished. The
  * sweep therefore may not decide on "no driver attached" — it has to look at the task.
  */
-function crashMidRun(dir: string): { signal: string | null; status: number | null } {
+function crashMidRun(
+  dir: string,
+  phase = "generation",
+): { signal: string | null; status: number | null } {
   const fixture = join(dirname(fileURLToPath(import.meta.url)), "fixtures", "crash-mid-run.ts");
-  const child = spawnSync(process.execPath, ["--experimental-strip-types", fixture, dir], {
+  const child = spawnSync(process.execPath, ["--experimental-strip-types", fixture, dir, phase], {
     encoding: "utf8",
     timeout: 30_000,
   });
@@ -615,6 +620,50 @@ function mentionsCrashTask(context: { messages: { content: unknown }[] }): boole
 
 describe("Boot sweep decides on live task state (#126 review P0-1)", () => {
   it(
+    "reports an uncertain unsafe tool outcome and does not replay either call",
+    { timeout: 30_000 },
+    async () => {
+      const dir = mkdtempSync(join(tmpdir(), "phoenix-unsafe-tool-recovery-"));
+      try {
+        const config = makeTempConfig(dir);
+        assert.equal(crashMidRun(dir, "tool").signal, "SIGKILL");
+        assert.equal(readFileSync(join(dir, "effects"), "utf8"), "completed\ninterrupted\n");
+        const { faux, models } = makeModels();
+        let sawUncertainResult = false;
+        faux.setResponses([
+          (context) => {
+            sawUncertainResult ||= context.messages.some(
+              (message) =>
+                message.role === "toolResult" &&
+                JSON.stringify(message.content).includes("interrupted and may have partially run"),
+            );
+            return fauxAssistantMessage("recovered");
+          },
+        ]);
+        const runtime = await open(config, models);
+        try {
+          assert.ok(
+            await waitFor(
+              async () => (await recordOf(runtime, WORKER_SESSION_KEY))?.state === "done",
+            ),
+          );
+          assert.equal(sawUncertainResult, true);
+          assert.equal(readFileSync(join(dir, "effects"), "utf8"), "completed\ninterrupted\n");
+          const worker = await recordOf(runtime, WORKER_SESSION_KEY);
+          assert.match(
+            worker?.lastSummary ?? "",
+            /Resumed after restart.*Outcome unknown for crash_probe_interrupted/,
+          );
+        } finally {
+          await runtime.close();
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it(
     "resumes a run the last process left unfinished instead of failing it",
     { timeout: 30_000 },
     async () => {
@@ -635,6 +684,11 @@ describe("Boot sweep decides on live task state (#126 review P0-1)", () => {
           const key = WORKER_SESSION_KEY;
           const atBoot = await recordOf(runtime, key);
           assert.equal(atBoot?.state, "running", "a live task is not evidence of orphaning");
+          assert.equal(typeof atBoot?.restartRecovery?.at, "number");
+          const audit = readAuditEvents(join(config.dataDir, "deploy-history.jsonl"), 20);
+          assert.ok(
+            audit.some((event) => event.summary.includes(`recovered after restart for ${key}`)),
+          );
           assert.doesNotMatch(atBoot?.lastError ?? "", /interrupted by restart/);
           assert.deepEqual(
             await runtime.sweepOrphanedSessions(),
@@ -651,7 +705,7 @@ describe("Boot sweep decides on live task state (#126 review P0-1)", () => {
           assert.equal(resumed?.state, "done", resumed?.lastError ?? "resumed run failed");
           assert.equal(resumed?.turns, 1, "the resumed run accounts for itself");
           assert.ok((resumed?.usedTokens ?? 0) > 0, "tokens are not frozen at the crash");
-          assert.match(resumed?.lastSummary ?? "", /resumed answer/);
+          assert.match(resumed?.lastSummary ?? "", /Resumed after restart.*resumed answer/);
           assert.doesNotMatch(
             resumed?.lastError ?? "",
             /interrupted by restart/,

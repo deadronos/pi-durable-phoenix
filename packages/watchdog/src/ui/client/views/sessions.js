@@ -49,6 +49,10 @@ function createSessionsView({
   const optional = (value, check) => value === undefined || check(value);
   const date = (value) => (value == null ? "—" : dateFormat.format(value));
   const label = (value) => value[0].toUpperCase() + value.slice(1).replaceAll("-", " ");
+  const sessionStateLabel = (state) =>
+    ["idle", "running", "waiting", "done", "failed", "interrupted", "archived"].includes(state)
+      ? label(state)
+      : "Unknown";
   const element = (tag, text, className = "") => {
     const node = document.createElement(tag);
     node.textContent = text;
@@ -68,7 +72,8 @@ function createSessionsView({
       item.key.isWellFormed() &&
       isText(item.title) &&
       ["main", "worker", "task", "chat"].includes(item.kind) &&
-      ["idle", "running", "waiting", "done", "failed", "archived"].includes(item.state) &&
+      typeof item.state === "string" &&
+      item.state.length > 0 &&
       [null, "awaiting-run"].includes(item.phase) &&
       nullable(item.model, (model) => model && isText(model.provider) && isText(model.modelId)) &&
       [item.parentKey, item.lastSummary, item.lastError].every((value) =>
@@ -82,6 +87,8 @@ function createSessionsView({
         nullable(value, Number.isFinite),
       ) &&
       optional(item.lastActivityAt, isTime) &&
+      optional(item.restartedAt, isTime) &&
+      optional(item.uncertainTools, (tools) => Array.isArray(tools) && tools.every(isText)) &&
       optional(item.inFlightTools, Number.isFinite) &&
       optional(item.nudges, Number.isFinite) &&
       optional(item.wedged, (value) => typeof value === "boolean") &&
@@ -189,7 +196,9 @@ function createSessionsView({
       button.dataset.sessionKey = item.key;
       button.setAttribute("aria-controls", "session-selection");
       button.setAttribute("aria-pressed", String(item.key === selection?.key));
-      button.append(element("span", label(item.kind) + " · " + label(item.state), "muted"));
+      button.append(
+        element("span", label(item.kind) + " · " + sessionStateLabel(item.state), "muted"),
+      );
       const live = liveness(item);
       if (live)
         button.append(
@@ -209,7 +218,7 @@ function createSessionsView({
     if (openChat) openChat.hidden = !item || !["main", "chat"].includes(item.kind);
     if (!item) return;
     byId("session-title").textContent = sessionName(item);
-    byId("session-state").textContent = label(item.state);
+    byId("session-state").textContent = sessionStateLabel(item.state);
     const parent = sessionByKey(item.parentKey);
     const children = sessions.filter((session) => session.parentKey === item.key);
     setKv(byId("session-details"), [
@@ -229,7 +238,11 @@ function createSessionsView({
       ["Updated", date(item.updatedAt)],
       ...(item.lastCompactedAt == null ? [] : [["Last compacted", date(item.lastCompactedAt)]]),
       ...(item.lastSummary ? [["Summary", item.lastSummary]] : []),
-      ...(item.lastError ? [["Failure", item.lastError]] : []),
+      ...(item.restartedAt == null ? [] : [["Resumed after restart", date(item.restartedAt)]]),
+      ...(item.uncertainTools?.length
+        ? [["Tool outcome unknown", item.uncertainTools.join(", ")]]
+        : []),
+      ...(item.lastError ? [["Session detail", item.lastError]] : []),
     ]);
     setKv(byId("session-usage"), [
       ["Tokens", quantity(item.usedTokens, item.budgetTokens)],
@@ -281,6 +294,7 @@ function createSessionsView({
     "parentKey",
     "lastSummary",
     "lastError",
+    "restartedAt",
     "createdAt",
     "updatedAt",
     "lastCompactedAt",
@@ -301,6 +315,13 @@ function createSessionsView({
     if (!previous || !next || previous.key !== next.key) return false;
     if (previous.model?.provider !== next.model?.provider) return false;
     if (previous.model?.modelId !== next.model?.modelId) return false;
+    const previousTools = previous.uncertainTools ?? [];
+    const nextTools = next.uncertainTools ?? [];
+    if (
+      previousTools.length !== nextTools.length ||
+      previousTools.some((tool, i) => tool !== nextTools[i])
+    )
+      return false;
     for (const field of renderedSessionFields) {
       if (previous[field] !== next[field]) return false;
     }

@@ -117,6 +117,12 @@ export function projectControlUiSessions(
     nudges: record.nudges ?? 0,
     wedged: sessionIsWedged({ ...record, liveRun: live.has(record.key) }, now),
     continuable: sessionIsContinuable(record),
+    ...(record.restartRecovery !== undefined && record.restartRecovery.taskId === record.taskId
+      ? {
+          restartedAt: record.restartRecovery.at,
+          uncertainTools: record.restartRecovery.uncertainTools.map(safeLabel),
+        }
+      : {}),
   }));
 }
 

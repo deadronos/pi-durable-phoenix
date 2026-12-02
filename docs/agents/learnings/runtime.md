@@ -8,3 +8,9 @@ Rule: a durable commit is atomic across documents, admissions and the task state
 failure path owes the owner must be admitted by a commit of its own, stored _before_ the accounting,
 and must swallow its own error (a failure to report must never cost the accounting or mask the error
 being reported). #150.
+
+2026-12-02T14:55Z [durable]
+A SIGKILL after an unsafe tool writes a side effect can leave no result even though the effect
+occurred. Pi Durable's persisted execution intent suppresses replay by default and emits the
+interrupted diagnostic. Use that result for recovery reporting. Mark only genuinely replay-safe
+tools as safe. #147.
