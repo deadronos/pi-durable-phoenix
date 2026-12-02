@@ -64,7 +64,7 @@ Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrash
 
 Lock in stricter tooling/docs checks and pay down structural debt once active bugfixes have landed.
 
-- [~] **#123** — `chore(ci,docs)` *(in progress)*: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
+- [~] **#123** — `chore(ci,docs)` _(in progress)_: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
 - [ ] **#122** — `refactor(modularity)`: extract Watchdog Control UI JS/CSS into typechecked/linted assets, deduplicate Chat/Sessions control client, split `runtime.ts`, `telegram.ts`, `sessions.ts`, and `tools/lifecycle.ts`.
 
 **Execution note:** Land `#123` first so strict lint/TS checks protect the `#122` refactor.
