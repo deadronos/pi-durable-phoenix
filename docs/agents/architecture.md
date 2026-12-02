@@ -86,7 +86,7 @@ that run on a timer stay bounded (#118):
 - **`/api/status` and every SSE status** — `last-crash.log` is cached in memory and reloaded only when
   its `mtimeMs:size` key changes (mtime compared with a 2 ms tolerance, which widens the stale window
   rather than risking a disk read per snapshot), and the cache is seeded when a crash is captured.
-- **`/api/status` credential block and `auth-audit.jsonl`** — the credential resolver
+- **`/api/status` credential block and `auth-audit.jsonl`** — `watchdog/src/opencode-auth-status.ts` projects status using the credential resolver
   (`core/src/opencode-credentials.ts`: env, then Phoenix's `auth.json`, then the pi CLI's file as a
   fallback) is the one implementation both processes use; the supervisor imports it because that
   module is node-builtin-only. Every credential change appends one line to `<dataDir>/auth-audit.jsonl`
@@ -97,7 +97,7 @@ that run on a timer stay bounded (#118):
   the boot events come from `recordBootCredentialAudit()` at the boot site. The file is `0600`, append-only, and rotates to `.1` at 128 KiB, so it is bounded
   without rewriting a file the agent process also appends to.
 - **The credential store has one guarded writer (#142).** `writeAuthFileAtomic()` in
-  `watchdog/src/opencode-auth.ts` is the only code that writes `auth.json`, and it refuses two things
+  `watchdog/src/opencode-auth.ts` remains the dashboard-facing facade and guarded writer for `auth.json`; `opencode-auth-status.ts` owns status projection and `opencode-auth-cli.ts` owns CLI diagnostics, and it refuses two things
   before touching the disk: a write from a test process (`NODE_TEST_CONTEXT`, which `node:test` sets)
   to any path outside `os.tmpdir()`, and any write outside `os.tmpdir()` from a caller that did not
   pass `allowRealStore` — which only the dashboard routes do. The second rule exists because a bare
