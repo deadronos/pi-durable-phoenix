@@ -108,18 +108,10 @@ async function waitFor(check: () => Promise<boolean>, timeoutMs = 8_000): Promis
  * own (an unbounded wait on an abortable run), and it must fail the test rather than stall the suite.
  */
 async function withDeadline<T>(work: Promise<T>, message: string, ms = 5_000): Promise<T> {
-  const timer = setTimeout(() => undefined, ms);
-  timer.unref();
-  try {
-    return await Promise.race([
-      work,
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(() => reject(new Error(message)), ms).unref();
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+  const deadline = new Promise<never>((_resolve, reject) => {
+    setTimeout(() => reject(new Error(message)), ms).unref();
+  });
+  return Promise.race([work, deadline]);
 }
 
 async function recordOf(runtime: Runtime, key: string): Promise<SessionRecord | undefined> {
