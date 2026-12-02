@@ -20,7 +20,8 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   thinking/compaction resolution, the tool-exposure surface and the tool-call counter flush;
   `runtime/usage.ts` also owns the `/usage` reader and the dashboard snapshot writer; `runtime/backup.ts` owns the backup
   set (sources, worker-thread copy, 60 s schedule); `runtime/control.ts` the deploy/rebuild/view
-  surface; `runtime/conversation.ts` the turn path (`prepareConversation`, `prompt`,
+  surface; `runtime/lifecycle.ts` the heartbeat file, the 60 s
+  maintenance tick, boot-notice import and the ordered close; `runtime/conversation.ts` the turn path (`prepareConversation`, `prompt`,
   abort/reset/compact) and the Telegram user ↔ conversation mapping — which is why the factory now
   hands `prepareConversation` to `runtime/control-ui.ts` instead of defining it itself; and the returned object's remaining surfaces are built by
   `runtime/{skills,approvals,plugins,mcp,sessions,control-ui}.ts` — each a
