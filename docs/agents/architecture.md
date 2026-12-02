@@ -53,6 +53,14 @@ that run on a timer stay bounded (#118):
 - **`/api/status` and every SSE status** — `last-crash.log` is cached in memory and reloaded only when
   its `mtimeMs:size` key changes (mtime compared with a 2 ms tolerance, which widens the stale window
   rather than risking a disk read per snapshot), and the cache is seeded when a crash is captured.
+- **`/api/status` credential block and `auth-audit.jsonl`** — the credential resolver
+  (`core/src/opencode-credentials.ts`: env, then Phoenix's `auth.json`, then the pi CLI's file as a
+  fallback) is the one implementation both processes use; the supervisor imports it because that
+  module is node-builtin-only. Every credential change appends one line to `<dataDir>/auth-audit.jsonl`
+  — `type: "auth"`, `action: resolve|disagree|set|clear|model`, `actor`, `fingerprint`/
+  `previousFingerprint` (`sha256:<8 hex> len:<n>`, never a key), `result.state` and
+  `restartRequested`. The file is `0600`, append-only, and rotates to `.1` at 128 KiB, so it is bounded
+  without rewriting a file the agent process also appends to.
 - **`/api/audit`** — a 256 KiB tail read of `deploy-history.jsonl` (the partial first line is dropped
   before it is parsed). The file is **never rewritten**: the agent appends to the same file, so a
   compaction pass would race it and can lose an audit event (#139 review). A reader is bounded by

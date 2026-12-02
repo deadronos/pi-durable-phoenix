@@ -398,30 +398,82 @@ verified in CI, not by preflight.
 
 ## OpenCode Credentials: Which Store Wins (#131)
 
-The agent and the dashboard resolve an `opencode-go` key from **exactly two** sources, in order:
+The agent and the dashboard share **one** resolver, `resolveOpenCodeKey()` in
+`packages/core/src/opencode-credentials.ts`, and it reads **three** sources in this fixed order:
 
-| Order | Source                                                                                                                                       | Written by                                                 |
-| ----- | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| 1     | `OPENCODE_API_KEY` (env) — an **empty** value counts as absent                                                                               | container env                                              |
-| 2     | `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` → `opencode-go` (falling back to `opencode`), or `PHOENIX_OPENCODE_AUTH_PATH` when set | dashboard `POST /api/auth/opencode`, `opencode auth login` |
+| Order | Source                                                                                                                                                             | Written by                                                 |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
+| 1     | `OPENCODE_API_KEY` (env) — an **empty** value counts as absent                                                                                                     | container env                                              |
+| 2     | `${XDG_DATA_HOME:-~/.local/share}/opencode/auth.json` → `opencode-go` (falling back to `opencode`), or `PHOENIX_OPENCODE_AUTH_PATH` when set — **Phoenix's store** | dashboard `POST /api/auth/opencode`, `opencode auth login` |
+| 3     | `~/.pi/agent/auth.json`, or `PHOENIX_PI_AUTH_PATH` when set — **the pi CLI's store, fallback only**                                                                | `pi auth login`                                            |
 
-`~/.pi/agent/auth.json` is the **pi CLI's own** store (`pi auth login`, `pi auth check`) and is _not_
-read by Phoenix. So `pi auth check --provider opencode-go` can report `ready` while every agent turn
-fails with `Provider is not configured: opencode-go` — two different files, two correct answers to
-different questions. `GET /api/auth/opencode` is the Phoenix-side answer; it reports `configured`,
-`source`, the `maskedKey` and the `authFilePath` it actually used.
+The pi store is read and **never written**: that file belongs to the pi CLI, and Phoenix does not
+manage pi. Precedence runs the other way too — a key in Phoenix's own store always beats the pi
+store, even when the pi store was updated more recently. So `pi auth login` alone is enough to boot
+and complete a turn, while the dashboard stays the canonical place to change the key.
 
-**Hydration is boot-scoped.** `hydrateOpenCodeKeyFromAuthJson()` in `packages/core/src/config.ts`
-runs once, from `loadAgentConfig()`, and copies the key into `process.env`. A key removed from
-`auth.json` therefore does _not_ break the running process — it keeps serving the value it already
-has — and the failure appears at the **next restart**, an hour or a day later. Re-saving through the
-dashboard is enough because that POST also restarts the slot (`restart: true`); editing the file by
-hand needs an explicit restart.
+Two stores holding **different** keys is a real state, not an error to repair. Boot logs one warning
+with both fingerprints (`sha256:<8 hex> len:<n>`, never a value), appends a `disagree` event to the
+auth audit trail, and uses Phoenix's key.
+
+A **missing** key does not stop boot: the agent still starts (so `/status` and the dashboard can
+explain the failure) and says so loudly — a `warn` log line naming every store it checked and what
+it held, a `OpenCode auth: ⚠️ NOT CONFIGURED (checked …)` line in `/status`, and the same three
+fields (`configured`, `source`, `fingerprint`, plus `warnings`) under `auth` in `GET /api/status`.
+`GET /api/auth/opencode` reports the Phoenix-side answer in full: `configured`, `source`, the
+`maskedKey`, the `fingerprint`, every store it consulted and the `warnings`. A wrong answer there
+used to be indistinguishable from a wrong answer in `pi auth check`.
+
+**Hydration is boot-scoped.** `loadAgentConfig()` calls `hydrateOpenCodeKey()`, which copies the
+winning key into `process.env.OPENCODE_API_KEY` once. A key removed from `auth.json` therefore does
+_not_ break the running process — it keeps using the value it already has — and the failure appears
+at the **next restart**, an hour or a day later. Re-saving through the dashboard is enough because
+that POST also restarts the slot (`restart: true`) and the audit record says `restartRequested:
+true`; editing the file by hand needs an explicit restart. `/status` reports what _this process_
+hydrated, while `GET /api/auth/opencode` reports what is on disk now — when those two disagree, a
+credential changed under a running agent.
 
 Recognise it in a transcript or the DB: `pi.assistant` entries with `stopReason: "error"`,
 `errorMessage: "Provider is not configured: <provider>"`, `usage: 0`, while `model-config.json` and
 `phoenix.config.json` still name the model. The model is _selected_; only the credential is missing,
 so a filled-in model picker is not evidence of a working key.
+
+### The auth audit trail (#132)
+
+Every credential change is durable in `runtime/data/auth-audit.jsonl` — a **separate** file from
+`deploy-history.jsonl`, because a cleared key used to leave no trace at all (the in-memory log line
+died with the watchdog).
+
+One JSON object per line, `0600`, append-only, rotated to `auth-audit.jsonl.1` once it passes 128 KiB
+(no rewriting of a file another process appends to, so the pair is bounded at ~2× the cap):
+
+```json
+{
+  "timestamp": "2026-12-02T10:41:07.351Z",
+  "type": "auth",
+  "action": "clear",
+  "actor": "dashboard",
+  "provider": "opencode-go",
+  "source": null,
+  "fingerprint": null,
+  "previousFingerprint": "sha256:1a2b3c4d len:51",
+  "result": { "configured": false, "state": "unconfigured" },
+  "restartRequested": false,
+  "pid": 42
+}
+```
+
+- `action`: `resolve` (boot), `disagree` (boot, two stores differ), `set` / `clear` / `model`
+  (dashboard).
+- `actor`: `agent-boot` or `dashboard` — the two processes that can change the answer.
+- `fingerprint` / `previousFingerprint`: `sha256:<8 hex> len:<n>`. There is no field that can hold a
+  key, and `openCodeAuthWarnings()` is fingerprint-only for the same reason.
+- `result`: the state after the action (`configured` / `unconfigured`), so a clear is readable as
+  "provider is now unconfigured" without inferring it from the file contents.
+- `restartRequested`: whether the caller asked for the restart that makes a save effective.
+
+A failed audit write is swallowed on purpose: losing a line must never break auth. `kill -9` right
+after a clear still leaves the record, because the append is synchronous.
 
 ## Key Runtime Gotchas
 
