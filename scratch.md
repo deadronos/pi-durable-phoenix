@@ -8,12 +8,14 @@ Prioritized execution batches for the review issues tracked under umbrellas #111
 
 Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, and Tailscale deploy regressions first.
 
-- [ ] **#107** — `security(watchdog)`: enforce auth/origin/host on WebSocket upgrade, add HTTP security headers, guard `handleRequest`/stream errors, fix `desktop-proxy.ts` backpressure & 502-after-101.
-- [ ] **#108** — `security(desktop)`: add `--` delimiter & keysym allowlist to `xdotool`, `mkdirSync(stateDir)` before spawning daemons, redact typed text in action log, add runner timeouts.
-- [ ] **#109** — `security(redaction)`: scrub sensitive keys in `/config` (including ≤7-char VNC/MCP secrets), fix `redact.ts` occurrence/ordering/masking bugs, redact error logs.
-- [ ] **#110** — `bug(deploy)`: preserve Docker Compose overlays (`COMPOSE_FILE`) in `host-deploy-broker.ts`, add PID stale-lock recovery & request byte cap, fix Tailscale/Dockerfile comments.
+- [x] **#107** — `security(watchdog)`: enforce auth/origin/host on WebSocket upgrade, add HTTP security headers, guard `handleRequest`/stream errors, fix `desktop-proxy.ts` backpressure & 502-after-101.
+- [x] **#108** — `security(desktop)`: add `--` delimiter & keysym allowlist to `xdotool`, `mkdirSync(stateDir)` before spawning daemons, redact typed text in action log, add runner timeouts.
+- [x] **#109** — `security(redaction)`: scrub sensitive keys in `/config` (including ≤7-char VNC/MCP secrets), fix `redact.ts` occurrence/ordering/masking bugs, redact error logs.
+- [x] **#110** — `bug(deploy)`: preserve Docker Compose overlays (`COMPOSE_FILE`) in `host-deploy-broker.ts`, add PID stale-lock recovery & request byte cap, fix Tailscale/Dockerfile comments.
 
 **Execution note:** `#107`, `#108`, and `#110` touch disjoint packages and can be worked in parallel; `#109` is small and can run alongside.
+
+**Status: ✅ done** — one PR (#125, merge `5be368b`), reviewed by an independent read-only reviewer, which found a P1 *inside* the fix (stale-lock recovery could hand the deploy lock to two processes; reproduced 26/40, regression test fails on the pre-fix code). Live in the image from gen 40.
 
 ---
 
@@ -22,10 +24,12 @@ Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, a
 Fix durable task idempotency, state-loss bugs, concurrency races, and role/path boundaries.
 
 - [ ] **#113** — `bug(agent)`: fix `flushToolUsage` lifetime counter wipe, scope `LoopGuard` per `conversationId`, fix `showThinking: "final"` (`answer?.model?.[0]`), detach `handlePostBootNotices()` from fatal boot exit.
-- [ ] **#112** — `bug(agent)`: fix `control-ui-chat-task.ts` stuck `admit` & post-commit mirror loss, wire `hotZone.reload()`/`configure()`/`withOriginMarker()` for browser prompts, scope `live.approvals` per conversation.
+- [x] **#112** — `bug(agent)`: fix `control-ui-chat-task.ts` stuck `admit` & post-commit mirror loss, wire `hotZone.reload()`/`configure()`/`withOriginMarker()` for browser prompts, scope `live.approvals` per conversation.
 - [ ] **#114** — `security(roles)`: stop misclassifying browser chats/cron as subagents, add `realpathSync()` to `isWithinDir()`, gate `mcp__*`/plugin/hot tools to `owner`, fix subagent `maxTurns`/`spawnWarm`/`steer`.
 
 **Execution note:** Land `#113` before `#112` (both touch `packages/agent/src/runtime.ts`); `#114` can run in parallel.
+
+**Status: in progress** — #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 remain open.
 
 ---
 
