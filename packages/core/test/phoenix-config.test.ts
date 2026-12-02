@@ -256,12 +256,14 @@ describe("nested defaults inside required sections (#104)", () => {
 describe("config strictness (#123)", () => {
   it("rejects an unknown telegram.showThinking value instead of behaving like off", () => {
     const config = buildDefaults();
-    const result = validatePhoenixConfig({
-      ...config,
-      telegram: { ...config.telegram, showThinking: "sometimes" },
-    });
-    assert.equal(result.ok, false);
-    assert.match(result.ok ? "" : result.errors.join("; "), /showThinking/);
+    for (const showThinking of ["sometimes", ["off"]]) {
+      const result = validatePhoenixConfig({
+        ...config,
+        telegram: { ...config.telegram, showThinking },
+      });
+      assert.equal(result.ok, false, `${JSON.stringify(showThinking)} must be rejected`);
+      assert.match(result.ok ? "" : result.errors.join("; "), /showThinking/);
+    }
   });
 
   it("accepts a hand-edited showThinking that only differs in case or whitespace", () => {

@@ -616,6 +616,14 @@ Config validity is part of the same story: `PhoenixConfigStore.health()` exposes
 disk is actually in effect, and a rejection is reported to the owner instead of degrading silently to
 defaults.
 
+Config code is split by responsibility: `phoenix-config-validation.ts` owns schemas, normalization
+and cross-field rejection; `phoenix-config-defaults.ts` owns default construction and recursive
+merging; `phoenix-config-store.ts` owns file-backed reload and writes. The legacy
+`phoenix-config.ts` path remains a barrel. Closed Telegram thinking-display values and loop-guard
+threshold ordering live in the dependency-free `phoenix-config-rules.ts`; the watchdog imports them
+through `core/src/node.ts` so the dashboard and agent apply the same rules without widening the
+watchdog's import boundary.
+
 ### Backups run off the event loop (#116)
 
 `createBackupSetAsync()` runs the same `createBackupSet()` body — `VACUUM INTO`, `integrity_check`,

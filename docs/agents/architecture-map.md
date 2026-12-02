@@ -179,7 +179,7 @@ flowchart TB
   entries --- tasks
 ```
 
-Owners: `packages/core/src/{sessions,memory,tool-usage,roles,personas,phoenix-config}.ts`,
+Owners: `packages/core/src/{sessions,memory,tool-usage,roles,personas,phoenix-config*.ts}`,
 `packages/watchdog/src/audit-backups.ts`.
 
 ## Keeping these honest

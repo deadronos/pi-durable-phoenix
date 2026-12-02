@@ -237,7 +237,9 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
             enableShell: true,
             enableCustomTools: true,
             bashTimeoutMs: 120000,
+            loopGuard: { softAfter: 6, hardAfter: 6 },
           },
+          telegram: { showThinking: "live" },
           roles: {
             allowlistOnly: true,
             defaultRole: "guest",
@@ -257,6 +259,7 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         // editor stores a config the agent then discards wholesale on the next read.
         for (const bad of [
           { telegram: { showThinking: "sometimes" } },
+          { telegram: { showThinking: ["off"] } },
           { tools: { loopGuard: { softAfter: 6, hardAfter: 4 } } },
         ]) {
           const rejected = await fetch(`${baseUrl}/api/config`, {
@@ -265,6 +268,18 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
             body: JSON.stringify({ config: { ...cfgPayload, ...bad } }),
           });
           assert.equal(rejected.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+          const error = (await rejected.json()) as { error: string };
+          if ("telegram" in bad) {
+            assert.equal(
+              error.error,
+              'Config telegram.showThinking must be "off", "live" or "final".',
+            );
+          } else {
+            assert.equal(
+              error.error,
+              "Config tools.loopGuard.hardAfter must be greater than or equal to softAfter.",
+            );
+          }
         }
 
         const getCfg = await fetch(`${baseUrl}/api/config`);
