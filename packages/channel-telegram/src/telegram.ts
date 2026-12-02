@@ -4,8 +4,12 @@ import {
   DEFAULT_SESSION_SUPERVISOR,
   type AgentConfig,
   type BackupEntry,
+  describeThinking,
+  describeToolExposure,
   type DeployReport,
   formatDeployReport,
+  formatSessionPrunePlan,
+  isValidGitRef,
   type MemoryManager,
   oppositeSlot,
   redactAndClamp,
@@ -16,6 +20,8 @@ import {
   type ResolvedUserAccess,
   sanitizePersonaName,
   sessionIsWedged,
+  type ThinkingResolution,
+  type ToolExposure,
   type UserRole,
   type SessionSupervisorConfig,
 } from "@pi-phoenix/core";
@@ -225,14 +231,13 @@ export interface PhoenixChannelRuntime {
   supervisorConfig?(): SessionSupervisorConfig;
   steerSession?(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
   breakLease?(reason?: string): Promise<{ released: string | null }>;
-  thinking?(): { requested: string; effective: string; supported: string[]; clamped: boolean };
-  toolExposure?(): {
-    offered: number;
-    deferred: number;
-    removed: number;
-    codemode: boolean;
-    names?: string[];
-  };
+  thinking?(): ThinkingResolution;
+  toolExposure?(): ToolExposure & { codemode: boolean };
+  /** Queue a host rebuild request. Inert until the owner approves it on the host (#121). */
+  requestRebuild?(
+    ref: string,
+    reason?: string,
+  ): Promise<{ id: string; ref: string; digest: string; path: string }>;
   toolUsage?(): Promise<string | null>;
   leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{
@@ -337,13 +342,45 @@ export function splitTelegramMessage(text: string): string[] {
 /** Live-progress messages are clamped well below Telegram's 4096 limit. */
 const LIVE_MESSAGE_MAX_CHARS = 3_500;
 
+export interface SendChunkedOptions {
+  /** Telegram allows roughly one message per second per chat; long reports otherwise 429. */
+  spacingMs?: number;
+  /** Additional attempts after a 429 `retry_after` backoff. */
+  maxRetries?: number;
+  /** Injectable for tests; never sleep for real in a unit test. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+const sleepFor = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
 export async function sendChunked(
   replyFn: (chunk: string) => Promise<unknown>,
   text: string,
+  options: SendChunkedOptions = {},
 ): Promise<void> {
   // Redact before splitting so a secret can never be split across two messages.
-  for (const chunk of splitTelegramMessage(redactText(text))) {
-    await replyFn(chunk);
+  const chunks = splitTelegramMessage(redactText(text));
+  const spacingMs = options.spacingMs ?? 350;
+  const maxRetries = options.maxRetries ?? 2;
+  const sleep = options.sleep ?? sleepFor;
+  for (let index = 0; index < chunks.length; index++) {
+    if (index > 0 && spacingMs > 0) await sleep(spacingMs);
+    let attempt = 0;
+    for (;;) {
+      try {
+        await replyFn(chunks[index]!);
+        break;
+      } catch (error) {
+        const retryAfter = error instanceof GrammyError ? error.parameters.retry_after : undefined;
+        if (retryAfter === undefined || attempt >= maxRetries) throw error;
+        attempt += 1;
+        // ±250ms of slack so a clock skew cannot make the retry early.
+        await sleep(Math.max(1, retryAfter) * 1_000 + 250);
+      }
+    }
   }
 }
 
@@ -375,14 +412,161 @@ class TelegramInputPersistenceError extends Error {}
 
 export interface TelegramBridge {
   readonly bot: Bot;
+  /** Every command with a handler, so tests can compare it with COMMAND_GROUPS (#121). */
+  registeredCommands(): string[];
   start(): Promise<void>;
   stop(): Promise<void>;
   sendOwnerMessage(text: string): Promise<void>;
   sendApprovalPrompt(request: ApprovalPromptPayload): Promise<void>;
 }
 
+/**
+ * The facts `/start` and `/status` both render (#121). One definition keeps the two commands, the
+ * `setMyCommands` menu and README.md from drifting apart again.
+ */
+export interface StatusSnapshot {
+  slot: "blue" | "green";
+  generation: number;
+  owner: boolean;
+  pid?: number;
+  stagingDir?: string;
+  model: string;
+  compaction?: string;
+  configHealth?: {
+    ok: boolean;
+    errors: string[];
+    effective: "file" | "defaults" | "previous";
+  };
+  hotZone?: { installed: string[]; errors: string[] };
+  toolExposure?: ToolExposure & { codemode: boolean };
+  thinking?: ThinkingResolution;
+  toolUsage?: string | null;
+  backups?: { enabled: boolean; sets: number; newestAt: string | null; ageHours: number | null };
+}
+
+export function formatStatusLines(input: StatusSnapshot): string[] {
+  const lines = [`Slot: ${input.slot} (gen ${String(input.generation)})`];
+  if (input.owner) {
+    if (input.stagingDir !== undefined) {
+      lines.push(`Staging: ${oppositeSlot(input.slot)} (${input.stagingDir})`);
+    }
+    if (input.pid !== undefined) lines.push(`PID: ${String(input.pid)}`);
+    if (input.hotZone !== undefined) {
+      const errors =
+        input.hotZone.errors.length > 0 ? `, ${String(input.hotZone.errors.length)} error(s)` : "";
+      lines.push(`Hot zone: ${String(input.hotZone.installed.length)} module(s)${errors}`);
+    }
+  }
+  lines.push(`Model: ${input.model}`);
+  // The cap that decides when context is summarised is worth seeing (#104).
+  if (input.compaction !== undefined) lines.push(`Compaction: ${input.compaction}`);
+  // A rejected config used to be a console.warn nobody reads (#57 follow-up).
+  if (input.configHealth !== undefined && !input.configHealth.ok) {
+    const where =
+      input.configHealth.effective === "defaults"
+        ? "running on built-in defaults"
+        : "keeping last valid values";
+    lines.push(`Config: ⚠️ INVALID (${where})`);
+    for (const error of input.configHealth.errors.slice(0, 3)) lines.push(`  • ${error}`);
+  }
+  if (input.toolExposure !== undefined) {
+    lines.push(
+      `Tools: ${describeToolExposure(input.toolExposure)} · code mode ${input.toolExposure.codemode ? "on" : "off"}`,
+    );
+  }
+  if (input.thinking !== undefined) lines.push(`Thinking: ${describeThinking(input.thinking)}`);
+  if (input.toolUsage !== undefined && input.toolUsage !== null) lines.push(input.toolUsage);
+  // Backups used to fail silently (#57): make staleness visible where the owner already looks.
+  if (input.owner && input.backups !== undefined) {
+    if (!input.backups.enabled) {
+      lines.push("Backups: disabled in phoenix.config.json");
+    } else if (input.backups.newestAt === null) {
+      lines.push("Backups: none yet (scheduled backup has not run)");
+    } else {
+      lines.push(
+        `Backups: ${String(input.backups.sets)} set(s), newest ${String(input.backups.ageHours)}h ago`,
+      );
+    }
+  }
+  return lines;
+}
+
 interface PhoenixContext extends GrammyContext {
   phoenixAccess?: ResolvedUserAccess;
+}
+
+/**
+ * The single command table (#121): `/help`, the ☰ menu (`setMyCommands`) and README.md all derive
+ * from this list, so a description cannot drift from what the handler actually does.
+ */
+export const TELEGRAM_COMMAND_GROUPS: ReadonlyArray<{
+  title: string;
+  commands: ReadonlyArray<[string, string]>;
+}> = [
+  {
+    title: "Everyday",
+    commands: [
+      ["start", "greeting, slot, model and health at a glance"],
+      ["status", "slot, staging, model, config health, tools, backups"],
+      ["help", "this list"],
+      ["compact", "compact the conversation context"],
+      ["reset", "start a fresh conversation (optional handoff text)"],
+      ["steer", "inject a steering message into the active run"],
+      ["abort", "stop the active run"],
+      ["usage", "token usage and cost so far"],
+    ],
+  },
+  {
+    title: "Deploy",
+    commands: [
+      ["deploy", "drift between live slot, image and origin/main"],
+      ["rebuild", "queue a host rebuild; you approve it on the host"],
+    ],
+  },
+  {
+    title: "Data & config",
+    commands: [
+      ["backup", "list backup sets, or /backup now to create one"],
+      ["config", "current phoenix.config.json with secrets redacted"],
+      ["roles", "list user roles"],
+      ["allow", "grant or update a user role"],
+      ["revoke", "revoke a user's access"],
+      ["persona", "list or switch the conversation persona"],
+    ],
+  },
+  {
+    title: "Sessions & memory",
+    commands: [
+      ["agents", "subagent sessions, staging lease and retention"],
+      ["agent", "message a running subagent session"],
+      ["memory", "list or search long-term memory"],
+      ["skill", "list, search, show or invoke reusable skills"],
+    ],
+  },
+  {
+    title: "Integrations",
+    commands: [
+      ["plugins", "list or hot-reload workspace plugins"],
+      ["mcp", "inspect or reconnect MCP servers"],
+      ["cron", "manage durable recurring jobs"],
+      ["heartbeat", "toggle or inspect proactive checks"],
+    ],
+  },
+];
+
+/** Plain text on purpose: no `parse_mode`, so agent/tool text can never be read as markup. */
+export function formatHelpText(
+  groups: typeof TELEGRAM_COMMAND_GROUPS = TELEGRAM_COMMAND_GROUPS,
+): string {
+  const lines = ["Commands (anything else, just talk to me):"];
+  for (const group of groups) {
+    lines.push("", group.title);
+    for (const [name, description] of group.commands) {
+      lines.push(`/${name} — ${description}`);
+    }
+  }
+  lines.push("", "Tip: the ☰ menu on your phone has all of them.");
+  return lines.join("\n");
 }
 
 export function createTelegramBridge(
@@ -413,191 +597,127 @@ export function createTelegramBridge(
   const requireOwner = async (ctx: PhoenixContext): Promise<ResolvedUserAccess | undefined> => {
     const access = ctx.phoenixAccess;
     if (!access || access.role !== "owner") {
-      await ctx.reply("⛔ This command requires the `owner` role.");
+      await ctx.reply("⛔ This command requires the owner role.");
       return undefined;
     }
     return access;
   };
 
-  bot.command("start", async (ctx) => {
+  // #121: one registration point, so a test can assert that everything /help and setMyCommands
+  // advertise actually has a handler (a menu entry that is silently dropped is the bug).
+  const registeredCommands = new Set<string>();
+  function command(
+    name: string,
+    handler: (ctx: PhoenixContext & { match: string }) => unknown,
+  ): void {
+    registeredCommands.add(name);
+    bot.command(name, handler);
+  }
+
+  // #121: an exception inside /deploy or /skill used to only reach stderr, leaving the chat with
+  // no reply at all. The wrapper answers with a redacted message; the error is still logged.
+  bot.use(async (ctx, next) => {
+    try {
+      await next();
+    } catch (error) {
+      if (error instanceof TelegramInputPersistenceError) throw error;
+      console.error("[pi-phoenix] Telegram command failed:", redactText(errorText(error)));
+      const detail = redactAndClamp(error instanceof Error ? error.message : String(error), 500);
+      await ctx.reply(`❌ That command failed: ${detail}`).catch(() => undefined);
+    }
+  });
+
+  async function collectStatusLines(access: ResolvedUserAccess): Promise<string[]> {
+    const behavior = runtime.configStore.get();
+    return formatStatusLines({
+      slot: config.slot,
+      generation: config.generation,
+      owner: access.role === "owner",
+      pid: process.pid,
+      stagingDir: config.stagingDir,
+      hotZone: runtime.hotZoneStatus?.(),
+      model: `${behavior.model.provider}/${behavior.model.modelId}`,
+      compaction: runtime.compactionStatus?.(),
+      configHealth: runtime.configHealth?.(),
+      toolExposure: runtime.toolExposure?.(),
+      thinking: runtime.thinking?.(),
+      toolUsage: await runtime.toolUsage?.(),
+      backups: runtime.backupStatus?.(),
+    });
+  }
+
+  command("start", async (ctx) => {
     const access = ctx.phoenixAccess!;
     const conv = await runtime.conversationForUser(access);
     const persona = await runtime.getConversationPersona(conv.id);
-    const behavior = runtime.configStore.get();
     await ctx.reply(
       [
         "pi-phoenix is online.",
         `Role: ${access.role} | Persona: ${persona}`,
-        `Slot: ${config.slot} (gen ${config.generation}) | Staging: ${oppositeSlot(config.slot)}`,
-        `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
-        // The cap that decides when context is summarised is worth seeing (#104).
-        ...(() => {
-          const compaction = runtime.compactionStatus?.();
-          return compaction === undefined ? [] : [`Compaction: ${compaction}`];
-        })(),
-        // A rejected config used to be a console.warn nobody reads (#57 follow-up).
-        ...(() => {
-          const health = runtime.configHealth?.();
-          if (health === undefined || health.ok) return [];
-          const where =
-            health.effective === "defaults"
-              ? "running on built-in defaults"
-              : "keeping last valid values";
-          return [
-            `Config: ⚠️ INVALID (${where})`,
-            ...health.errors.slice(0, 3).map((error) => `  • ${error}`),
-          ];
-        })(),
-        ...(await (async () => {
-          const usage = await runtime.toolUsage?.();
-          return usage === null || usage === undefined ? [] : [usage];
-        })()),
-        ...(() => {
-          const exposure = runtime.toolExposure?.();
-          if (exposure === undefined) return [];
-          const extra: string[] = [];
-          if (exposure.deferred > 0) extra.push(`${String(exposure.deferred)} deferred`);
-          if (exposure.removed > 0) extra.push(`${String(exposure.removed)} removed`);
-          const suffix = extra.length > 0 ? ` (${extra.join(", ")})` : "";
-          return [
-            `Tools: ${String(exposure.offered)} offered${suffix} · code mode ${exposure.codemode ? "on" : "off"}`,
-          ];
-        })(),
-        ...(() => {
-          const thinking = runtime.thinking?.();
-          if (thinking === undefined) return [];
-          const suffix = thinking.clamped
-            ? ` (requested ${thinking.requested}; supports ${thinking.supported.join("/")})`
-            : ` (supports ${thinking.supported.join("/")})`;
-          return [`Thinking: ${thinking.effective}${suffix}`];
-        })(),
+        ...(await collectStatusLines(access)),
       ].join("\n"),
     );
   });
 
-  // 23 commands and an empty ☰ menu on a phone: the only list lived in agent docs. Registered once at
-  // boot (setMyCommands) plus /help for the full grouped list (#93).
-  const COMMAND_GROUPS: ReadonlyArray<{
-    title: string;
-    commands: ReadonlyArray<[string, string]>;
-  }> = [
-    {
-      title: "Everyday",
-      commands: [
-        ["status", "slot, generation, model, config health, backup age"],
-        ["help", "this list"],
-        ["compact", "compact the conversation context"],
-        ["reset", "start a fresh conversation (optional handoff text)"],
-        ["usage", "token usage and cost so far"],
-      ],
-    },
-    {
-      title: "Deploy",
-      commands: [
-        ["deploy", "drift between live slot, image and origin/main"],
-        ["rebuild", "request a host-side image rebuild (needs your approval)"],
-      ],
-    },
-    {
-      title: "Data",
-      commands: [
-        ["backup", "list backup sets, or `now` to create one"],
-        ["config", "current config with secrets redacted"],
-      ],
-    },
-    {
-      title: "Sessions & memory",
-      commands: [
-        ["agents", "list subagent sessions"],
-        ["memory", "search long-term memory"],
-        ["skill", "list / show / invoke reusable skills"],
-      ],
-    },
-  ];
-
-  bot.command("help", async (ctx) => {
-    const lines = ["Commands (anything else, just talk to me):"];
-    for (const group of COMMAND_GROUPS) {
-      lines.push("", `*${group.title}*`);
-      for (const [command, description] of group.commands) {
-        lines.push(`/${command} — ${description}`);
-      }
-    }
-    lines.push("", "Tip: the ☰ menu on your phone has the common ones.");
-    await ctx.reply(lines.join("\n"));
+  command("help", async (ctx) => {
+    await ctx.reply(formatHelpText());
   });
 
-  bot.command("status", async (ctx) => {
+  command("status", async (ctx) => {
     const access = ctx.phoenixAccess!;
     const conv = await runtime.conversationForUser(access);
     const persona = await runtime.getConversationPersona(conv.id);
-    const behavior = runtime.configStore.get();
     await ctx.reply(
       [
-        `Role: ${access.role} (conv #${conv.id})`,
+        `Role: ${access.role} (conv #${String(conv.id)})`,
         `Persona: ${persona}`,
-        `Slot: ${config.slot} (gen ${config.generation})`,
-        ...(access.role === "owner"
-          ? [
-              `Staging: ${oppositeSlot(config.slot)} (${config.stagingDir})`,
-              `PID: ${process.pid}`,
-              ...(() => {
-                const hot = runtime.hotZoneStatus?.();
-                if (hot === undefined) return [];
-                const errors =
-                  hot.errors.length > 0 ? `, ${String(hot.errors.length)} error(s)` : "";
-                return [`Hot zone: ${String(hot.installed.length)} module(s)${errors}`];
-              })(),
-            ]
-          : []),
-        `Model: ${behavior.model.provider}/${behavior.model.modelId}`,
-        // The cap that decides when context is summarised is worth seeing (#104).
-        ...(() => {
-          const compaction = runtime.compactionStatus?.();
-          return compaction === undefined ? [] : [`Compaction: ${compaction}`];
-        })(),
-        // A rejected config used to be a console.warn nobody reads (#57 follow-up).
-        ...(() => {
-          const health = runtime.configHealth?.();
-          if (health === undefined || health.ok) return [];
-          const where =
-            health.effective === "defaults"
-              ? "running on built-in defaults"
-              : "keeping last valid values";
-          return [
-            `Config: ⚠️ INVALID (${where})`,
-            ...health.errors.slice(0, 3).map((error) => `  • ${error}`),
-          ];
-        })(),
-        // Backups used to fail silently (#57): make staleness visible where the owner already looks.
-        ...(() => {
-          const backups = runtime.backupStatus?.();
-          if (backups === undefined) return [];
-          if (!backups.enabled) return ["Backups: disabled in phoenix.config.json"];
-          if (backups.newestAt === null)
-            return ["Backups: none yet (scheduled backup has not run)"];
-          return [
-            `Backups: ${String(backups.sets)} set(s), newest ${String(backups.ageHours)}h ago`,
-          ];
-        })(),
+        ...(await collectStatusLines(access)),
       ].join("\n"),
     );
   });
 
-  bot.command("deploy", async (ctx) => {
+  command("deploy", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     if (!runtime.deployReport) {
       await ctx.reply("Deploy report is not available in this build.");
       return;
     }
     const report = await runtime.deployReport();
-    await sendChunked(
-      (chunk) => ctx.reply(chunk),
-      formatDeployReport(report, { timeZone: "Europe/Berlin" }),
+    // #121: the timestamp timezone is no longer a hardcoded Europe/Berlin; UTC is unambiguous.
+    await sendChunked((chunk) => ctx.reply(chunk), formatDeployReport(report));
+  });
+
+  command("rebuild", async (ctx) => {
+    if (!(await requireOwner(ctx))) return;
+    if (runtime.requestRebuild === undefined) {
+      await ctx.reply(
+        "Rebuild requests are not available in this build. Use the agent's phoenix_request_rebuild tool instead.",
+      );
+      return;
+    }
+    const [requested, ...reasonParts] = (ctx.match ?? "").trim().split(/\s+/);
+    const ref = requested === undefined || requested === "" ? "main" : requested;
+    if (!isValidGitRef(ref)) {
+      await ctx.reply(
+        `Invalid git ref "${ref}". Use a branch name like main or a full 40-character commit SHA.`,
+      );
+      return;
+    }
+    const queued = await runtime.requestRebuild(ref, reasonParts.join(" "));
+    // Be explicit: queueing is not building. The host broker refuses any request the owner has
+    // not approved on the host, so a reply that implies "rebuilding now" would be a lie (#121).
+    await ctx.reply(
+      [
+        `🧱 Rebuild request ${queued.id} queued for ${queued.ref}.`,
+        "Nothing is rebuilt yet: the host broker only runs a request it has approved.",
+        "On the host, approve this exact request with:",
+        `host-deploy-broker.ts --approve ${queued.id} ${queued.digest}`,
+        "The broker also refuses a dirty host tree, a request older than 15 minutes, or one during the rebuild cooldown.",
+      ].join("\n"),
     );
   });
 
-  bot.command("agents", async (ctx) => {
+  command("agents", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     if (runtime.sessions === undefined) {
       await ctx.reply("Sessions are not available in this build.");
@@ -635,9 +755,7 @@ export function createTelegramBridge(
       await ctx.reply(
         [
           result.applied ? "🧹 Retention applied." : "🧹 Dry run — nothing changed.",
-          `archive: ${result.plan.archive.join(", ") || "(none)"}`,
-          `delete: ${result.plan.delete.join(", ") || "(none)"}`,
-          `protected: ${String(result.plan.protected.length)}`,
+          formatSessionPrunePlan(result.plan),
         ].join("\n"),
       );
       return;
@@ -672,7 +790,7 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), `${header.join("\n")}\n\n${lines.join("\n\n")}`);
   });
 
-  bot.command("agent", async (ctx) => {
+  command("agent", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     if (runtime.steerSession === undefined) {
       await ctx.reply("Sessions are not available in this build.");
@@ -687,7 +805,7 @@ export function createTelegramBridge(
     await ctx.reply(result.ok ? `Steered ${key}.` : `Failed: ${result.error ?? "unknown error"}`);
   });
 
-  bot.command("config", async (ctx) => {
+  command("config", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     await sendChunked(
       (chunk) => ctx.reply(chunk),
@@ -695,7 +813,7 @@ export function createTelegramBridge(
     );
   });
 
-  bot.command("roles", async (ctx) => {
+  command("roles", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const behavior = runtime.configStore.get();
     const lines = [
@@ -710,7 +828,7 @@ export function createTelegramBridge(
     await ctx.reply(lines.join("\n"));
   });
 
-  bot.command("allow", async (ctx) => {
+  command("allow", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const parts = (ctx.match ?? "").trim().split(/\s+/).filter(Boolean);
     const targetId = parts[0];
@@ -744,7 +862,7 @@ export function createTelegramBridge(
     await ctx.reply(`✅ User ${targetId} is now "${role}".`);
   });
 
-  bot.command("revoke", async (ctx) => {
+  command("revoke", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const targetId = (ctx.match ?? "").trim();
     if (!targetId || !/^\d+$/.test(targetId)) {
@@ -773,7 +891,7 @@ export function createTelegramBridge(
     await ctx.reply(`✅ Revoked access for user ${targetId}.`);
   });
 
-  bot.command("persona", async (ctx) => {
+  command("persona", async (ctx) => {
     const access = ctx.phoenixAccess!;
     const conv = await runtime.conversationForUser(access);
     const arg = (ctx.match ?? "").trim();
@@ -804,7 +922,7 @@ export function createTelegramBridge(
     );
   });
 
-  bot.command("plugins", async (ctx) => {
+  command("plugins", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const arg = (ctx.match ?? "").trim().toLowerCase();
     const res = arg === "reload" ? await runtime.reloadPlugins?.() : runtime.listPlugins?.();
@@ -822,7 +940,7 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
   });
 
-  bot.command("skill", async (ctx) => {
+  command("skill", async (ctx) => {
     const raw = (ctx.match ?? "").trim();
     const [action = "list", ...parts] = raw.split(/\s+/);
 
@@ -957,7 +1075,7 @@ export function createTelegramBridge(
     );
   });
 
-  bot.command("mcp", async (ctx) => {
+  command("mcp", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const arg = (ctx.match ?? "").trim().toLowerCase();
     const servers = arg === "reload" ? await runtime.reloadMcp?.() : runtime.mcpStatus?.();
@@ -974,7 +1092,7 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
   });
 
-  bot.command("cron", async (ctx) => {
+  command("cron", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const raw = (ctx.match ?? "").trim();
 
@@ -1029,7 +1147,7 @@ export function createTelegramBridge(
     await ctx.reply("Usage:\n/cron list\n/cron add <schedule> | <prompt>\n/cron remove <id>");
   });
 
-  bot.command("heartbeat", async (ctx) => {
+  command("heartbeat", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const arg = (ctx.match ?? "").trim().toLowerCase();
     if (arg === "on" || arg === "off") {
@@ -1058,7 +1176,7 @@ export function createTelegramBridge(
     );
   });
 
-  bot.command("memory", async (ctx) => {
+  command("memory", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const query = (ctx.match ?? "").trim();
     if (!query) {
@@ -1079,20 +1197,20 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), text);
   });
 
-  bot.command("abort", async (ctx) => {
+  command("abort", async (ctx) => {
     const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
     await runtime.abort(conv.id);
     await ctx.reply("Aborted active run.");
   });
 
-  bot.command("reset", async (ctx) => {
+  command("reset", async (ctx) => {
     const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
     const handoff = ctx.match?.trim() || undefined;
     await runtime.reset(handoff, conv.id);
     await ctx.reply(handoff ? "Context reset with handoff note." : "Context reset.");
   });
 
-  bot.command("compact", async (ctx) => {
+  command("compact", async (ctx) => {
     const conv = await runtime.conversationForUser(ctx.phoenixAccess!);
     const instructions = ctx.match?.trim() || undefined;
     await ctx.replyWithChatAction("typing");
@@ -1100,7 +1218,7 @@ export function createTelegramBridge(
     await ctx.reply(result);
   });
 
-  bot.command("steer", (ctx) => {
+  command("steer", (ctx) => {
     const text = ctx.match?.trim();
     if (!text)
       return ctx
@@ -1109,7 +1227,7 @@ export function createTelegramBridge(
     persistInput(ctx, text, "steer");
   });
 
-  bot.command("usage", async (ctx) => {
+  command("usage", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     if (!runtime.getUsage) {
       await ctx.reply("Usage tracking is not available.");
@@ -1129,7 +1247,7 @@ export function createTelegramBridge(
     await sendChunked((chunk) => ctx.reply(chunk), lines.join("\n"));
   });
 
-  bot.command("backup", async (ctx) => {
+  command("backup", async (ctx) => {
     if (!(await requireOwner(ctx))) return;
     const arg = (ctx.match ?? "").trim().toLowerCase();
     if (arg === "now" || arg === "create") {
@@ -1221,7 +1339,12 @@ export function createTelegramBridge(
 
   bot.on("message:text", (ctx) => {
     const text = ctx.message.text.trim();
-    if (text && !text.startsWith("/")) persistInput(ctx, text, "followUp");
+    if (text.startsWith("/")) {
+      // #121: an unknown slash command used to be dropped without any reply.
+      void ctx.reply("Unknown command. Try /help.").catch(() => undefined);
+      return;
+    }
+    if (text) persistInput(ctx, text, "followUp");
   });
 
   async function generateReply(input: TelegramInput, initialProgressId: number | null) {
@@ -1231,38 +1354,72 @@ export function createTelegramBridge(
     let lastProgressText = "";
     let progressChain = Promise.resolve();
     const settings = runtime.configStore.get().telegram;
+    const throttleMs = Math.max(0, settings?.progressThrottleMs ?? 1_500);
     const type = () => {
       if (!stopping) void bot.api.sendChatAction(chatId, "typing").catch(() => undefined);
     };
     const typingTimer = setInterval(type, 4_000);
     type();
 
-    const onProgress = (statusText: string) => {
-      const now = Date.now();
-      if (
-        stopping ||
-        statusText === lastProgressText ||
-        (progressId !== null && now - lastProgressSentAt < (settings?.progressThrottleMs ?? 1_500))
-      )
+    // #121: the old throttle only applied after the first sendMessage had returned. While that
+    // initial send was in flight every status update queued another unthrottled send, and the
+    // last update could be dropped entirely. One slot, one in-flight send, and a trailing-edge
+    // flush: the newest text always gets a chance to land, but never more than one at a time.
+    let progressPending: string | null = null;
+    let progressSending = false;
+    let progressTimer: NodeJS.Timeout | null = null;
+
+    const flushProgress = (): void => {
+      if (progressTimer !== null) {
+        clearTimeout(progressTimer);
+        progressTimer = null;
+      }
+      if (stopping || progressSending || progressPending === null) return;
+      // The first message is not throttled (there is nothing to rate-limit yet); edits are.
+      const wait =
+        progressId === null ? 0 : Math.max(0, lastProgressSentAt + throttleMs - Date.now());
+      if (wait > 0) {
+        progressTimer = setTimeout(() => {
+          progressTimer = null;
+          flushProgress();
+        }, wait);
+        progressTimer.unref();
         return;
-      lastProgressText = statusText;
-      lastProgressSentAt = now;
-      const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
-      progressChain = progressChain.then(async () => {
-        if (stopping) return;
-        try {
-          if (progressId === null) {
-            const sent = await bot.api.sendMessage(chatId, safeText);
-            if (stopping) return;
-            progressId = sent.message_id;
-            queue.saveProgress(id, progressId);
-          } else {
-            await bot.api.editMessageText(chatId, progressId, safeText);
+      }
+      const safeText = progressPending;
+      progressPending = null;
+      lastProgressSentAt = Date.now();
+      progressSending = true;
+      progressChain = progressChain
+        .then(async () => {
+          if (stopping) return;
+          try {
+            if (progressId === null) {
+              const sent = await bot.api.sendMessage(chatId, safeText);
+              if (stopping) return;
+              progressId = sent.message_id;
+              queue.saveProgress(id, progressId);
+            } else {
+              await bot.api.editMessageText(chatId, progressId, safeText);
+            }
+          } catch {
+            // Live status is best-effort. The durable final reply still runs.
           }
-        } catch {
-          // Live status is best-effort. The durable final reply still runs.
-        }
-      });
+        })
+        .finally(() => {
+          progressSending = false;
+          // Trailing edge: text queued while the send was in flight is not lost.
+          if (!stopping) flushProgress();
+        });
+    };
+
+    const onProgress = (statusText: string) => {
+      if (stopping) return;
+      const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
+      if (safeText === lastProgressText && progressPending === null) return;
+      lastProgressText = safeText;
+      progressPending = safeText;
+      flushProgress();
     };
 
     let answer: string;
@@ -1290,6 +1447,11 @@ export function createTelegramBridge(
       clearInterval(typingTimer);
     }
 
+    if (progressTimer !== null) {
+      clearTimeout(progressTimer);
+      progressTimer = null;
+    }
+    progressPending = null;
     await progressChain;
     if (stopping) return undefined;
     const chunks = splitTelegramMessage(redactText(answer));
@@ -1355,17 +1517,16 @@ export function createTelegramBridge(
 
   return {
     bot,
+    registeredCommands: () => [...registeredCommands].toSorted(),
     async start() {
       await bot.init();
       // Phone ☰ menu. Failures are cosmetic: never block startup on it.
       await bot.api
         .setMyCommands(
-          COMMAND_GROUPS.flatMap((group) => group.commands)
-            .slice(0, 20)
-            .map(([command, description]) => ({
-              command,
-              description: description.length > 120 ? `${description.slice(0, 117)}…` : description,
-            })),
+          TELEGRAM_COMMAND_GROUPS.flatMap((group) => group.commands).map(([name, description]) => ({
+            command: name,
+            description: description.length > 120 ? `${description.slice(0, 117)}…` : description,
+          })),
         )
         .catch((err: unknown) => {
           console.error("[pi-phoenix] setMyCommands failed:", redactText(errorText(err)));
@@ -1404,7 +1565,7 @@ export function createTelegramBridge(
       await bot.api.sendMessage(
         config.allowedTelegramUserId,
         [
-          `🔐 Approval required for tool \`${request.toolName}\`:`,
+          `🔐 Approval required for tool "${request.toolName}":`,
           redactAndClamp(request.summary, LIVE_MESSAGE_MAX_CHARS),
           "",
           `Expires in ~${secondsLeft}s (auto-denied on timeout).`,

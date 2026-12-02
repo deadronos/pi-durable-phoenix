@@ -80,12 +80,14 @@ import {
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
+  writeRebuildRequest,
   describeLoopGuard,
   describeToolUsage,
   summarizeToolUsage,
   ToolUsageDoc,
   type ToolExposurePolicy,
   type ToolUsageState,
+  type ToolExposure,
   withOriginMarker,
 } from "@pi-phoenix/core";
 import {
@@ -264,10 +266,7 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   /** Activity bookkeeping for the session owning a conversation (#126). */
   noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
-  toolExposure(): {
-    offered: number;
-    deferred: number;
-    removed: number;
+  toolExposure(): ToolExposure & {
     codemode: boolean;
     /** Every registered tool name (offered, deferred and removed), for the classification sweep. */
     names: string[];
@@ -286,6 +285,11 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   };
   listBackups(): BackupEntry[];
   deployReport(): Promise<DeployReport>;
+  /** Queue a host rebuild request; the host broker still needs `--approve <id> <digest>` (#121). */
+  requestRebuild(
+    ref: string,
+    reason?: string,
+  ): Promise<{ id: string; ref: string; digest: string; path: string }>;
   resolveTelegramUser(userId: number): ResolvedUserAccess;
   conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
   setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
@@ -1397,9 +1401,7 @@ export async function createPhoenixRuntime(
     toolExposure() {
       const exposure = describeToolPolicy(registry.snapshot().installed(), toolPolicy());
       return {
-        offered: exposure.offered.length,
-        deferred: exposure.deferred.length,
-        removed: exposure.removed.length,
+        ...exposure,
         codemode: codemodeSandbox !== undefined,
         // Every name the registry holds, whatever the exposure policy did with it: the role gate
         // classifies names, not exposures, so a tool removed from the model surface is still a name
@@ -1465,6 +1467,21 @@ export async function createPhoenixRuntime(
         ...(config.workspaceDir !== undefined ? { workspaceDir: config.workspaceDir } : {}),
         historyLimit: 8,
       });
+    },
+
+    async requestRebuild(ref: string, reason?: string) {
+      const queued = writeRebuildRequest(config.brokerDir ?? resolve(config.dataDir, "../broker"), {
+        ref,
+        reason,
+        slot: config.slot,
+        generation: config.generation,
+      });
+      return {
+        id: queued.request.id,
+        ref: queued.request.ref,
+        digest: queued.digest,
+        path: queued.path,
+      };
     },
 
     resolveTelegramUser(userId: number) {

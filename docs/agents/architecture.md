@@ -5,7 +5,7 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
 ## Workspace Packages
 
 - `packages/core` (`@pi-phoenix/core`) — shared message-content readers (`content.ts`: `textOf`/`thinkingOf`, one place for the `thinking`/`redacted` shape), shared config (`phoenix.config.json`), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers, SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
-- `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter, commands (`/status`, `/deploy`, `/persona`, `/cron`, `/heartbeat`, `/memory`, `/plugins`, `/mcp`, `/config`, `/roles`, `/allow`, `/revoke`, `/steer`, `/abort`, `/compact`, `/reset`), inline approval buttons, a `Hot zone: N module(s)` line in `/status`, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
+- `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter. `TELEGRAM_COMMAND_GROUPS` is the single command table for `/help`, the ☰ menu and `README.md` (#121); `/start` and `/status` render the same facts through `formatStatusLines()`. Also inline approval buttons, one error wrapper that replies with a redacted message, and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
 - `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), lifecycle tools (`src/tools/lifecycle.ts`: `phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
 - `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
 
@@ -395,6 +395,17 @@ Three operator-facing rules, all from the UX review:
 - **Commands are discoverable.** `setMyCommands` publishes the everyday set to the phone's ☰ menu at
   boot, and `/help` prints the full grouped list; before this, 23 commands existed with an empty menu
   and the only list lived in agent docs.
+- **One command table (#121).** `TELEGRAM_COMMAND_GROUPS` is exported and every registration goes
+  through a `command()` wrapper that records the name on the bridge (`registeredCommands()`), so
+  `packages/channel-telegram/test/commands.test.ts` fails if anything advertised lacks a handler — the
+  `/rebuild` menu entry was silently dropped for exactly that reason. `/start` and `/status` share
+  `formatStatusLines()` (slot/staging, PID, hot zone, model, compaction, config health, tool exposure,
+  thinking, tool usage, backups), and `/agents prune` reuses `formatSessionPrunePlan()`.
+- **Nothing is silently dropped.** An unknown slash command replies `Unknown command. Try /help.`,
+  and a middleware catches handler exceptions (`/deploy`, `/skill`, …) and replies with a redacted
+  message instead of only logging to stderr. UI strings are plain text — no `parse_mode` — so a
+  backticked tool name or `*bold*` cannot render literally. `sendChunked()` spaces chunks and honours
+  a 429 `retry_after`; live progress holds one in-flight send with a trailing-edge flush.
 
 Progress lines carry an elapsed clock (`turn 3 · 5m 12s`) so a slow turn is visibly slow, and tool
 names are no longer wrapped in backticks (no `parse_mode`, so they rendered literally).
