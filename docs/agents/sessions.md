@@ -189,6 +189,15 @@ further spawns are refused with a message telling the caller to close one first.
   successive tasks reuse via `subagent_spawn({ warm: true })`: the conversation (and its context)
   stays, only the task text and run bookkeeping reset. It is created lazily with the default model,
   the staging `cwd` and the same persona files; a busy worker refuses the spawn instead of queueing.
+- **Per-run accounting reset (#114)** — `spawnWarm` clears `usedTokens`/`costUsd`, sets
+  `phase: awaiting-run` and re-applies `maxTurns` (as `configure()`, so `null` clears it). Without
+  that reset the second warm task started _already_ over budget — the gate reads `usedTokens` before
+  the run — and failed immediately with "token budget exhausted". `compactedUsageTokens` is
+  deliberately kept: it is a compaction watermark, not run accounting. `UsageDoc` is cumulative per
+  conversation, so `usedTokens` reports the conversation total again after a run finishes.
+- **`maxTurns` bounds a run, not just the session (#114)** — a spawned worker's conversation gets the
+  cap at creation (`createWorkerConversation` → `configure()`), because the `run` phase only re-checks
+  it _between_ runs. Without it, `maxTurns: 2` still allowed fifty tool rounds in one run.
 - **Compaction** — Pi Durable handles automatic model-context compaction. Phoenix also requests
   native compaction for an idle warm worker after 20 000 new usage tokens since the last recorded
   summary. `lastCompactedAt` and the usage checkpoint advance only after a summary is placed.

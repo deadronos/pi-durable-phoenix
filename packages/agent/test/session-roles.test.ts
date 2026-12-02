@@ -23,9 +23,8 @@ import {
   type AgentConfig,
   isDelegatedWorkerConversation,
   MAIN_SESSION_KEY,
-  SessionsDoc,
 } from "@pi-phoenix/core";
-import { AgentDoc, type TaskId } from "@earendil-works/pi-durable";
+import type { TaskId } from "@earendil-works/pi-durable";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {
@@ -92,14 +91,14 @@ function memoryNotes(memoryDir: string): string {
     .join("\n");
 }
 
+type SessionRow = NonNullable<Parameters<typeof isDelegatedWorkerConversation>[0]>[string];
+
+function record(key: string, kind: "chat" | "task" | "worker", conversationId: number): SessionRow {
+  return { key, kind, conversationId } as SessionRow;
+}
+
 describe("isDelegatedWorkerConversation (#114)", () => {
   it("separates a spawned subagent from a chat and from a conversation with no row", () => {
-    const record = (key: string, kind: "chat" | "task" | "worker", conversationId: number) =>
-      ({ key, kind, conversationId }) as unknown as Parameters<
-        typeof isDelegatedWorkerConversation
-      >[0] extends Record<string, infer R> | undefined
-        ? R
-        : never;
     const sessions = {
       "agent:main:main": record("agent:main:main", "chat", 1),
       "agent:main:chat-1": record("agent:main:chat-1", "chat", 7),
