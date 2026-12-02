@@ -31,6 +31,7 @@ import {
   type BackupEntry,
   describeThinking,
   resolveThinkingLevel,
+  serialised,
   type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
   buildDeployReport,
@@ -866,7 +867,7 @@ export async function createPhoenixRuntime(
     return summarizeUsage(usage, inspection.tasks.length);
   };
 
-  const flushToolUsage = async (): Promise<void> => {
+  const flushPendingToolUsage = async (): Promise<void> => {
     if (toolCounters.updatedAt === 0) return;
     // #113: the counters in memory are *deltas since the last flush*. Overwriting the doc with them
     // erased every persisted count on restart (one `read` after a boot reset 412 to 1).
@@ -904,6 +905,12 @@ export async function createPhoenixRuntime(
         ? 0
         : Date.now();
   };
+  // One flush at a time (#113 review): the 60 s pass and `close()` can overlap, and both would
+  // snapshot the same pending delta before either committed — the subtraction then removed a counter
+  // that had already been written, inflating a lifetime total whose only job is being trustworthy.
+  // The close path queues behind a running pass instead of skipping it, so nothing that landed in the
+  // meantime is dropped.
+  const flushToolUsage = serialised(flushPendingToolUsage);
 
   const writeUsageSnapshot = async (): Promise<void> => {
     try {

@@ -234,5 +234,6 @@ export {
   UserConversationsDoc,
 } from "./roles.ts";
 export * from "./control-ui.ts";
+export * from "./serialised.ts";
 export * from "./compaction.ts";
 export * from "./desktop.ts";

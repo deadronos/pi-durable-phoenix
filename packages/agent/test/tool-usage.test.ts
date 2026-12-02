@@ -119,3 +119,59 @@ describe("tool-usage counters survive a restart (#113)", () => {
     }
   });
 });
+
+describe("two concurrent flushes count once (#113 review)", () => {
+  it("does not inflate the lifetime counter when close() overlaps a running flush", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-tool-usage-race-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const target = join(config.stagingDir, "raced.txt");
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      await runtime.harness.commit(async (tx) => {
+        const doc = await tx.doc(ToolUsageDoc);
+        doc.calls.write = 41;
+        doc.updatedAt = 1;
+      }, BACKGROUND_CONTEXT);
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("write", { path: target, content: "hello" }), {
+          stopReason: "toolUse",
+        }),
+        fauxAssistantMessage("written"),
+      ]);
+      assert.equal(await runtime.prompt("Write the file."), "written");
+
+      // The 60 s pass and close() can overlap, and both snapshot the same pending delta before either
+      // commits: the second subtraction then removes a counter that was already written. Two closes
+      // queued together are that overlap, deterministically, through the public surface.
+      const first = runtime.close();
+      const second = runtime.close();
+      await Promise.all([first, second]);
+
+      const restarted = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const doc = await restarted.harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
+        assert.equal(
+          doc?.calls.write,
+          42,
+          `41 persisted + 1 call, counted once — 43 means two flushes both wrote and both subtracted (got ${String(doc?.calls.write)})`,
+        );
+      } finally {
+        await restarted.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
