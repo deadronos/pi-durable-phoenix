@@ -34,7 +34,10 @@ pi-durable-phoenix/
 │   │   │   ├── telegram.ts         # Grammy bot, allowlist, commands, typing loop, idempotency
 │   │   │   └── tools/
 │   │   │       ├── index.ts        # Extension registry (CodingTools + PhoenixLifecycle + custom/)
-│   │   │       ├── lifecycle.ts    # phoenix_status, phoenix_sync_staging, phoenix_preflight, phoenix_request_swap
+│   │   │       ├── lifecycle.ts    # Composition root: options, prompt sections, beforeTool gate
+│   │   │       ├── deploy.ts       # phoenix_status, phoenix_sync_staging, phoenix_preflight, phoenix_request_swap
+│   │   │       ├── sessions.ts     # phoenix_sessions, subagent_spawn/steer/continue/close/prune/lease_break
+│   │   │       ├── messaging.ts    # session_send, session_inbox
 │   │   │       └── custom/         # Drop-in directory for agent-authored tools
 │   │   └── package.json
 │   └── watchdog/                   # Immutable supervisor (ZERO external runtime dependencies)
