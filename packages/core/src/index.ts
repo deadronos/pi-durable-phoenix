@@ -99,8 +99,11 @@ export {
   type BackupSet,
   type BackupSource,
   type BackupSourceKind,
+  type BackupSetRun,
+  type BackupWorkerMessage,
   checkSqliteIntegrity,
   createBackupSet,
+  createBackupSetAsync,
   createSqliteBackup,
   listBackupSets,
   listBackups,
@@ -110,6 +113,13 @@ export {
   type SqliteIntegrityResult,
 } from "./backups.ts";
 export { type ConfigHealth, type ConfigRejection, mergeSectionDefaults } from "./phoenix-config.ts";
+export {
+  INTERVAL_RE,
+  nextScheduleTimeMs,
+  normalizeScheduleExpression,
+  parseCronField,
+  validateScheduleExpression,
+} from "./cron-schedule.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
   buildDeployReport,

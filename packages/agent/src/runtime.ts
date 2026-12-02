@@ -44,7 +44,7 @@ import {
   pruneControlUiPrompts,
   type ControlUiPromptResult,
   createMemoryExtension,
-  createBackupSet,
+  createBackupSetAsync,
   describeCompaction,
   resolveCompactionSettings,
   type DeployReport,
@@ -53,7 +53,6 @@ import {
   type HeartbeatPayload,
   listBackups,
   listBackupSets,
-  pruneBackupSets,
   MemoryManager,
   PersonaManager,
   type PhoenixBehaviorConfig,
@@ -120,6 +119,17 @@ import { createLoopGuardExtension } from "./loop-guard.ts";
 import { guardedStep } from "./process-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
 import { originEntry, promptOrigin } from "./control-ui-provenance.ts";
+
+/**
+ * The built-in model catalog is static, but `builtinModels()` rebuilds it — every provider and every
+ * model object — and it was called from `settings()`, `compactionStatus()` and the thinking resolver,
+ * i.e. on each prompt and each status check (#117). One instance serves them all.
+ */
+let cachedBuiltinModels: Models | undefined;
+function defaultModels(): Models {
+  cachedBuiltinModels ??= builtinModels();
+  return cachedBuiltinModels;
+}
 
 export interface UsageSnapshot {
   updatedAt: string;
@@ -276,7 +286,7 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   loopGuardStats(): { soft: number; hard: number } | null;
   hotZoneStatus(): HotZoneStatus;
   reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
-  createBackup(): BackupEntry;
+  createBackup(): Promise<BackupEntry>;
   backupStatus(): {
     sets: number;
     newestAt: string | null;
@@ -615,7 +625,7 @@ export async function createPhoenixRuntime(
   }
 
   const storage = options.storage ?? (await openNodeSqliteStorage(ipc.sqlitePath));
-  const models = options.models ?? builtinModels();
+  const models = options.models ?? defaultModels();
   // The registry (and therefore the tool surface) is built before the harness exists,
   // so session tools talk to a proxy that is bound once the SessionManager is created.
   let sessionManagerRef: SessionManager | undefined;
@@ -711,7 +721,7 @@ export async function createPhoenixRuntime(
       now: options.now,
       settings: () => {
         const b = configStore.get();
-        const model = (options.models ?? builtinModels()).getModel(
+        const model = (options.models ?? defaultModels()).getModel(
           b.model.provider,
           b.model.modelId,
         );
@@ -934,10 +944,14 @@ export async function createPhoenixRuntime(
     { label: "config", path: join(config.dataDir, "phoenix.config.json"), kind: "file" },
   ];
 
-  const createBackupNow = (): BackupEntry => {
+  const createBackupNow = async (): Promise<BackupEntry> => {
     const behavior = configStore.get();
-    const set = createBackupSet(backupSources(), backupsDir);
-    pruneBackupSets(backupsDir, behavior.backups.retainCount);
+    // #116: the copy, its `PRAGMA integrity_check` and retention all run in a worker thread. On this
+    // instance `agent.sqlite` is ~43 MB, so the synchronous version blocked timers, the heartbeat
+    // and every HTTP handler for the duration of a VACUUM INTO plus an integrity check.
+    const { set } = await createBackupSetAsync(backupSources(), backupsDir, {
+      retainCount: behavior.backups.retainCount,
+    });
     const totalBytes = set.files.reduce((sum, file) => sum + file.sizeBytes, 0);
     appendAuditEvent(auditPath, {
       timestamp: new Date().toISOString(),
@@ -954,7 +968,13 @@ export async function createPhoenixRuntime(
     return primary;
   };
 
-  const maybeRunScheduledBackup = () => {
+  // A copy set can take longer than the 60 s tick, and the gate below reads the sets *on disk* — a
+  // set only appears there when the worker has finished (#116). Without this flag a slow volume
+  // starts a second worker under a new stamp: two concurrent `VACUUM INTO`s and two retention passes.
+  let backupInFlight = false;
+
+  const maybeRunScheduledBackup = async (): Promise<void> => {
+    if (backupInFlight) return;
     // Section defaults are merged at config load (#57), so `enabled` is present and defaults to true.
     const cfg = configStore.get().backups;
     if (!cfg.enabled || !existsSync(ipc.sqlitePath)) {
@@ -964,10 +984,11 @@ export async function createPhoenixRuntime(
     const intervalMs = cfg.intervalHours * 3_600_000;
     const latestMs = existing[0] ? Date.parse(existing[0].createdAt) : 0;
     if (Date.now() - latestMs >= intervalMs) {
+      backupInFlight = true;
       try {
-        createBackupNow();
-      } catch (err) {
-        console.error("[pi-phoenix] Scheduled SQLite backup failed:", err);
+        await createBackupNow();
+      } finally {
+        backupInFlight = false;
       }
     }
   };
@@ -1008,7 +1029,7 @@ export async function createPhoenixRuntime(
   const resolveModelThinking = (behavior: PhoenixBehaviorConfig): ThinkingResolution => {
     const provider = behavior.model.provider;
     const modelId = behavior.model.modelId;
-    const model = (options.models ?? builtinModels()).getModel(provider, modelId);
+    const model = (options.models ?? defaultModels()).getModel(provider, modelId);
     const supported =
       model === undefined
         ? []
@@ -1430,7 +1451,7 @@ export async function createPhoenixRuntime(
 
     compactionStatus() {
       const behavior = configStore.get();
-      const model = (options.models ?? builtinModels()).getModel(
+      const model = (options.models ?? defaultModels()).getModel(
         behavior.model.provider,
         behavior.model.modelId,
       );
@@ -1566,7 +1587,9 @@ export async function createPhoenixRuntime(
       stopHeartbeat();
       heartbeatTimer = setInterval(writeHeartbeat, config.heartbeatIntervalMs);
       backupTimer = setInterval(() => {
-        maybeRunScheduledBackup();
+        void maybeRunScheduledBackup().catch((err: unknown) => {
+          console.error("[pi-phoenix] Scheduled SQLite backup failed:", err);
+        });
         void writeUsageSnapshot();
         void flushToolUsage().catch(() => undefined);
       }, 60_000);

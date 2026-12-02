@@ -85,18 +85,48 @@ export function checkApprovalRequired(
   if (toolName === "bash" && typeof args.command === "string" && cfg.bashPatterns?.length) {
     const command = args.command;
     for (const pattern of cfg.bashPatterns) {
-      try {
-        const regex = new RegExp(pattern, "i");
-        if (regex.test(command)) {
-          return { required: true, summary: summarizeToolCall(toolName, args) };
-        }
-      } catch {
-        // Ignore invalid user regex in phoenix.config.json
+      const regex = compileBashPattern(pattern);
+      if (regex !== undefined && regex.test(command)) {
+        return { required: true, summary: summarizeToolCall(toolName, args) };
       }
     }
   }
 
   return { required: false, summary: "" };
+}
+
+/**
+ * `bash` approval patterns are compiled once per shape (#117): this runs on every bash call, and a
+ * `new RegExp()` per pattern per call was pure allocation.
+ *
+ * An invalid pattern is surfaced once instead of being swallowed: a typo in `phoenix.config.json`
+ * used to mean "this rule never matches", silently approving commands the owner expected to gate.
+ */
+const bashPatternCache = new Map<string, RegExp | undefined>();
+const reportedInvalidPatterns = new Set<string>();
+
+export function compileBashPattern(pattern: string): RegExp | undefined {
+  if (bashPatternCache.has(pattern)) return bashPatternCache.get(pattern);
+  let compiled: RegExp | undefined;
+  try {
+    compiled = new RegExp(pattern, "i");
+  } catch (error) {
+    compiled = undefined;
+    if (!reportedInvalidPatterns.has(pattern)) {
+      reportedInvalidPatterns.add(pattern);
+      console.error(
+        `[pi-phoenix] Ignoring invalid approvals.bashPatterns entry ${JSON.stringify(pattern)}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  bashPatternCache.set(pattern, compiled);
+  return compiled;
+}
+
+/** Test seam: forget compiled patterns and which invalid ones were reported. */
+export function resetBashPatternCacheForTests(): void {
+  bashPatternCache.clear();
+  reportedInvalidPatterns.clear();
 }
 
 export class ApprovalManager {
@@ -136,6 +166,7 @@ export class ApprovalManager {
     this.watch = undefined;
     this.graph = undefined;
     this.pending = [];
+    this.reconcileRequested = false;
     for (const timer of this.retry.values()) clearTimeout(timer);
     this.retry.clear();
     await watch?.stop();
@@ -150,6 +181,17 @@ export class ApprovalManager {
     return this.pending.filter((item) => item.expiresAt > this.now());
   }
 
+  /**
+   * One `reconcile()` at a time, with bursts coalesced (#117).
+   *
+   * `reconcile()` awaits a snapshot and a commit, and the task-graph watch fires on every change, so
+   * two passes could interleave: both read `document.pending`, both queue `notify()` for the same
+   * record, and the later pass overwrote `this.pending` with a snapshot taken *before* the earlier
+   * pass cleaned stale entries. A pass that arrives while one is running now just marks it dirty.
+   */
+  private reconciling = false;
+  private reconcileRequested = false;
+
   private update(graph: TaskGraph): void {
     if (this.watch === undefined) return;
     this.graph = graph;
@@ -158,11 +200,27 @@ export class ApprovalManager {
 
   private refresh(): void {
     if (this.watch === undefined) return;
-    void this.reconcile(this.watch).catch((error: unknown) => {
+    this.reconcileRequested = true;
+    if (this.reconciling) return;
+    void this.drainReconcile();
+  }
+
+  private async drainReconcile(): Promise<void> {
+    this.reconciling = true;
+    try {
+      while (this.reconcileRequested) {
+        this.reconcileRequested = false;
+        const watch = this.watch;
+        if (watch === undefined) return;
+        await this.reconcile(watch);
+      }
+    } catch (error: unknown) {
       if (this.watch !== undefined) {
         console.error("[pi-phoenix] Failed to reconcile approval notifications:", error);
       }
-    });
+    } finally {
+      this.reconciling = false;
+    }
   }
 
   private async reconcile(watch: TaskGraphWatch): Promise<void> {

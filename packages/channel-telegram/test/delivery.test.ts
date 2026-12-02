@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import type { AgentConfig } from "@pi-phoenix/core";
 import {
@@ -323,6 +324,133 @@ test("redacts secrets before mirroring shared main turns", () => {
     assert.ok(!chunks.includes("abcdefghijklmnopqrstuvwxyz012345"));
     assert.ok(!chunks.includes("sk-abcdefghijklmnopqrstuvwx"));
     assert.match(chunks, /\[redacted/);
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #116: a finished receipt was kept forever. A receipt cannot be aged without a timestamp, and the
+// table did not have one, so pruning needs both the column (migrated on open) and the clock.
+test("prunes completed receipts past the retention window and keeps the rest", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-prune-"));
+  const file = join(dir, "telegram.sqlite");
+  let now = 1_700_000_000_000;
+  let queue = new TelegramDeliveryQueue(file, { now: () => now });
+  try {
+    queue.enqueueMessage("old", 10, ["one"]);
+    queue.confirmChunk("old", 0);
+    assert.equal(queue.pending().length, 0, "the receipt is done");
+
+    // Still inside the window: a crash-time replay may want it.
+    now += 1_000;
+    assert.equal(queue.pruneCompleted(), 0);
+
+    now += 7 * 24 * 60 * 60 * 1000;
+    queue.enqueueMessage("fresh", 10, ["two"]);
+    assert.equal(queue.pruneCompleted(), 1);
+    assert.equal(queue.pending().length, 1, "the unfinished receipt is never pruned");
+    assert.equal(queue.pruneCompleted(), 0);
+
+    // Reopening keeps the migration idempotent and the pending row intact.
+    queue.close();
+    queue = new TelegramDeliveryQueue(file, { now: () => now });
+    assert.deepEqual(
+      queue.pending().map((row) => row.id),
+      ["fresh"],
+    );
+
+    // A row written by an older agent has no `completed_at`; it is treated as expired.
+    const legacy = new DatabaseSync(file);
+    legacy
+      .prepare(
+        "INSERT INTO telegram_delivery (id, chat_id, chunks, next_chunk, done) VALUES (?, ?, ?, ?, 1)",
+      )
+      .run("legacy", 10, '["x"]', 1);
+    legacy.close();
+    assert.equal(queue.pruneCompleted(), 1);
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the pending index is partial so the 1s poll never scans completed receipts", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-index-"));
+  const file = join(dir, "telegram.sqlite");
+  let queue = new TelegramDeliveryQueue(file);
+  try {
+    const readIndex = (): { sql: string; rootpage: number } | undefined => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db
+          .prepare("SELECT sql, rootpage FROM sqlite_master WHERE type = 'index' AND name = ?")
+          .get("telegram_delivery_pending") as { sql: string; rootpage: number } | undefined;
+      } finally {
+        db.close();
+      }
+    };
+    // `schema_version` only moves on an actual schema change, so an equal value proves the reopen did
+    // not drop and recreate the index.
+    const readSchemaVersion = (): number => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return (db.prepare("PRAGMA schema_version").get() as { schema_version: number })
+          .schema_version;
+      } finally {
+        db.close();
+      }
+    };
+    const first = readIndex();
+    assert.ok(first !== undefined, "the pending index exists");
+    assert.match(first.sql, /WHERE done = 0/);
+    const schemaVersion = readSchemaVersion();
+
+    // #116 (P2): reopening must not drop and rebuild an index that is already right.
+    queue.close();
+    queue = new TelegramDeliveryQueue(file);
+    assert.equal(readIndex()?.rootpage, first.rootpage, "the index is still there");
+    assert.equal(readSchemaVersion(), schemaVersion, "and it was not rebuilt");
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #116 (P2): a database written before this PR carries the whole-table index. `IF NOT EXISTS` cannot
+// change a definition, so that shape is the one case that must be rebuilt.
+test("rebuilds a legacy whole-table pending index instead of trusting it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-legacy-index-"));
+  const file = join(dir, "telegram.sqlite");
+  const legacy = new DatabaseSync(file);
+  try {
+    legacy.exec(`
+      CREATE TABLE telegram_delivery (
+        id TEXT PRIMARY KEY,
+        chat_id INTEGER NOT NULL,
+        input TEXT,
+        chunks TEXT,
+        next_chunk INTEGER NOT NULL DEFAULT 0,
+        progress_id INTEGER,
+        done INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX telegram_delivery_pending ON telegram_delivery(done);
+    `);
+  } finally {
+    legacy.close();
+  }
+
+  const queue = new TelegramDeliveryQueue(file);
+  try {
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      const row = db
+        .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+        .get("telegram_delivery_pending") as { sql: string } | undefined;
+      assert.match(row?.sql ?? "", /WHERE done = 0/);
+    } finally {
+      db.close();
+    }
   } finally {
     queue.close();
     rmSync(dir, { recursive: true, force: true });

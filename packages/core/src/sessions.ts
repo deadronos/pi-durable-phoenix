@@ -298,9 +298,22 @@ export type SessionPrunePlan = {
 
 const DAY_MS = 86_400_000;
 
+/** Compiled keep-patterns by source string: `planSessionPrune()` runs on every `/agents` tick. */
+const keepPatternCache = new Map<string, RegExp>();
+const KEEP_PATTERN_CACHE_LIMIT = 64;
+
 function matchesKeepPattern(key: string, pattern: string): boolean {
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-  return new RegExp(`^${escaped}$`).test(key);
+  let regex = keepPatternCache.get(pattern);
+  if (regex === undefined) {
+    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
+    regex = new RegExp(`^${escaped}$`);
+    if (keepPatternCache.size >= KEEP_PATTERN_CACHE_LIMIT) {
+      const oldest = keepPatternCache.keys().next();
+      if (!oldest.done) keepPatternCache.delete(oldest.value);
+    }
+    keepPatternCache.set(pattern, regex);
+  }
+  return regex.test(key);
 }
 
 /** Pure retention decision, shared by the manager and its tests. */

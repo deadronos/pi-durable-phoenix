@@ -244,7 +244,8 @@ export interface PhoenixChannelRuntime {
     plan: { archive: string[]; delete: string[]; protected: string[] };
     applied: boolean;
   }>;
-  createBackup?(): BackupEntry;
+  /** Async since #116: the copy runs in a worker thread, off the event loop. */
+  createBackup?(): Promise<BackupEntry>;
   listBackups?(): BackupEntry[];
   compactionStatus?(): string;
   configHealth?(): {
@@ -1280,7 +1281,7 @@ export function createTelegramBridge(
         return;
       }
       try {
-        const entry = runtime.createBackup();
+        const entry = await runtime.createBackup();
         await ctx.reply(
           `✅ Created SQLite backup: ${entry.name} (${Math.round(entry.sizeBytes / 1024)} KiB)`,
         );
@@ -1521,6 +1522,15 @@ export function createTelegramBridge(
 
   function drain() {
     if (stopping) return;
+    // #116: completed receipts used to be kept forever. One bounded pass per poll (1/s) drains a
+    // backlog without ever letting the delete grow into the stall it replaces.
+    try {
+      queue.pruneCompleted();
+    } catch (error) {
+      console.error(
+        `[pi-phoenix] Telegram receipt pruning failed: ${redactText(error instanceof Error ? error.message : String(error))}`,
+      );
+    }
     for (const item of queue.pending()) {
       if (inFlight.has(item.id) || (retryAt.get(item.id) ?? 0) > Date.now()) continue;
       inFlight.add(item.id);

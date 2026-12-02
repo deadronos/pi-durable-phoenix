@@ -61,10 +61,14 @@ export class McpManager {
       this.errors.clear();
 
       const servers = this.configStore.get().mcp?.servers ?? {};
-      for (const [serverName, serverCfg] of Object.entries(servers)) {
-        if (!serverCfg.enabled) continue;
-        await this.connectServer(serverName, serverCfg);
-      }
+      // #117: connecting is one long stdio handshake per server. Sequentially, N servers cost the
+      // sum of N handshakes; they share nothing but the registry, and `connectServer()` records its
+      // own failure instead of throwing, so they run together.
+      await Promise.all(
+        Object.entries(servers)
+          .filter(([, serverCfg]) => serverCfg.enabled)
+          .map(([serverName, serverCfg]) => this.connectServer(serverName, serverCfg)),
+      );
 
       return this.status();
     });

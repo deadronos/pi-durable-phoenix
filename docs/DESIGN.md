@@ -172,7 +172,7 @@ The Web UI (`packages/watchdog/src/dashboard.ts`) is hosted by the **Watchdog**,
   - Submits prompts to an isolated job conversation with `notify: { taskId, key }` and parks on `SubmissionSettled`, persisting non-`HEARTBEAT_OK` output in the Telegram delivery queue under a stable cron run ID.
   - `HEARTBEAT.md` checks respect `heartbeat.quietHours` and skip empty checklists automatically.
 - **FTS5 Structured Memory (`packages/agent/src/memory.ts`):**
-  - Indexes `MEMORY.md` and `memory/YYYY-MM-DD.md` into `runtime/data/memory.sqlite` using Node's native `node:sqlite` FTS5 (`porter unicode61` tokenizer), re-indexing incrementally by `mtimeMs`.
+  - Indexes `MEMORY.md` and `memory/YYYY-MM-DD.md` into `runtime/data/memory.sqlite` using Node's native `node:sqlite` FTS5 (`porter unicode61` tokenizer), re-indexing incrementally by `mtime:size` (a preserved-mtime rewrite is still noticed when the size moves) and reloading its map when `PRAGMA data_version` shows another connection rewrote the index.
   - Exposes `memory_search`, `memory_write`, and `memory_read` (`owner`-only), plus a `CompactionTask` `beforeCompact` hook that records a pre-compaction checkpoint in today's daily log.
 
 ---
