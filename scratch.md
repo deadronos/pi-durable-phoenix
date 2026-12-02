@@ -15,7 +15,7 @@ Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, a
 
 **Execution note:** `#107`, `#108`, and `#110` touch disjoint packages and can be worked in parallel; `#109` is small and can run alongside.
 
-**Status: ✅ done** — one PR (#125, merge `5be368b`), reviewed by an independent read-only reviewer, which found a P1 *inside* the fix (stale-lock recovery could hand the deploy lock to two processes; reproduced 26/40, regression test fails on the pre-fix code). Live in the image from gen 40.
+**Status: ✅ done** — one PR (#125, merge `5be368b`), reviewed by an independent read-only reviewer, which found a P1 _inside_ the fix (stale-lock recovery could hand the deploy lock to two processes; reproduced 26/40, regression test fails on the pre-fix code). Live in the image from gen 40.
 
 ---
 
