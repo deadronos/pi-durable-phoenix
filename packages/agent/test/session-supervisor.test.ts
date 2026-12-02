@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -315,6 +315,40 @@ describe("Session supervisor tick (#126)", () => {
       assert.equal(busy?.state, "running", "work in flight is not a wedge");
       assert.equal(busy?.nudges, 0);
 
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("acts on nothing when the config disables it", async () => {
+    // The pure decision is tested in core; this proves the runtime path honours `enabled` — i.e. the
+    // assertions in the other tests are not passing by accident.
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-supervisor-disabled-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { models } = makeModels();
+      const first = await open(config, models);
+      const configPath = join(config.dataDir, "phoenix.config.json");
+      const parsed = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+      parsed.sessions = { supervisor: { enabled: false } };
+      writeFileSync(configPath, JSON.stringify(parsed, null, 2));
+      await first.close();
+
+      const runtime = await open(config, models);
+      assert.equal(runtime.configStore.get().sessions?.supervisor?.enabled, false);
+      const now = Date.now();
+      const key = "agent:main:subagent-wedged-but-unwatched";
+      await seedRecord(runtime, key, {
+        state: "running",
+        taskId: "44",
+        lastActivityAt: now - 20 * 60_000,
+        inFlightTools: 0,
+        nudges: 2,
+      });
+      const result = await runtime.supervisorTick(now);
+      assert.deepEqual(result, { nudged: [], reclaimed: [] });
+      assert.equal((await recordOf(runtime, key))?.state, "running");
       await runtime.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
