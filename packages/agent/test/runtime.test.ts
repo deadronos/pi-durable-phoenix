@@ -385,7 +385,10 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
       try {
         runtime.configStore.update((prev) => ({
           ...prev,
-          telegram: { ...prev.telegram, showThinking: "final" },
+          telegram: {
+            ...(prev.telegram ?? { liveProgress: false, progressThrottleMs: 1_500 }),
+            showThinking: "final",
+          },
         }));
         const reply = await runtime.prompt("Is the deploy clean?", { requestId: "tg:1:th" });
         assert.match(reply, /Slot green matches origin\/main\./);
