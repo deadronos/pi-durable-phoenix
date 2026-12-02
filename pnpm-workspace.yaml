@@ -3,3 +3,6 @@ packages:
 
 allowBuilds:
   protobufjs: false
+
+overrides:
+  cross-spawn@<7.1.0: 7.1.0
