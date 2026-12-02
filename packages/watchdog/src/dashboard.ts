@@ -26,6 +26,10 @@ import { acceptsGzip, etagMatches } from "./http-cache.ts";
 import { createSseWriter, type SseWriter } from "./sse-writer.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
+import {
+  isLoopGuardThresholdOrderValid,
+  isTelegramThinkingDisplayValue,
+} from "../../core/src/node.ts";
 
 export interface DashboardOptions {
   host?: string;
@@ -246,20 +250,20 @@ function validateDashboardConfigPayload(cfg: unknown): string | undefined {
   if (!isPlainObject(cfg.roles.users)) {
     return "Config roles.users must be an object.";
   }
-  // #146 review P2-1: the write path must not be looser than the read path. The agent rejects the
-  // *whole* file on a value its schema refuses (`phoenix-config.ts`), so an editor that accepted
-  // `showThinking: "sometimes"` would store a config that silently reverts every other setting.
-  // The watchdog cannot import core (`builtin-imports.test.ts`), so the two closed rules are
-  // duplicated here on purpose — keep them in step with `packages/core/src/phoenix-config.ts`.
+  // The watchdog shares these closed values and cross-field rules through core's node-only entry.
   const thinking = (cfg.telegram as Record<string, unknown> | undefined)?.showThinking;
-  if (thinking !== undefined && !["off", "live", "final"].includes(String(thinking))) {
+  if (thinking !== undefined && !isTelegramThinkingDisplayValue(thinking)) {
     return 'Config telegram.showThinking must be "off", "live" or "final".';
   }
   const loopGuard = (cfg.tools as Record<string, unknown>).loopGuard;
   if (isPlainObject(loopGuard)) {
     const soft = loopGuard.softAfter;
     const hard = loopGuard.hardAfter;
-    if (typeof soft === "number" && typeof hard === "number" && hard < soft) {
+    if (
+      typeof soft === "number" &&
+      typeof hard === "number" &&
+      !isLoopGuardThresholdOrderValid(soft, hard)
+    ) {
       return "Config tools.loopGuard.hardAfter must be greater than or equal to softAfter.";
     }
   }

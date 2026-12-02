@@ -115,6 +115,12 @@ export {
 } from "./backups.ts";
 export { type ConfigHealth, type ConfigRejection, mergeSectionDefaults } from "./phoenix-config.ts";
 export {
+  isLoopGuardThresholdOrderValid,
+  isTelegramThinkingDisplayValue,
+  TELEGRAM_THINKING_DISPLAY_VALUES,
+  type TelegramThinkingDisplay,
+} from "./phoenix-config-rules.ts";
+export {
   INTERVAL_RE,
   nextScheduleTimeMs,
   normalizeScheduleExpression,

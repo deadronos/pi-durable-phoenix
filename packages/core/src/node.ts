@@ -23,3 +23,8 @@ export * from "./bounded-bytes.ts";
 export * from "./backups.ts";
 export * from "./control-ui.ts";
 export * from "./opencode-credentials.ts";
+export {
+  isLoopGuardThresholdOrderValid,
+  isTelegramThinkingDisplayValue,
+  TELEGRAM_THINKING_DISPLAY_VALUES,
+} from "./phoenix-config-rules.ts";
