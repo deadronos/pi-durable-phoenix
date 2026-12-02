@@ -6,81 +6,46 @@ import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
   defineExtension,
-  type Conversation,
-  type ConversationId,
   type Extension,
   Harness,
   hook,
   ROOT_CONVERSATION_ID,
-  type Storage,
   ToolTask,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
-  type AgentConfig,
   appendAuditEvent,
-  type BackupEntry,
-  type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
-  type ConfigHealth,
   ConversationPersonaDoc,
   ConversationRoleDoc,
-  type ControlUiPromptRecord,
-  type ControlUiPromptRequest,
-  type ControlUiPromptResult,
   createMemoryExtension,
   resolveCompactionSettings,
-  type DeployReport,
   getIpcPaths,
-  type OpenCodeAuthSummary,
   MemoryManager,
   PersonaManager,
   PhoenixConfigStore,
-  type ResolvedUserAccess,
   resolvePersonasDir,
   sanitizePersonaName,
-  type SessionPrunePlan,
-  type SessionRecord,
-  type RestartFlagPayload,
-  type SessionSupervisorConfig,
   type ToolExposurePolicy,
   type ToolUsageState,
-  type ToolExposure,
 } from "@pi-phoenix/core";
-import {
-  ApprovalManager,
-  type ApprovalRequest,
-  ApprovalsDoc,
-  createApprovalExtension,
-  type PendingApproval,
-} from "./approvals.ts";
+import { ApprovalManager, ApprovalsDoc, createApprovalExtension } from "./approvals.ts";
 import { createBootNoticeTask } from "./boot-notices.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
-import { HotZone, type HotZoneStatus } from "./hotzone.ts";
+import { HotZone } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
 import { createBudgetGuard } from "./budget/guard.ts";
 import { createDecisionService } from "./decision-model.ts";
-import {
-  type ChatSessionInput,
-  createSubagentTask,
-  type SessionContinueResult,
-  SessionManager,
-} from "./sessions.ts";
+import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/sessions.ts";
-import { McpManager, type McpServerStatus } from "./mcp.ts";
-import { type PluginLoadResult, PluginManager } from "./plugins.ts";
-import {
-  createSkillsExtension,
-  type SkillDraftSummary,
-  SkillManager,
-  type SkillInvocation,
-  type SkillSummary,
-} from "./skills.ts";
+import { McpManager } from "./mcp.ts";
+import { PluginManager } from "./plugins.ts";
+import { createSkillsExtension, SkillManager } from "./skills.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
@@ -96,191 +61,13 @@ function defaultModels(): Models {
   return cachedBuiltinModels;
 }
 
-export interface PhoenixRuntimeOptions {
-  config: AgentConfig;
-  storage?: Storage;
-  models?: Models;
-  onSwapRequested: (flag: RestartFlagPayload) => void;
-  onProactiveMessage?: (text: string, id: string) => Promise<void>;
-  /** Owner-channel mirror for a settled Shared Main browser prompt. */
-  onControlUiSettled?: (record: ControlUiPromptRecord, answer: string) => Promise<void>;
-  onStorageFailed?: () => void;
-  onApprovalRequested?: (request: ApprovalRequest) => Promise<void>;
-  /** Default token budget for subagents (null = unlimited). */
-  defaultBudgetTokens?: number | null;
-  /** Default USD budget for subagents (null = unlimited). */
-  defaultUsdBudget?: number | null;
-  now?: () => number;
-}
-
-export interface SessionPruneResult {
-  plan: SessionPrunePlan;
-  applied: boolean;
-}
-
-export interface PromptOptions {
-  requestId?: string;
-  whenBusy?: "followUp" | "steer" | "reject";
-  conversationId?: ConversationId;
-  onProgress?: (statusText: string) => void;
-}
-
-export interface PhoenixRuntime extends ReturnType<typeof createControlUiProjection> {
-  readonly harness: Harness;
-  readonly root: Conversation;
-  readonly config: AgentConfig;
-  readonly configStore: PhoenixConfigStore;
-  /** Owner-channel sink for notices the agent must raise unprompted (config rejected, etc.). */
-  setOwnerNotifier(fn: ((text: string) => Promise<void> | void) | undefined): void;
-  configHealth(): ConfigHealth;
-  /**
-   * The credential this process actually hydrated at boot (#131), fingerprints only. `undefined`
-   * when the config was hand-built without a resolution (tests) — re-resolving here would report
-   * `source: "env"` for a key that came from a file, because boot hydration already copied it into
-   * the environment (#140 P2-5).
-   */
-  openCodeAuthSummary(): OpenCodeAuthSummary | undefined;
-  /** `400k of 1M (reserve 600k)` — the effective compaction trigger (#104). */
-  compactionStatus(): string;
-  readonly personaManager: PersonaManager;
-  readonly memoryManager: MemoryManager;
-  readonly cronManager: CronManager;
-  readonly pluginManager: PluginManager;
-  readonly mcpManager: McpManager;
-  readonly skillManager: SkillManager;
-  readonly approvalManager: ApprovalManager;
-  reloadPlugins(): Promise<PluginLoadResult>;
-  listPlugins(): PluginLoadResult;
-  mcpStatus(): McpServerStatus[];
-  reloadMcp(): Promise<McpServerStatus[]>;
-  listSkills(): Promise<SkillSummary[]>;
-  searchSkills(query: string, limit?: number): Promise<SkillSummary[]>;
-  showSkill(name: string): Promise<string>;
-  invokeSkill(name: string, parameters?: Record<string, unknown>): Promise<SkillInvocation>;
-  listSkillDrafts(): Promise<SkillDraftSummary[]>;
-  showSkillDraft(id: string): string;
-  approveSkillDraft(id: string, name?: string): Promise<SkillSummary>;
-  rejectSkillDraft(id: string): Promise<boolean>;
-  setApprovalHandler(handler: (request: ApprovalRequest) => Promise<void>): void;
-  resolveApproval(
-    requestId: string,
-    allow: boolean,
-    decidedBy?: string,
-    reason?: string,
-  ): Promise<{ ok: boolean; status: string; summary?: string }>;
-  listPendingApprovals(): PendingApproval[];
-  getUsage(): Promise<UsageSnapshot>;
-  /** Session rows, each annotated with `liveRun` when a run is in progress (#126). */
-  sessions(): Promise<(SessionRecord & { liveRun?: boolean })[]>;
-  /** The supervisor policy in force, hot-reloaded (#126). */
-  supervisorConfig(): SessionSupervisorConfig;
-  createChatSession(input?: ChatSessionInput): Promise<SessionRecord>;
-  enqueueControlUiPrompt(request: ControlUiPromptRequest): Promise<ControlUiPromptResult>;
-  spawnSubagent(input: {
-    task: string;
-    title?: string;
-    slug?: string;
-    persona?: string;
-    budgetTokens?: number;
-    usdBudget?: number;
-    maxTurns?: number;
-    /** Skips the staging write lease so several read-only workers run at once (#101). */
-    readOnly?: boolean;
-    /** Give the session its own git worktree and run it there (#158). */
-    worktree?: boolean;
-  }): Promise<SessionRecord>;
-  spawnWarmSubagent(input: {
-    task: string;
-    budgetTokens?: number;
-    usdBudget?: number;
-    maxTurns?: number;
-  }): Promise<SessionRecord>;
-  leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
-  breakLease(reason?: string): Promise<{ released: string | null }>;
-  steerSession(
-    key: string,
-    message: string,
-    fromConversationId?: ConversationId,
-  ): Promise<{ ok: boolean; error?: string }>;
-  /**
-   * Resume a session that stopped at its tool-round cap (#141). Refuses with a reason when the row is
-   * not continuable, its task can still settle, a budget is exhausted, the lease is held or the
-   * concurrency cap is reached.
-   */
-  continueSession(key: string): Promise<SessionContinueResult>;
-  /**
-   * The object handed to the session tools. Exposed because the tools reach the manager through
-   * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
-   * conversation id was dropped — the bug the #130 re-review found.
-   */
-  sessionTools: PhoenixSessionsApi;
-  closeSession(
-    key: string,
-    options?: { reason?: string },
-    hooks?: { afterRead?: () => void | Promise<void> },
-  ): Promise<{ ok: boolean; error?: string }>;
-  pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
-  /** Send a message from one session to another (#128). */
-  sendSessionMessage(input: {
-    fromConversationId: ConversationId;
-    to: string;
-    body: string;
-    replyWithinMs?: number;
-  }): ReturnType<SessionManager["sendMessage"]>;
-  /** Read a session's inbox (#128). */
-  readSessionInbox(input: {
-    conversationId: ConversationId;
-    since?: number;
-    markRead?: boolean;
-  }): ReturnType<SessionManager["readInbox"]>;
-  /** Run one supervisor pass with an explicit clock (#126); used by tests and the timer. */
-  supervisorTick(nowMs?: number): Promise<{ nudged: string[]; reclaimed: string[] }>;
-  /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
-  sweepOrphanedSessions(): Promise<{ swept: string[]; reports: number }>;
-  /** Reclaim one wedged session: state, report, task abort and run abort in one pass (#126). */
-  reclaimSession(key: string, nowMs: number, reason: string): Promise<boolean>;
-  /** Activity bookkeeping for the session owning a conversation (#126). */
-  noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
-  thinking(): ThinkingResolution;
-  toolExposure(): ToolExposure & {
-    codemode: boolean;
-    /** Every registered tool name (offered, deferred and removed), for the classification sweep. */
-    names: string[];
-  };
-  toolUsage(): Promise<string | null>;
-  decisionModelStatus(): Promise<string | undefined>;
-  /** `{ soft, hard }` when the loop guard fired in this process, else null. */
-  loopGuardStats(): { soft: number; hard: number } | null;
-  hotZoneStatus(): HotZoneStatus;
-  reloadHotZone(force?: boolean): Promise<HotZoneStatus>;
-  createBackup(): Promise<BackupEntry>;
-  backupStatus(): {
-    sets: number;
-    newestAt: string | null;
-    ageHours: number | null;
-    enabled: boolean;
-  };
-  listBackups(): BackupEntry[];
-  deployReport(): Promise<DeployReport>;
-  /** Queue a host rebuild request; the host broker still needs `--approve <id> <digest>` (#121). */
-  requestRebuild(
-    ref: string,
-    reason?: string,
-  ): Promise<{ id: string; ref: string; digest: string; path: string }>;
-  resolveTelegramUser(userId: number): ResolvedUserAccess;
-  conversationForUser(access: ResolvedUserAccess): Promise<Conversation>;
-  setConversationPersona(conversationId: ConversationId, name: string): Promise<string>;
-  getConversationPersona(conversationId: ConversationId): Promise<string>;
-  prompt(content: string, options?: PromptOptions): Promise<string>;
-  abort(conversationId?: ConversationId): Promise<void>;
-  reset(handoff?: string, conversationId?: ConversationId): Promise<void>;
-  compact(instructions?: string, conversationId?: ConversationId): Promise<string>;
-  startHeartbeat(): void;
-  stopHeartbeat(): void;
-  handlePostBootNotices(): Promise<void>;
-  close(): Promise<void>;
-}
-
+import type { PhoenixRuntime, PhoenixRuntimeOptions } from "./runtime/types.ts";
+export type {
+  PhoenixRuntime,
+  PhoenixRuntimeOptions,
+  PromptOptions,
+  SessionPruneResult,
+} from "./runtime/types.ts";
 import { createApprovalsApi } from "./runtime/approvals.ts";
 import { createBackup } from "./runtime/backup.ts";
 import { createControlUiApi } from "./runtime/control-ui.ts";
@@ -294,7 +81,7 @@ import { createSessionsApi } from "./runtime/sessions.ts";
 import { createToolingApi, createToolUsageWriter } from "./runtime/tooling.ts";
 import { createSkillsApi } from "./runtime/skills.ts";
 import { readConversationEntryText } from "./runtime/entry-text.ts";
-import { createUsage, type UsageSnapshot } from "./runtime/usage.ts";
+import { createUsage } from "./runtime/usage.ts";
 
 export { readConversationEntryText } from "./runtime/entry-text.ts";
 export { formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
