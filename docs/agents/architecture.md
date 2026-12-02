@@ -456,7 +456,11 @@ Three operator-facing rules, all from the UX review:
 - **One command table (#121).** `TELEGRAM_COMMAND_GROUPS` is exported and every registration goes
   through a `command()` wrapper that records the name on the bridge (`registeredCommands()`), so
   `packages/channel-telegram/test/commands.test.ts` fails if anything advertised lacks a handler — the
-  `/rebuild` menu entry was silently dropped for exactly that reason. `/start` and `/status` share
+  `/rebuild` menu entry was silently dropped for exactly that reason. The handlers live in
+  `src/commands/*` (`context.ts` passes the bridge's deps), the view renderers in `src/format/*`, and
+  `telegram.ts` is now a re-export barrel; `test/surface.test.ts` pins the pre-split `/help` text,
+  command order, `Usage:` lines, `/status` and `/agents` output and the approval callback data
+  (#122). `/start` and `/status` share
   `formatStatusLines()` (slot/staging, PID, hot zone, model, compaction, config health, tool exposure,
   thinking, tool usage, backups), and `/agents prune` reuses `formatSessionPrunePlan()`.
 - **Nothing is silently dropped.** An unknown slash command replies `Unknown command. Try /help.`,

@@ -1,0 +1,143 @@
+{
+  "commandGroups": [
+    {
+      "title": "Everyday",
+      "commands": [
+        ["start", "greeting, slot, model and health at a glance"],
+        ["status", "slot, staging, model, config health, tools, backups"],
+        ["help", "this list"],
+        ["compact", "compact the conversation context"],
+        ["reset", "start a fresh conversation (optional handoff text)"],
+        ["steer", "inject a steering message into the active run"],
+        ["abort", "stop the active run"],
+        ["usage", "token usage and cost so far"]
+      ]
+    },
+    {
+      "title": "Deploy",
+      "commands": [
+        ["deploy", "drift between live slot, image and origin/main"],
+        ["rebuild", "queue a host rebuild; you approve it on the host"]
+      ]
+    },
+    {
+      "title": "Data & config",
+      "commands": [
+        ["backup", "list backup sets, or /backup now to create one"],
+        ["config", "current phoenix.config.json with secrets redacted"],
+        ["roles", "list user roles"],
+        ["allow", "grant or update a user role"],
+        ["revoke", "revoke a user's access"],
+        ["persona", "list or switch the conversation persona"]
+      ]
+    },
+    {
+      "title": "Sessions & memory",
+      "commands": [
+        ["agents", "subagent sessions, staging lease and retention"],
+        ["agent", "message a running subagent session"],
+        ["resume", "resume an interrupted or turn-limited subagent"],
+        ["memory", "list or search long-term memory"],
+        ["skill", "list, search, show or invoke reusable skills"]
+      ]
+    },
+    {
+      "title": "Integrations",
+      "commands": [
+        ["plugins", "list or hot-reload workspace plugins"],
+        ["mcp", "inspect or reconnect MCP servers"],
+        ["cron", "manage durable recurring jobs"],
+        ["heartbeat", "toggle or inspect proactive checks"]
+      ]
+    }
+  ],
+  "helpText": "Commands (anything else, just talk to me):\n\nEveryday\n/start — greeting, slot, model and health at a glance\n/status — slot, staging, model, config health, tools, backups\n/help — this list\n/compact — compact the conversation context\n/reset — start a fresh conversation (optional handoff text)\n/steer — inject a steering message into the active run\n/abort — stop the active run\n/usage — token usage and cost so far\n\nDeploy\n/deploy — drift between live slot, image and origin/main\n/rebuild — queue a host rebuild; you approve it on the host\n\nData & config\n/backup — list backup sets, or /backup now to create one\n/config — current phoenix.config.json with secrets redacted\n/roles — list user roles\n/allow — grant or update a user role\n/revoke — revoke a user's access\n/persona — list or switch the conversation persona\n\nSessions & memory\n/agents — subagent sessions, staging lease and retention\n/agent — message a running subagent session\n/resume — resume an interrupted or turn-limited subagent\n/memory — list or search long-term memory\n/skill — list, search, show or invoke reusable skills\n\nIntegrations\n/plugins — list or hot-reload workspace plugins\n/mcp — inspect or reconnect MCP servers\n/cron — manage durable recurring jobs\n/heartbeat — toggle or inspect proactive checks\n\nTip: the ☰ menu on your phone has all of them.",
+  "registeredCommands": [
+    "abort",
+    "agent",
+    "agents",
+    "allow",
+    "backup",
+    "compact",
+    "config",
+    "cron",
+    "deploy",
+    "heartbeat",
+    "help",
+    "mcp",
+    "memory",
+    "persona",
+    "plugins",
+    "rebuild",
+    "reset",
+    "resume",
+    "revoke",
+    "roles",
+    "skill",
+    "start",
+    "status",
+    "steer",
+    "usage"
+  ],
+  "usageStrings": [
+    "Usage: /agent <session-key> <message>",
+    "Usage: /allow <telegram_user_id> [trusted|guest|owner]",
+    "Usage: /cron add <schedule> | <prompt>",
+    "Usage: /resume <session-key> (see /agents for a row marked resumable)",
+    "Usage: /revoke <telegram_user_id>",
+    "Usage: /skill approve <id> [name]",
+    "Usage: /skill invoke <name> [JSON parameters]",
+    "Usage: /skill list | search <query> | show <name> | invoke <name> [JSON] | drafts | show-draft <id> | approve <id> [name] | reject <id>",
+    "Usage: /skill reject <id>",
+    "Usage: /skill search <query>",
+    "Usage: /skill show <name>",
+    "Usage: /skill show-draft <id>",
+    "Usage: /steer <message to inject into the current run>",
+    "Usage: | /cron list"
+  ],
+  "statusLines": [
+    "Slot: blue (gen 49)",
+    "Staging: green (/app/runtime/slots/green)",
+    "PID: 4242",
+    "Decision model: kev/deepseek",
+    "Hot zone: 1 module(s)",
+    "Model: opencode-go/deepseek-v4.1-flash",
+    "OpenCode auth: env (abcd1234)",
+    "Compaction: 400k of 1M (reserve 600k)",
+    "Config: ⚠️ INVALID (keeping last valid values)",
+    "  • bad field",
+    "  • another",
+    "Tools: 2 offered, 1 deferred · code mode on",
+    "Thinking: high (model supports off/high)",
+    "Tools used: bash x3",
+    "Backups: 3 set(s), newest 5h ago",
+    "Interrupted sessions: 2 resumable via /agents and /resume"
+  ],
+  "sessionBlocks": [
+    "• agent:main:subagent-worker\n  running (parked at turn boundary) · subagent · read-only · opencode-go/deepseek-v4.1-flash · 0m ago\n  4 turn(s) · 12.3k tok · $0.012\n  last activity 0m ago · 1 tool(s) in flight · nudge 1/2\n  did a thing",
+    "• agent:main:subagent-paused\n  paused at turn limit — resumable (/resume) · subagent · default · 17m ago\n  turn cap",
+    "• agent:main:subagent-stopped\n  interrupted by restart — resumable (/resume) · subagent · p/m · 8m ago"
+  ],
+  "configSnapshot": "{\n  \"desktop\": {\n    \"vnc\": {\n      \"password\": \"[redacted]\"\n    }\n  },\n  \"a\": 1\n}",
+  "chunking": [4000, 4000, 1000],
+  "approvalCallback": [
+    {
+      "chat_id": 1,
+      "text": "🔐 Approval required for tool \"bash\":\nrm -rf /tmp/x\n\nExpires in ~120s (auto-denied on timeout).",
+      "reply_markup": {
+        "inline_keyboard": [
+          [
+            {
+              "text": "✅ Approve",
+              "callback_data": "ap:abc123:y"
+            },
+            {
+              "text": "❌ Deny",
+              "callback_data": "ap:abc123:n"
+            }
+          ]
+        ]
+      }
+    }
+  ]
+}
