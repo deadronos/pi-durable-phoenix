@@ -122,6 +122,33 @@ export {
 } from "./cron-schedule.ts";
 export { type AgentConfig, loadAgentConfig } from "./config.ts";
 export {
+  AUTH_AUDIT_FILE,
+  AUTH_AUDIT_MAX_BYTES,
+  appendAuthAuditEvent,
+  getAuthAuditPath,
+  type AuthAuditAction,
+  type AuthAuditEvent,
+} from "./auth-audit.ts";
+export {
+  describeCheckedStores,
+  describeOpenCodeAuth,
+  extractOpenCodeKeyFromFile,
+  fingerprintOpenCodeKey,
+  getOpenCodeAuthPath,
+  getPiAuthPath,
+  hydrateOpenCodeKey,
+  OPENCODE_KEY_ENV_VAR,
+  openCodeAuthWarnings,
+  readKeyFromStore,
+  resolveOpenCodeKey,
+  summarizeOpenCodeKey,
+  type OpenCodeAuthSummary,
+  type OpenCodeKeyResolution,
+  type OpenCodeKeySource,
+  type OpenCodeStoreCheck,
+  type OpenCodeStoreNote,
+} from "./opencode-credentials.ts";
+export {
   buildDeployReport,
   DEPLOY_PACKAGES,
   type DeployReport,

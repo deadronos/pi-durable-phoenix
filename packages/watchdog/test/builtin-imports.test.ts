@@ -26,7 +26,15 @@ const watchdogSrc = join(packagesDir, "watchdog", "src");
 const coreSrc = join(packagesDir, "core", "src");
 
 /** Core modules the watchdog may import. Both are checked against the same rule below. */
-const ALLOWED_CORE_MODULES = new Set([join(coreSrc, "backups.ts"), join(coreSrc, "control-ui.ts")]);
+// Each entry must stay node-builtin-only in its value-import graph; the test below proves it.
+// `opencode-credentials.ts` and `auth-audit.ts` are the #131/#132 credential resolver and audit
+// writer — the supervisor needs the same answer as the agent, without loading agent code.
+const ALLOWED_CORE_MODULES = new Set([
+  join(coreSrc, "backups.ts"),
+  join(coreSrc, "control-ui.ts"),
+  join(coreSrc, "opencode-credentials.ts"),
+  join(coreSrc, "auth-audit.ts"),
+]);
 
 type ImportRef = { specifier: string; typeOnly: boolean; line: number };
 

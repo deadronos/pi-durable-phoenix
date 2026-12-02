@@ -404,9 +404,19 @@ export function createDashboardServer(
     if (method === "GET" && url.pathname === "/api/status") {
       // `sse` is additive: the browser's snapshot validator reads the fields it knows and ignores
       // the rest, so the wire shape the Control UI depends on is unchanged.
+      // #131: which credential store answered, so "model selected but provider not configured"
+      // is visible on the status surface instead of only in a failed turn. Additive field — the
+      // Control UI ignores keys it does not know.
+      const auth = getOpenCodeAuthStatus(supervisor.paths.dataDir);
       sendJson(res, 200, {
         ...supervisor.getSnapshot(),
         sse: { clients: sseClients.size, droppedEvents: sseDroppedEvents() },
+        auth: {
+          configured: auth.configured,
+          source: auth.source,
+          fingerprint: auth.fingerprint,
+          warnings: auth.warnings,
+        },
       });
       return;
     }
@@ -500,11 +510,17 @@ export function createDashboardServer(
         apiKey,
         provider,
         modelId,
+        // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
+        // has to say whether that restart was requested.
+        restartRequested: restart,
       });
 
       supervisor.appendExternalLog(
-        `[watchdog] Updated OpenCode Go auth / model config (provider=${status.modelConfig?.provider ?? "unchanged"}, model=${status.modelConfig?.modelId ?? "unchanged"}).`,
+        `[watchdog] Updated OpenCode Go auth / model config (provider=${status.modelConfig?.provider ?? "unchanged"}, model=${status.modelConfig?.modelId ?? "unchanged"}, source=${status.source ?? "none"}, key=${status.fingerprint ?? "none"}${restart ? ", restarting to apply" : ""}).`,
       );
+      for (const warning of status.warnings) {
+        supervisor.appendExternalLog(`[watchdog] OpenCode auth: ${warning}`);
+      }
 
       if (restart) {
         supervisor.triggerManualRestart();
@@ -515,7 +531,12 @@ export function createDashboardServer(
 
     if (method === "DELETE" && url.pathname === "/api/auth/opencode") {
       const status = clearOpenCodeAuth(supervisor.paths.dataDir);
-      supervisor.appendExternalLog("[watchdog] Cleared opencode-go key from auth.json.");
+      supervisor.appendExternalLog(
+        `[watchdog] Cleared opencode-go key from auth.json — provider is now ${status.configured ? `configured via ${status.source ?? "an unknown store"}` : "unconfigured"}.`,
+      );
+      for (const warning of status.warnings) {
+        supervisor.appendExternalLog(`[watchdog] OpenCode auth: ${warning}`);
+      }
       sendJson(res, 200, { ok: true, status });
       return;
     }

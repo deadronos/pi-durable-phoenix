@@ -144,8 +144,12 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
 
       // 7. OpenCode Go auth API saves masked key & model override
       const prevAuthPath = process.env.PHOENIX_OPENCODE_AUTH_PATH;
+      const prevPiAuthPath = process.env.PHOENIX_PI_AUTH_PATH;
       const prevApiKey = process.env.OPENCODE_API_KEY;
       process.env.PHOENIX_OPENCODE_AUTH_PATH = join(runtimeDir, "opencode-auth.json");
+      // #131: the resolver falls back to the pi CLI store, which exists on a real machine. Pin it
+      // to an empty temp path so "cleared" really means "no credential anywhere".
+      process.env.PHOENIX_PI_AUTH_PATH = join(runtimeDir, "pi-auth.json");
       delete process.env.OPENCODE_API_KEY;
       try {
         const saveRes = await fetch(`${baseUrl}/api/auth/opencode`, {
@@ -271,6 +275,8 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       } finally {
         if (prevAuthPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
         else process.env.PHOENIX_OPENCODE_AUTH_PATH = prevAuthPath;
+        if (prevPiAuthPath === undefined) delete process.env.PHOENIX_PI_AUTH_PATH;
+        else process.env.PHOENIX_PI_AUTH_PATH = prevPiAuthPath;
         if (prevApiKey !== undefined) process.env.OPENCODE_API_KEY = prevApiKey;
       }
     } finally {

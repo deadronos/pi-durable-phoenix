@@ -1210,13 +1210,31 @@ export function renderDashboardClient(): string {
           const disconnectBtn = document.getElementById("btn-oc-disconnect");
           if (disconnectBtn) disconnectBtn.hidden = !data.configured;
           if (data.configured) {
+            // #131: the fingerprint lets an operator match this against the /status line and
+            // the auth-audit trail without either surface ever holding the key.
             renderAsyncState(
               els.ocStatus,
               "ready",
-              "connected (" + data.source + " · " + data.maskedKey + ")",
+              "connected (" +
+                data.source +
+                " · " +
+                data.maskedKey +
+                (data.fingerprint ? " · " + data.fingerprint : "") +
+                ")",
             );
           } else {
-            renderAsyncState(els.ocStatus, "empty", "not configured");
+            // Name every store that was checked: "not configured" alone is what made the
+            // two-store trap (#131) invisible for a day.
+            renderAsyncState(
+              els.ocStatus,
+              "empty",
+              "not configured — checked " +
+                ((data.checked && data.checked.length > 0 ? data.checked : ["no stores"])
+                  .join(", ") || "no stores"),
+            );
+          }
+          if (data.warnings && data.warnings.length > 0) {
+            console.warn("[opencode-auth] " + data.warnings.join(" "));
           }
           if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
             selectConfiguredModel(els.ocModel, data.modelConfig.modelId);

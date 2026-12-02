@@ -50,6 +50,9 @@ import {
   type DeployReport,
   getIpcPaths,
   getOrCreateUserConversationId,
+  type OpenCodeAuthSummary,
+  resolveOpenCodeKey,
+  summarizeOpenCodeKey,
   type HeartbeatPayload,
   listBackups,
   listBackupSets,
@@ -183,6 +186,11 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   /** Owner-channel sink for notices the agent must raise unprompted (config rejected, etc.). */
   setOwnerNotifier(fn: ((text: string) => Promise<void> | void) | undefined): void;
   configHealth(): ConfigHealth;
+  /**
+   * The credential this process actually hydrated (#131), fingerprints only. `null`-free: a
+   * hand-built test config falls back to a live resolution.
+   */
+  openCodeAuthSummary(): OpenCodeAuthSummary;
   /** `400k of 1M (reserve 600k)` — the effective compaction trigger (#104). */
   compactionStatus(): string;
   readonly personaManager: PersonaManager;
@@ -1447,6 +1455,12 @@ export async function createPhoenixRuntime(
 
     configHealth() {
       return configStore.health();
+    },
+
+    openCodeAuthSummary() {
+      // Report what *this process* hydrated at boot, not what is on disk now: a key saved through
+      // the dashboard only becomes effective after the restart it triggers (#131).
+      return config.openCodeAuth ?? summarizeOpenCodeKey(resolveOpenCodeKey());
     },
 
     compactionStatus() {
