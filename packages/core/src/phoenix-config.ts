@@ -130,6 +130,29 @@ export const PhoenixConfigSchema = obj({
       ),
     }),
   ),
+  decisionModel: opt(
+    obj({
+      enabled: bool(),
+      provider: str({ minLength: 1, maxLength: 64, pattern: "^[a-zA-Z0-9_-]+$" }),
+      timeoutMs: opt(int({ minimum: 1, maximum: 2000 })),
+      providers: opt(
+        map(
+          obj({
+            baseUrl: str({ minLength: 1 }),
+            model: str({ minLength: 1 }),
+          }),
+        ),
+      ),
+      hooks: opt(
+        obj({
+          approvalTriage: opt(bool()),
+          promptRouting: opt(bool()),
+          untrustedScan: opt(bool()),
+          cronGate: opt(bool()),
+        }),
+      ),
+    }),
+  ),
   budget: opt(
     obj({
       enabled: bool(),
@@ -491,6 +514,23 @@ function coerceCaseInsensitiveEnums(raw: unknown): unknown {
  */
 function crossFieldErrorsOf(cfg: PhoenixBehaviorConfig): string[] {
   const errors: string[] = [];
+  for (const [id, provider] of Object.entries(cfg.decisionModel?.providers ?? {})) {
+    if (!decisionProviderUrl(provider.baseUrl)) {
+      errors.push(
+        `decisionModel.providers.${id}.baseUrl: expected an HTTP(S) URL without credentials, query, or fragment`,
+      );
+    }
+  }
+  if (
+    cfg.decisionModel?.enabled &&
+    [
+      cfg.decisionModel.hooks?.approvalTriage,
+      cfg.decisionModel.hooks?.promptRouting,
+      cfg.decisionModel.hooks?.untrustedScan,
+    ].includes(true)
+  ) {
+    errors.push("decisionModel.hooks: only cronGate is available in this release");
+  }
   if (cfg.budget?.timezone !== undefined) {
     try {
       Intl.DateTimeFormat("en", { timeZone: cfg.budget.timezone });
@@ -725,5 +765,20 @@ export class PhoenixConfigStore {
       effective: "file",
     };
     return { ok: true, value: normalized };
+  }
+}
+
+function decisionProviderUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      ["http:", "https:"].includes(url.protocol) &&
+      url.username === "" &&
+      url.password === "" &&
+      url.search === "" &&
+      url.hash === ""
+    );
+  } catch {
+    return false;
   }
 }

@@ -157,3 +157,11 @@ A local benchmark using 56 populated conversations in a disposable SQLite store 
 combined global and per-session usage reads plus window and delta calculation at 0.28 ms median
 and 0.40 ms p95 over 30 warmed samples on Node 26. The timing excludes the durable commit and
 notification transport.
+
+## Optional classifier (#135)
+
+Phoenix owns the caller's fallback and validates that the classifier returned one of the
+requested choices. Provider calls are bounded and see redacted context. A heartbeat task first
+commits its choice in a task-scoped document keyed by the scheduled tick, then applies it.
+Recovery reuses that decision, and the next tick replaces it so repeated runs use bounded storage.
+The Pi Durable task and normal heartbeat admission remain responsible for scheduling and execution.

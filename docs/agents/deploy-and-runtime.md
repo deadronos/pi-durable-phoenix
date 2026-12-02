@@ -664,3 +664,39 @@ from conversations outside the Phoenix session index. Notices can go to `telegra
 confirmed USD spend, including the latest committed usage. Requests already admitted and steers
 to active runs can still proceed. Raise or clear the setting in the config to open admission
 again. The guard uses monthly windows and does not enforce provider quota.
+
+## Decision model pilot (#135)
+
+The classifier is off by default. To try it, add a `decisionModel` section to
+`phoenix.config.json` and point it at a trusted endpoint that is reachable from the agent container.
+
+```json
+{
+  "decisionModel": {
+    "enabled": true,
+    "provider": "local-kev",
+    "timeoutMs": 1500,
+    "providers": {
+      "local-kev": {
+        "baseUrl": "http://host.docker.internal:11434/v1",
+        "model": "kev-decision-latest"
+      }
+    },
+    "hooks": { "cronGate": true }
+  }
+}
+```
+
+The example host and model are installation-specific. The HTTP adapter checks that `GET /models`
+lists the configured model and uses enum-constrained JSON Schema on `POST /chat/completions`.
+The timeout defaults to 1500 ms and is capped at 2000 ms by config. Provider settings reload with
+the rest of the behavior config. The owner sees provider health and process-local decision counts
+in Telegram `/status` and in the Control UI Overview usage card.
+
+Only the built-in heartbeat is eligible for the pilot. Phoenix sends its redacted checklist to
+the classifier and accepts an explicit `skip`. A timeout, invalid answer, missing provider, or
+oversized checklist leaves the heartbeat's usual path in effect. An enabled model with
+`cronGate` absent or false can be health-checked before enabling the pilot.
+
+- [Chat Completions API reference](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create)
+- [Ollama OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)

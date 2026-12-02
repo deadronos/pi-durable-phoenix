@@ -869,6 +869,7 @@ async function loadUsage() {
       ["Cache read", Number(t.cacheRead || 0).toLocaleString()],
       ["Est. cost", "$" + Number(t.costUsd || 0).toFixed(4)],
       ["Active tasks", String(u.activeTasks ?? 0)],
+      ...(typeof u.decisionModel === "string" ? [["Decision model", u.decisionModel]] : []),
     ]);
   } catch {
     renderAsyncState(els.usage, "error", "Unable to load token usage.");
