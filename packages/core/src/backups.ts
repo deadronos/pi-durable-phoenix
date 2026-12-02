@@ -482,11 +482,6 @@ const STALE_TEMP_MS = 60 * 60 * 1000;
 
 /**
  * Delete leftovers of interrupted writes: `<name>.tmp-<pid>` copies and member files of a stamp that
- * never got a manifest. Both are invisible to `listBackupSets()`, so without this they would
- * accumulate forever.
- */
-/**
- * Delete leftovers of interrupted writes: `<name>.tmp-<pid>` copies and member files of a stamp that
  * never got a manifest. Neither is visible to `listBackupSets()`, so without this they would
  * accumulate forever (#116).
  */
