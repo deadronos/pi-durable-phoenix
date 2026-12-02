@@ -284,13 +284,13 @@ delivered. Idempotent — a settled row is never touched.
 
 **Supervisor tick.** Every `sessions.supervisor.intervalMs` (default 60 s):
 
-| condition                                                  | action                                       |
-| ---------------------------------------------------------- | -------------------------------------------- |
-| `state !== running`, or `kind` is `main`/`chat`            | nothing (interactive conversations)          |
-| `inFlightTools > 0`                                        | nothing — a 2 h tool call is work, not a gap |
-| idle < T1 (default 5 min)                                  | nothing                                      |
+| condition                                                   | action                                       |
+| ----------------------------------------------------------- | -------------------------------------------- |
+| `state !== running`, or `kind` is `main`/`chat`             | nothing (interactive conversations)          |
+| `inFlightTools > 0`                                         | nothing — a 2 h tool call is work, not a gap |
+| idle < T1 (default 5 min)                                   | nothing                                      |
 | idle ≥ T1, fewer than `minNudges` sent, none in this window | nudge (one per T1 window)                    |
-| idle ≥ T2 (default 15 min) and `nudges ≥ minNudges` (2)    | reclaim                                      |
+| idle ≥ T2 (default 15 min) and `nudges ≥ minNudges` (2)     | reclaim                                      |
 
 A nudge is a durable admission (`nudge:<key>:<attempt>`), not a steer: the session looks idle because
 nothing is in flight. A reclaim writes `lastError = "wedged: idle Nm, no in-flight tool, no state
