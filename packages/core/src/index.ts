@@ -201,6 +201,7 @@ export {
   DEFAULT_SESSION_RETENTION,
   formatSessionPrunePlan,
   isActiveSessionState,
+  isDelegatedWorkerConversation,
   isTerminalSessionState,
   normalizeSessionPhase,
   normalizeSessionPhases,
@@ -226,6 +227,7 @@ export {
   isWithinDir,
   type ResolvedUserAccess,
   resolveUserAccess,
+  roleCwd,
   type ToolAccessContext,
   UserConversationsDoc,
 } from "./roles.ts";

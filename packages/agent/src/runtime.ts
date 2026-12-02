@@ -64,6 +64,7 @@ import {
   removeFileIfExists,
   type ResolvedUserAccess,
   resolvePersonasDir,
+  roleCwd,
   resolveUserAccess,
   type RestartFlagPayload,
   type RollbackNotice,
@@ -1018,7 +1019,7 @@ export async function createPhoenixRuntime(
     const role = roleSnap?.role ?? (target.id === ROOT_CONVERSATION_ID ? "owner" : "guest");
     const userRule =
       roleSnap?.userId !== undefined ? behavior.roles.users[String(roleSnap.userId)] : undefined;
-    const convCwd = role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+    const convCwd = roleCwd(role, config);
     await target.configure(
       buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
       BACKGROUND_CONTEXT,
@@ -1470,8 +1471,7 @@ export async function createPhoenixRuntime(
         }
       }, BACKGROUND_CONTEXT);
 
-      const convCwd =
-        access.role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+      const convCwd = roleCwd(access.role, config);
       await conv.configure(
         buildConversationAgentChange(behavior, convCwd, access.role, access.maxTurns),
         BACKGROUND_CONTEXT,
