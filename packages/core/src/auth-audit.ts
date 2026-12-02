@@ -34,10 +34,26 @@ export interface AuthAuditEvent {
   provider: string;
   /** Which store the key came from (`null` when none was found). */
   source: OpenCodeKeySource | null;
-  /** `sha256:<8 hex> len:<n>` of the key after the action — never the key. */
+  /**
+   * `sha256:<8 hex> len:<n>` of the key after the action — never the key.
+   *
+   * On a dashboard `set`/`clear`/`model` event this is **the dashboard store's** state, the same
+   * place {@link previousFingerprint} is read from, so the two are comparable (#140 P1-2). On a boot
+   * `resolve`/`disagree` event it is the winning store's.
+   */
   fingerprint: string | null;
   /** The fingerprint that was replaced or removed, when the action changed something. */
   previousFingerprint?: string | null;
+  /**
+   * The key **in force** after the action, recorded only when it is not the one in the dashboard
+   * store (env precedence, pi fallback, or a clear that leaves another store winning). Without it a
+   * `set` under a shadowing `OPENCODE_API_KEY` would record the env key's fingerprint as if it were
+   * the key just written — #140 P1-2. `null` = nothing is configured.
+   */
+  effectiveSource?: OpenCodeKeySource | null;
+  effectiveFingerprint?: string | null;
+  /** Dashboard-store entries a clear removed: `opencode-go` and/or the older `opencode`. */
+  entriesRemoved?: string[];
   /** Stores consulted, in precedence order (boot resolution). */
   checked?: string[];
   /** Resulting state, so the record answers "was the provider configured afterwards?". */

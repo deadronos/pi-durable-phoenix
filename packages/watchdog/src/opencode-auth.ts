@@ -15,11 +15,15 @@ import { delimiter, dirname, join } from "node:path";
 // see the boundary note in docs/agents/architecture.md.
 import { appendAuthAuditEvent } from "../../core/src/auth-audit.ts";
 import {
+  fingerprintOpenCodeKey,
   getOpenCodeAuthPath,
   getPiAuthPath,
+  readKeyFromStore,
+  removeKeyEntries,
   resolveOpenCodeKey,
   summarizeOpenCodeKey,
   type OpenCodeKeySource,
+  type OpenCodeStoreRemoval,
 } from "../../core/src/opencode-credentials.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 
@@ -37,7 +41,16 @@ export interface OpenCodeAuthStatus {
   source: OpenCodeKeySource | null;
   /** `sha256:<8 hex> len:<n>` of the winning key — never the key itself. */
   fingerprint: string | null;
-  maskedKey: string | null;
+  /**
+   * Whether **our** store holds a key, regardless of what wins precedence. `configured` can be true
+   * for a key this dashboard cannot touch (env, pi store); this is the "can Disconnect do anything"
+   * answer (#140). There is deliberately no masked key on the wire (P2-1): the fingerprint already
+   * identifies the credential, and a mask was eight characters of the live key on an unauthenticated
+   * surface.
+   */
+  storeConfigured: boolean;
+  /** Entry names and fingerprints a clear removed; present on a clear response only (#140 P1-1). */
+  removedEntries?: OpenCodeStoreRemoval[];
   authFilePath: string;
   piAuthFilePath: string;
   /** Every store consulted, in precedence order, with what it held. */
@@ -55,12 +68,6 @@ type OpenCodeAuthStore = Record<
 
 export function getModelConfigPath(dataDir: string): string {
   return join(dataDir, "model-config.json");
-}
-
-export function maskSecret(secret: string): string {
-  const trimmed = secret.trim();
-  if (trimmed.length <= 8) return "••••••••";
-  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
 }
 
 let cachedCliAvailable: { value: boolean; checkedAt: number } | undefined;
@@ -94,13 +101,17 @@ export function getOpenCodeAuthStatus(
   const resolution = resolveOpenCodeKey(env);
   const summary = summarizeOpenCodeKey(resolution, env);
   const modelConfig = readJsonIfExists<ModelConfigOverride>(getModelConfigPath(dataDir)) ?? null;
+  const authFilePath = getOpenCodeAuthPath(env);
 
   return {
     configured: summary.configured,
     source: summary.source,
     fingerprint: summary.fingerprint,
-    maskedKey: resolution.key === null ? null : maskSecret(resolution.key),
-    authFilePath: getOpenCodeAuthPath(env),
+    // #140 P2-1: the masked key used to send the first and last four characters of the live key to
+    // `GET /api/auth/opencode`, which has no auth by default. The fingerprint identifies the same
+    // credential without carrying any of it, so the mask is gone rather than merely shortened.
+    storeConfigured: readKeyFromStore(authFilePath).key !== null,
+    authFilePath,
     piAuthFilePath: getPiAuthPath(env),
     checked: summary.checked,
     warnings: summary.warnings,
@@ -109,37 +120,64 @@ export function getOpenCodeAuthStatus(
   };
 }
 
-/** Audit bookkeeping shared by the save and clear paths. Never throws (#132). */
+/** Active slot and generation, stamped on a dashboard-recorded audit event. */
+export interface AuthEventContext {
+  slot: string;
+  generation: number;
+}
+
+/**
+ * Audit bookkeeping shared by the save and clear paths. Never throws (#132).
+ *
+ * `source`/`fingerprint` describe **the dashboard store**, the same place `previousFingerprint` is
+ * read from — the pair has to be comparable, because the question an audit line answers after an
+ * incident is "which key is on disk?" (#140 P1-2). When another store wins precedence (an env var,
+ * the pi fallback) the key actually in force is recorded separately as
+ * `effectiveSource`/`effectiveFingerprint`, and `result` stays the honest "is the provider
+ * configured now". `result` is also why the resolution is still taken after the write.
+ */
 function auditAuthChange(options: {
   dataDir: string;
   env: NodeJS.ProcessEnv;
   action: "set" | "clear" | "model";
   previousFingerprint: string | null;
+  entriesRemoved?: string[];
   model?: { provider: string; modelId: string };
   restartRequested: boolean;
+  where?: AuthEventContext;
 }): void {
   const resolution = resolveOpenCodeKey(options.env);
   const summary = summarizeOpenCodeKey(resolution, options.env);
+  const stored = readKeyFromStore(getOpenCodeAuthPath(options.env));
+  const storedFingerprint = stored.key === null ? null : fingerprintOpenCodeKey(stored.key);
+  const shadowed = summary.fingerprint !== storedFingerprint;
   appendAuthAuditEvent(options.dataDir, {
     timestamp: new Date().toISOString(),
     type: "auth",
     action: options.action,
     actor: "dashboard",
     provider: "opencode-go",
-    source: summary.source,
-    fingerprint: summary.fingerprint,
+    source: storedFingerprint === null ? null : "opencode-auth-json",
+    fingerprint: storedFingerprint,
     previousFingerprint: options.previousFingerprint,
+    ...(shadowed
+      ? { effectiveSource: summary.source, effectiveFingerprint: summary.fingerprint }
+      : {}),
+    ...(options.entriesRemoved === undefined ? {} : { entriesRemoved: options.entriesRemoved }),
     result: {
       configured: summary.configured,
       state: summary.configured ? "configured" : "unconfigured",
     },
     restartRequested: options.restartRequested,
     ...(options.model === undefined ? {} : { model: options.model }),
+    ...(options.where === undefined
+      ? {}
+      : { slot: options.where.slot, generation: options.where.generation }),
     pid: process.pid,
   });
 }
 
-function writeAuthFileAtomic(authFilePath: string, store: OpenCodeAuthStore): void {
+function writeAuthFileAtomic(authFilePath: string, store: Record<string, unknown>): void {
   mkdirSync(dirname(authFilePath), { recursive: true });
   const tmpPath = `${authFilePath}.${process.pid}.${Date.now()}.tmp`;
   writeFileSync(tmpPath, `${JSON.stringify(store, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -155,6 +193,8 @@ export function saveOpenCodeAuth(options: {
   env?: NodeJS.ProcessEnv;
   /** `true` when the caller restarted the slot so the agent re-hydrates the new key (#131). */
   restartRequested?: boolean;
+  /** Slot/generation the request came from, recorded on the audit event. */
+  where?: AuthEventContext;
 }): OpenCodeAuthStatus {
   const env = options.env ?? process.env;
   const authFilePath = getOpenCodeAuthPath(env);
@@ -214,6 +254,7 @@ export function saveOpenCodeAuth(options: {
       action: "set",
       previousFingerprint,
       restartRequested: options.restartRequested === true,
+      ...(options.where === undefined ? {} : { where: options.where }),
       ...(options.provider !== undefined && options.modelId !== undefined
         ? { model: { provider: options.provider.trim(), modelId: options.modelId.trim() } }
         : {}),
@@ -226,6 +267,7 @@ export function saveOpenCodeAuth(options: {
       action: "model",
       previousFingerprint,
       restartRequested: options.restartRequested === true,
+      ...(options.where === undefined ? {} : { where: options.where }),
       model: { provider: options.provider.trim(), modelId: options.modelId.trim() },
     });
   }
@@ -236,19 +278,26 @@ export function saveOpenCodeAuth(options: {
 export function clearOpenCodeAuth(
   dataDir: string,
   env: NodeJS.ProcessEnv = process.env,
-  options: { restartRequested?: boolean } = {},
+  options: { restartRequested?: boolean; where?: AuthEventContext } = {},
 ): OpenCodeAuthStatus {
   const authFilePath = getOpenCodeAuthPath(env);
   const before = resolveOpenCodeKey(env);
   const previousFingerprint =
     before.checkedStores.find((store) => store.store === "opencode-auth-json")?.fingerprint ?? null;
+  let removed: OpenCodeStoreRemoval[] = [];
   if (existsSync(authFilePath)) {
     try {
-      const existing = JSON.parse(readFileSync(authFilePath, "utf8")) as OpenCodeAuthStore;
-      delete existing["opencode-go"];
-      writeAuthFileAtomic(authFilePath, existing);
+      const existing = JSON.parse(readFileSync(authFilePath, "utf8")) as Record<string, unknown>;
+      // #140 P1-1: remove every entry the resolver honours, not just the name this dashboard writes
+      // (`opencode-go`). A store written by the opencode CLI uses the older `opencode` entry, and
+      // deleting only one name turned "Disconnect" into a no-op that still answered 200 and told the
+      // operator the credentials were gone.
+      const cleared = removeKeyEntries(existing);
+      removed = cleared.removed;
+      writeAuthFileAtomic(authFilePath, cleared.store);
     } catch {
-      // Ignore malformed file
+      // Malformed or unreadable store: the resolver already ignores it, so there is no key to
+      // remove, and rewriting would drop the other providers' entries from the shared file.
     }
   }
   // #132: the clear must leave a durable trace even when there was nothing to remove — the
@@ -258,9 +307,11 @@ export function clearOpenCodeAuth(
     env,
     action: "clear",
     previousFingerprint,
+    entriesRemoved: removed.map((entry) => entry.entryKey),
     restartRequested: options.restartRequested === true,
+    ...(options.where === undefined ? {} : { where: options.where }),
   });
-  return getOpenCodeAuthStatus(dataDir, env);
+  return { ...getOpenCodeAuthStatus(dataDir, env), removedEntries: removed };
 }
 
 let activeCliChild: ChildProcess | undefined;

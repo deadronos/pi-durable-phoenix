@@ -1212,14 +1212,15 @@ export function renderDashboardClient(): string {
           if (data.configured) {
             // #131: the fingerprint lets an operator match this against the /status line and
             // the auth-audit trail without either surface ever holding the key.
+            // #140 P2-1: the masked key is gone — it was eight characters of the live key on a
+            // surface that has no auth by default, and the fingerprint identifies it just as well.
             renderAsyncState(
               els.ocStatus,
               "ready",
               "connected (" +
                 data.source +
-                " · " +
-                data.maskedKey +
                 (data.fingerprint ? " · " + data.fingerprint : "") +
+                (data.storeConfigured === false ? " · not in the dashboard store" : "") +
                 ")",
             );
           } else {

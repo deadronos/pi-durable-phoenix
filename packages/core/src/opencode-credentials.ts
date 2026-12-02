@@ -78,6 +78,27 @@ export interface StoreRead {
   note?: OpenCodeStoreNote;
 }
 
+/** One entry a clear removed from a store: the name, and a fingerprint of what it held. */
+export interface OpenCodeStoreRemoval {
+  /** `opencode-go`, or the older `opencode` name the opencode CLI writes. */
+  entryKey: string;
+  /** `sha256:<8 hex> len:<n>` of the removed value — never the value. */
+  fingerprint: string | null;
+}
+
+export type OpenCodeAuthWarningCode =
+  | "unconfigured"
+  | "pi-fallback"
+  | "disagreement"
+  | "env-precedence";
+
+export interface OpenCodeAuthWarning {
+  /** Stable identifier, so a surface can pick the warnings it has not already said. */
+  code: OpenCodeAuthWarningCode;
+  /** The operator-facing prose; `openCodeAuthWarnings()` is exactly these messages. */
+  message: string;
+}
+
 /** SHA-256 prefix plus key length. The only thing about a key that may leave the process. */
 export function fingerprintOpenCodeKey(key: string): string {
   const digest = createHash("sha256").update(key, "utf8").digest("hex").slice(0, 8);
@@ -107,6 +128,14 @@ export function getPiAuthPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(homeDir(env), ".pi", "agent", "auth.json");
 }
 
+/** The value an `auth.json` entry carries, or `null`. The one place the field names are known. */
+function keyOfEntry(entry: unknown): string | null {
+  if (typeof entry !== "object" || entry === null) return null;
+  const { key, apiKey, access } = entry as { key?: unknown; apiKey?: unknown; access?: unknown };
+  const value = key ?? apiKey ?? access;
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
 /** Reads one `auth.json` and returns its key plus why it yielded nothing. */
 export function readKeyFromStore(authFilePath: string): StoreRead {
   if (!existsSync(authFilePath)) return { key: null, note: "missing" };
@@ -117,11 +146,37 @@ export function readKeyFromStore(authFilePath: string): StoreRead {
     return { key: null, note: "malformed" };
   }
   for (const entryKey of PROVIDER_ENTRY_KEYS) {
-    const entry = parsed?.[entryKey];
-    const key = entry?.key ?? entry?.apiKey ?? entry?.access;
-    if (typeof key === "string" && key.trim().length > 0) return { key: key.trim() };
+    const key = keyOfEntry(parsed?.[entryKey]);
+    if (key !== null) return { key };
   }
   return { key: null, note: "empty" };
+}
+
+/**
+ * Removes **every** entry {@link readKeyFromStore} would honour, so a "clear" cannot miss a key
+ * because it guessed one entry name (#140 P1-1). Pure: it takes the parsed store and returns a new
+ * object, because writing the file (mode, atomic replace) belongs to the caller.
+ *
+ * An entry is removed even when it holds no readable value: "clear" means the entry is gone, and a
+ * half-written credential entry is not worth keeping. Other entries (`github-copilot`, …) survive,
+ * so clearing ours cannot log the operator out of another provider in the shared `auth.json`.
+ */
+export function removeKeyEntries(store: Record<string, unknown> | null | undefined): {
+  store: Record<string, unknown>;
+  removed: OpenCodeStoreRemoval[];
+} {
+  const next: Record<string, unknown> = { ...store };
+  const removed: OpenCodeStoreRemoval[] = [];
+  for (const entryKey of PROVIDER_ENTRY_KEYS) {
+    if (!Object.hasOwn(next, entryKey)) continue;
+    const key = keyOfEntry(next[entryKey]);
+    removed.push({
+      entryKey,
+      fingerprint: key === null ? null : fingerprintOpenCodeKey(key),
+    });
+    delete next[entryKey];
+  }
+  return { store: next, removed };
 }
 
 /** Back-compat wrapper: the key from one store, or `null`. Kept as the single parser. */

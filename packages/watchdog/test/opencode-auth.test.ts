@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { getAuthAuditPath, type AuthAuditEvent } from "../../core/src/auth-audit.ts";
-import { fingerprintOpenCodeKey, getPiAuthPath } from "../../core/src/opencode-credentials.ts";
+import {
+  fingerprintOpenCodeKey,
+  getPiAuthPath,
+  readKeyFromStore,
+} from "../../core/src/opencode-credentials.ts";
 import {
   clearOpenCodeAuth,
   getOpenCodeAuthStatus,
@@ -15,6 +19,9 @@ import {
 const KEY_ONE = "oc_dash_0123456789abcdefghij";
 const KEY_TWO = "oc_dash_9876543210zyxwvutsrq";
 const PI_KEY = "oc_pi_0123456789abcdefghijkl";
+/** The entry name the `opencode` CLI writes — accepted by the resolver since #1. */
+const LEGACY_KEY = "oc_legacy_0123456789abcdefgh";
+const ENV_KEY = "oc_env_0123456789abcdefghij";
 
 interface AuditLine extends AuthAuditEvent {
   [key: string]: unknown;
@@ -74,7 +81,7 @@ describe("dashboard credential changes are durable (#131, #132)", () => {
     assert.equal(status.configured, true);
     assert.equal(status.source, "opencode-auth-json");
     assert.equal(status.fingerprint, fingerprintOpenCodeKey(KEY_ONE));
-    assert.equal(status.maskedKey, "oc_d…ghij");
+    assert.equal(status.storeConfigured, true);
     assert.deepEqual(status.warnings, []);
     // The store the key went into is the dashboard's, not the pi CLI's.
     assert.equal(status.authFilePath, getOpenCodeAuthPath(env));
@@ -115,7 +122,7 @@ describe("dashboard credential changes are durable (#131, #132)", () => {
     assert.equal(status.configured, false);
     assert.equal(status.source, null);
     assert.equal(status.fingerprint, null);
-    assert.equal(status.maskedKey, null);
+    assert.equal(status.storeConfigured, false);
 
     const events = auditLines(dataDir);
     const clear = events.at(-1);
@@ -144,7 +151,8 @@ describe("dashboard credential changes are durable (#131, #132)", () => {
     assert.equal(status.configured, true);
     assert.equal(status.source, "pi-auth-json");
     assert.equal(status.fingerprint, fingerprintOpenCodeKey(PI_KEY));
-    assert.equal(status.maskedKey, "oc_p…ijkl");
+    // A key the dashboard cannot touch: `configured` is true, the dashboard store is empty.
+    assert.equal(status.storeConfigured, false);
     assert.equal(status.piAuthFilePath, getPiAuthPath(env));
     assert.match(status.warnings.join(" "), /fallback/);
     assert.equal(status.warnings.join(" ").includes(PI_KEY), false);
@@ -165,5 +173,147 @@ describe("dashboard credential changes are durable (#131, #132)", () => {
     assert.equal(events[0]?.action, "model");
     assert.deepEqual(events[0]?.model, { provider: "anthropic", modelId: "claude-sonnet-4-5" });
     assert.equal(existsSync(getOpenCodeAuthPath(env)), false);
+  });
+
+  it("removes both entry names a clear can be asked to remove, and nothing else", () => {
+    const authPath = getOpenCodeAuthPath(env);
+    mkdirSync(dirname(authPath), { recursive: true });
+    writeFileSync(
+      authPath,
+      JSON.stringify({
+        "opencode-go": { type: "api", key: KEY_ONE },
+        opencode: { type: "api", key: LEGACY_KEY },
+        "github-copilot": { type: "api", key: "gh_test_0123456789" },
+      }),
+    );
+
+    const status = clearOpenCodeAuth(dataDir, env);
+
+    assert.equal(status.configured, false);
+    // Another provider's entry in the shared auth.json survives our clear.
+    assert.deepEqual(JSON.parse(readFileSync(authPath, "utf8")), {
+      "github-copilot": { type: "api", key: "gh_test_0123456789" },
+    });
+    assert.deepEqual(
+      status.removedEntries?.map((entry) => entry.entryKey),
+      ["opencode-go", "opencode"],
+    );
+  });
+
+  it("never puts a masked key on the wire (#140 P2-1)", () => {
+    const status = saveOpenCodeAuth({ dataDir, env, apiKey: KEY_ONE });
+    assert.equal("maskedKey" in status, false);
+    const wire = JSON.stringify(status);
+    // Neither the first nor the last eight characters of the live key are shipped any more.
+    assert.equal(wire.includes(KEY_ONE.slice(0, 8)), false);
+    assert.equal(wire.includes(KEY_ONE.slice(-8)), false);
+    assert.equal(wire.includes(KEY_ONE), false);
+  });
+
+  it("records the restart request and the slot on a clear", () => {
+    saveOpenCodeAuth({ dataDir, env, apiKey: KEY_ONE });
+    clearOpenCodeAuth(dataDir, env, {
+      restartRequested: true,
+      where: { slot: "green", generation: 7 },
+    });
+
+    const clear = auditLines(dataDir).at(-1);
+    assert.equal(clear?.action, "clear");
+    assert.equal(clear?.restartRequested, true);
+    assert.equal(clear?.slot, "green");
+    assert.equal(clear?.generation, 7);
+  });
+
+  it("reports that the provider is still configured when the env shadows a cleared store", () => {
+    saveOpenCodeAuth({ dataDir, env, apiKey: KEY_ONE });
+    env.OPENCODE_API_KEY = ENV_KEY;
+
+    const status = clearOpenCodeAuth(dataDir, env);
+
+    assert.equal(status.storeConfigured, false, "the dashboard store was emptied");
+    assert.equal(status.configured, true, "the provider is still configured — via the env");
+    assert.equal(status.source, "env");
+    const clear = auditLines(dataDir).at(-1);
+    assert.equal(clear?.fingerprint, null);
+    assert.equal(clear?.previousFingerprint, fingerprintOpenCodeKey(KEY_ONE));
+    assert.equal(clear?.effectiveSource, "env");
+    assert.equal(clear?.effectiveFingerprint, fingerprintOpenCodeKey(ENV_KEY));
+    assert.deepEqual(clear?.result, { configured: true, state: "configured" });
+  });
+});
+
+/**
+ * #140 P1-1 and P1-2: both findings were reproduced as passing probes — a clear that answered 200
+ * and left the key live, and an audit fingerprint taken from the wrong store. Each test below fails
+ * against the code that shipped in the reviewed head.
+ */
+describe("#140 security review round (P1)", () => {
+  let root: string;
+  let dataDir: string;
+  let env: NodeJS.ProcessEnv;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "phoenix-watchdog-auth-review-"));
+    dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    env = {
+      HOME: join(root, "home"),
+      XDG_DATA_HOME: join(root, "xdg"),
+    } as NodeJS.ProcessEnv;
+    mkdirSync(join(root, "home"), { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("clears a store that only holds the legacy `opencode` entry (P1-1)", () => {
+    const authPath = getOpenCodeAuthPath(env);
+    mkdirSync(dirname(authPath), { recursive: true });
+    writeFileSync(authPath, JSON.stringify({ opencode: { type: "api", key: LEGACY_KEY } }));
+    assert.equal(
+      getOpenCodeAuthStatus(dataDir, env).source,
+      "opencode-auth-json",
+      "precondition: the resolver honours the legacy entry",
+    );
+
+    const status = clearOpenCodeAuth(dataDir, env);
+
+    // The bug: this stayed configured, the file still held the key, and the endpoint said ok.
+    assert.equal(status.configured, false);
+    assert.equal(status.source, null);
+    assert.equal(status.storeConfigured, false);
+    assert.equal(readKeyFromStore(authPath).key, null);
+    assert.deepEqual(JSON.parse(readFileSync(authPath, "utf8")), {});
+    assert.deepEqual(
+      status.removedEntries?.map((entry) => entry.entryKey),
+      ["opencode"],
+    );
+
+    const clear = auditLines(dataDir).at(-1);
+    assert.equal(clear?.previousFingerprint, fingerprintOpenCodeKey(LEGACY_KEY));
+    assert.deepEqual(clear?.entriesRemoved, ["opencode"]);
+    assert.equal(auditText(dataDir).includes(LEGACY_KEY), false);
+  });
+
+  it("audits the key it wrote, not the env key that shadows it (P1-2)", () => {
+    saveOpenCodeAuth({ dataDir, env, apiKey: KEY_ONE });
+    env.OPENCODE_API_KEY = ENV_KEY;
+    saveOpenCodeAuth({ dataDir, env, apiKey: KEY_TWO });
+
+    const event = auditLines(dataDir).at(-1);
+    assert.equal(event?.action, "set");
+    // The bug: with the env var set this was fingerprint(ENV_KEY) — while the store held KEY_TWO.
+    assert.equal(event?.fingerprint, fingerprintOpenCodeKey(KEY_TWO));
+    assert.equal(event?.source, "opencode-auth-json");
+    // previousFingerprint and fingerprint now describe the same store, so they are comparable.
+    assert.equal(event?.previousFingerprint, fingerprintOpenCodeKey(KEY_ONE));
+    // The key in force is recorded separately instead of overwriting the answer above.
+    assert.equal(event?.effectiveSource, "env");
+    assert.equal(event?.effectiveFingerprint, fingerprintOpenCodeKey(ENV_KEY));
+    assert.deepEqual(event?.result, { configured: true, state: "configured" });
+
+    assert.equal(readKeyFromStore(getOpenCodeAuthPath(env)).key, KEY_TWO);
+    assert.equal(auditText(dataDir).includes(KEY_TWO), false);
   });
 });
