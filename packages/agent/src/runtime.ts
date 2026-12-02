@@ -37,10 +37,8 @@ import {
   type ConfigHealth,
   ConversationPersonaDoc,
   ConversationRoleDoc,
-  ControlUiPromptDoc,
   type ControlUiPromptRecord,
   type ControlUiPromptRequest,
-  pruneControlUiPrompts,
   type ControlUiPromptResult,
   createMemoryExtension,
   createBackupSetAsync,
@@ -98,7 +96,7 @@ import { createBootNoticeTask, importBootNotice, type BootNotice } from "./boot-
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
 import { createExecutionEnvironments } from "./execution-env.ts";
 import { createControlUiChatTask } from "./control-ui-chat-task.ts";
-import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
+import { createControlUiProjection } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
 import { createBudgetGuard } from "./budget/guard.ts";
@@ -321,7 +319,13 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   close(): Promise<void>;
 }
 
+import { createApprovalsApi } from "./runtime/approvals.ts";
+import { createControlUiApi } from "./runtime/control-ui.ts";
 import { buildConversationAgentChange } from "./runtime/agent-change.ts";
+import { createMcpApi } from "./runtime/mcp.ts";
+import { createPluginsApi } from "./runtime/plugins.ts";
+import { createSessionsApi } from "./runtime/sessions.ts";
+import { createSkillsApi } from "./runtime/skills.ts";
 import { extractTextFromEntry, readConversationEntryText } from "./runtime/entry-text.ts";
 import { extractThinking, formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
 import { summarizeUsage, type UsageSnapshot } from "./runtime/usage.ts";
@@ -1144,215 +1148,23 @@ export async function createPhoenixRuntime(
     skillManager: getSkillManager(),
     approvalManager,
 
-    reloadPlugins() {
-      return pluginManager.reload();
-    },
+    ...createPluginsApi(pluginManager),
+    ...createMcpApi(mcpManager),
 
-    listPlugins() {
-      return pluginManager.status();
-    },
+    ...createSkillsApi(getSkillManager),
 
-    mcpStatus() {
-      return mcpManager.status();
-    },
-
-    reloadMcp() {
-      return mcpManager.reload();
-    },
-
-    listSkills() {
-      return getSkillManager().list(BACKGROUND_CONTEXT);
-    },
-
-    searchSkills(query, limit = 8) {
-      return getSkillManager().search(query, limit, BACKGROUND_CONTEXT);
-    },
-
-    async showSkill(name) {
-      return (await getSkillManager().show(name, BACKGROUND_CONTEXT)).content;
-    },
-
-    invokeSkill(name, parameters = {}) {
-      return getSkillManager().invoke(name, parameters, BACKGROUND_CONTEXT);
-    },
-
-    listSkillDrafts() {
-      return getSkillManager().listDrafts(BACKGROUND_CONTEXT);
-    },
-
-    showSkillDraft(id) {
-      return getSkillManager().showDraft(id);
-    },
-
-    approveSkillDraft(id, name) {
-      return getSkillManager().approveDraft(id, name, BACKGROUND_CONTEXT);
-    },
-
-    rejectSkillDraft(id) {
-      return getSkillManager().rejectDraft(id, BACKGROUND_CONTEXT);
-    },
-
-    setApprovalHandler(handler) {
-      approvalManager.setHandler(handler);
-    },
-
-    resolveApproval(requestId, allow, decidedBy, reason) {
-      return approvalManager.resolve(requestId, allow, decidedBy, reason);
-    },
-
-    listPendingApprovals() {
-      return approvalManager.listPending();
-    },
+    ...createApprovalsApi(approvalManager),
 
     getUsage,
     decisionModelStatus,
 
-    async sessions() {
-      // `liveRun` is the evidence the record cannot carry on its own (#126): a session whose stream
-      // is live is working even though no hook has fired for minutes.
-      const [records, live] = await Promise.all([
-        sessionManager.list(),
-        sessionManager.liveSessions(),
-      ]);
-      return records.map((record) => ({ ...record, liveRun: live.has(record.key) }));
-    },
-
-    supervisorConfig() {
-      return sessionManager.supervisorSettings();
-    },
-
-    createChatSession(input) {
-      return sessionManager.createChat(input);
-    },
-
-    async enqueueControlUiPrompt(request) {
-      const sessions = await harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
-      // The Control UI sends public keys; a stored key that is sensitive or unsafe to route is
-      // reachable only through its alias (#112), exactly as the read projection serves it.
-      const record = findPublicSession(Object.values(sessions?.sessions ?? {}), request.sessionKey);
-      if (record === undefined || record.state === "archived") {
-        throw new Error("Unknown session");
-      }
-      const conversation = await harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
-      if (conversation === undefined) throw new Error("Session conversation is unavailable");
-      // Parity with `runtime.prompt()`: a browser turn reloads the hot zone and syncs this
-      // conversation's agent change before the admission is stored.
-      const { role } = await prepareConversation(conversation);
-      const refusal = role === "owner" ? await budgetGuard.refusal() : undefined;
-      return conversation.commit(async (tx) => {
-        const doc = await tx.doc(ControlUiPromptDoc);
-        const existing = doc.requests[request.requestId];
-        if (existing !== undefined) {
-          return {
-            requestId: existing.requestId,
-            sessionKey: existing.sessionKey,
-            taskId: existing.taskId,
-          };
-        }
-        if (
-          refusal !== undefined &&
-          (request.mode !== "steer" || (await tx.doc(LiveDoc, conversation.id)).run === undefined)
-        ) {
-          throw new Error(refusal);
-        }
-        const input = {
-          sessionKey: request.sessionKey,
-          conversationId: record.conversationId,
-          requestId: request.requestId,
-          text: request.text,
-          mode: request.mode,
-          // The role as resolved *here*, before the task commits anything (#112 review): reading
-          // it back inside the task would materialize a fresh `ConversationRoleDoc` (role "owner")
-          // and mislabel a guest's browser turn.
-          role,
-        };
-        // Bound the document before it grows again; the settling task prunes as well.
-        pruneControlUiPrompts(doc.requests, Date.now());
-        const taskId = await tx.createTask(controlUiChatTask, input, {
-          conversationId: record.conversationId,
-          ownership: { kind: "conversation" },
-          background: true,
-        });
-        doc.requests[request.requestId] = {
-          requestId: request.requestId,
-          taskId: String(taskId),
-          sessionKey: request.sessionKey,
-          source: "browser",
-          text: request.text,
-          settled: false,
-          createdAt: Date.now(),
-          settledAt: null,
-        };
-        return {
-          requestId: request.requestId,
-          sessionKey: request.sessionKey,
-          taskId: String(taskId),
-        };
-      }, BACKGROUND_CONTEXT);
-    },
-
-    spawnSubagent(input) {
-      return sessionManager.spawn(input);
-    },
-
-    spawnWarmSubagent(input) {
-      return sessionManager.spawnWarm(input);
-    },
-
-    leaseStatus() {
-      return sessionManager.leaseStatus();
-    },
-
-    breakLease(reason) {
-      return sessionManager.breakLease(reason);
-    },
-
-    steerSession(key, message, fromConversationId) {
-      return sessionManager.steer(key, message, fromConversationId);
-    },
-
-    continueSession(key) {
-      return sessionManager.continueSession(key);
-    },
-
-    /**
-     * The object handed to the session tools. Exposed because the tools reach the manager through
-     * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
-     * conversation id was dropped, which is exactly the bug the #130 re-review found.
-     */
-    sessionTools: sessionsProxy,
-
-    closeSession(key, closeOptions, closeHooks) {
-      return sessionManager.close(key, closeOptions, closeHooks);
-    },
-
-    pruneSessions(pruneOptions) {
-      return sessionManager.pruneSessions(pruneOptions);
-    },
-
-    sendSessionMessage(input) {
-      return sessionManager.sendMessage(input);
-    },
-
-    readSessionInbox(input) {
-      return sessionManager.readInbox(input);
-    },
-
-    supervisorTick(nowMs) {
-      return sessionManager.supervisorTick(nowMs);
-    },
-
-    sweepOrphanedSessions() {
-      return sessionManager.sweepOrphanedSessions();
-    },
-
-    reclaimSession(key, nowMs, reason) {
-      return sessionManager.reclaimSession(key, nowMs, reason);
-    },
-
-    noteSessionActivity(conversationId, delta) {
-      return sessionManager.noteActivity(conversationId, delta ?? 0);
-    },
+    ...createSessionsApi(sessionManager, sessionsProxy),
+    ...createControlUiApi({
+      harness,
+      prepareConversation,
+      budgetGuard,
+      controlUiChatTask,
+    }),
 
     thinking() {
       return resolveModelThinking(configStore.get());
