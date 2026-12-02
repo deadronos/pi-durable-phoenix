@@ -37,10 +37,12 @@ Fix durable task idempotency, state-loss bugs, concurrency races, and role/path 
 
 Fix broken user-facing controls and command drift before refactoring the UI and Telegram modules.
 
-- [ ] **#120** — `bug(ui)`: fix Chat `<details>` tool output, independent desktop region collapse, per-session draft restoration, `<dialog>` new chat, bootstrap auto-retry, hide unwired Settings/placeholder rails, fix mobile 1-col nav & a11y.
-- [ ] **#121** — `bug(telegram)`: fix broken `/rebuild` menu command, reconcile `/start`/`/status`/`/help`/`README.md`, add unknown-command & error replies, fix raw Markdown, surface suppressed `deploy-report.ts` warnings.
+- [x] **#120** — `bug(ui)`: fix Chat `<details>` tool output, independent desktop region collapse, per-session draft restoration, `<dialog>` new chat, bootstrap auto-retry, hide unwired Settings/placeholder rails, fix mobile 1-col nav & a11y.
+- [x] **#121** — `bug(telegram)`: fix broken `/rebuild` menu command, reconcile `/start`/`/status`/`/help`/`README.md`, add unknown-command & error replies, fix raw Markdown, surface suppressed `deploy-report.ts` warnings.
 
 **Execution note:** `#120` (`packages/watchdog`) and `#121` (`packages/channel-telegram` + `packages/core`) are completely disjoint and can run in parallel.
+
+**Status: ✅ merged** — PR #137, merge `b57b8c0`. `#121` deploys by swap; `#120` is watchdog code and needs the next image rebuild. The first session on this batch died at its turn limit mid-`#120`; a second session inherited the branch, audited it item by item, finished `#121`, and the review round (a third session, which also died at its limit — findings salvaged from the durable store) closed four holes: the false "README derives from the table" claim, an infinite 30 s bootstrap retry on a rejected token, auto-scroll yanking the reader mid-stream, and inline error paths bypassing redaction.
 
 ---
 
