@@ -25,16 +25,15 @@ const packagesDir = resolve(here, "..", "..");
 const watchdogSrc = join(packagesDir, "watchdog", "src");
 const coreSrc = join(packagesDir, "core", "src");
 
-/** Core modules the watchdog may import. Both are checked against the same rule below. */
-// Each entry must stay node-builtin-only in its value-import graph; the test below proves it.
-// `opencode-credentials.ts` and `auth-audit.ts` are the #131/#132 credential resolver and audit
-// writer — the supervisor needs the same answer as the agent, without loading agent code.
-const ALLOWED_CORE_MODULES = new Set([
-  join(coreSrc, "backups.ts"),
-  join(coreSrc, "control-ui.ts"),
-  join(coreSrc, "opencode-credentials.ts"),
-  join(coreSrc, "auth-audit.ts"),
-]);
+/**
+ * The watchdog may import exactly **one** core module: `core/src/node.ts`, core's explicit
+ * node-only surface (#122). Everything the supervisor shares with the agent — the backup set
+ * implementation, the Control UI contract, the #131/#132 credential resolver and audit writer —
+ * is re-exported from there, so the boundary is a single file instead of a list that grows
+ * quietly. The rule below walks that file's transitive relative imports, which is what keeps the
+ * surface node-builtin-only.
+ */
+const ALLOWED_CORE_MODULES = new Set([join(coreSrc, "node.ts")]);
 
 type ImportRef = { specifier: string; typeOnly: boolean; line: number };
 

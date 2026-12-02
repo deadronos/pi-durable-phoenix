@@ -6,6 +6,6 @@
   "scripts": {
     "start": "node src/watchdog.ts",
     "bootstrap": "node src/bootstrap.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.ui.json"
   }
 }
