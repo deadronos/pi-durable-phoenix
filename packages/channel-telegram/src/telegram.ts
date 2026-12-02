@@ -716,7 +716,7 @@ export function createTelegramBridge(
           `🧱 Rebuild request ${queued.id} queued for ${queued.ref}.`,
           "Nothing is rebuilt yet: the host broker only runs a request it has approved.",
           "On the host, approve this exact request with:",
-          `host-deploy-broker.ts --approve ${queued.id} ${queued.digest}`,
+          `node deploy/host-deploy-broker.ts --approve ${queued.id} ${queued.digest}`,
           "The broker also refuses a dirty host tree, a request older than 15 minutes, or one during the rebuild cooldown.",
         ].join("\n"),
       ),

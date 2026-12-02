@@ -88,7 +88,7 @@ Anything that is not a command is just a message to the agent.
 **Deploy**
 
 - `/deploy` — Deploy report (UTC timestamps): recent boot/swap/rollback events, code drift between the live slot, the image template and `origin/main`, and every warning (owner-only)
-- `/rebuild [ref]` — Queue a host rebuild request for `ref` (default `main`). This does **not** rebuild: the host deploy broker only runs a request the owner approves on the host with `host-deploy-broker.ts --approve <id> <digest>` (owner-only)
+- `/rebuild [ref]` — Queue a host rebuild request for `ref` (default `main`). This does **not** rebuild: the host deploy broker only runs a request the owner approves on the host with `node deploy/host-deploy-broker.ts --approve <id> <digest>` (owner-only)
 
 **Data & config**
 
