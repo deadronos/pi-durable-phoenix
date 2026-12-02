@@ -20,7 +20,7 @@ import {
  */
 export interface SessionActivityApi {
   /** A tool call started (`delta: 1`) or finished (`delta: -1`) in this conversation. */
-  noteTool(conversationId: ConversationId, delta: 1 | -1): Promise<void>;
+  noteTool(conversationId: ConversationId, delta: 1 | -1, uncertainTool?: string): Promise<void>;
   /** The model produced a message in this conversation. */
   noteMessage(conversationId: ConversationId): Promise<void>;
 }
@@ -48,8 +48,13 @@ export function createSessionActivityExtension(deps: {
         },
         // Runs for every result the tool task writes — success, error, block, interrupt, abort — so
         // the counter cannot leak a call that threw or was cut off (#126).
-        afterTool: async (_call, _result, api) => {
-          await note(() => deps.api()?.noteTool(api.conversationId, -1));
+        afterTool: async (call, result, api) => {
+          const uncertain = result.diagnostics?.some(
+            (diagnostic) => diagnostic.code === "interrupted",
+          );
+          await note(() =>
+            deps.api()?.noteTool(api.conversationId, -1, uncertain ? call.name : undefined),
+          );
           return undefined;
         },
       }),

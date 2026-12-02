@@ -226,7 +226,7 @@
     },
     {
       "name": "subagent_continue",
-      "description": "Resume a subagent session that stopped at its tool-round cap (#141): starts a fresh run on the context the capped run left behind, with a new round window. Reports as `paused (resumable)` and names this tool. Refuses when the session is not continuable, its durable task can still settle, a budget is exhausted, the staging lease is held by another session, or the concurrency cap is reached. Owner-only.",
+      "description": "Resume a subagent session interrupted by a restart or paused at its tool-round cap. Starts a fresh run on the existing conversation with a new round window. Refuses when the session is not continuable, its durable task can still settle, a budget is exhausted, the staging lease is held by another session, or the concurrency cap is reached. Owner-only.",
       "replay": null,
       "parameters": {
         "type": "object",

@@ -130,3 +130,10 @@ conflate them, and do not add a second capability table — read it from the mod
 - A commit inside a task phase can wait on the foreground turn; do not block the settle path on
   parent-session work.
 - Background phases only run when the foreground yields, so "running" is not "progressing".
+
+## Tool recovery
+
+Pi Durable already journals tool intent and commits the result when the tool task settles. A tool
+without an explicit safe replay policy is never re-executed after its intent was committed. Phoenix
+records the harness interruption diagnostic on the recovered session for the operator. Mark a tool
+replay-safe only when repeating its effects is safe.

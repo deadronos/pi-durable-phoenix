@@ -49,6 +49,8 @@ export type ControlUiSession = {
   wedged: boolean;
   /** A `failed` row that stopped at its tool-round cap and `subagent_continue` can resume (#141). */
   continuable: boolean;
+  restartedAt?: number;
+  uncertainTools?: string[];
 };
 
 export type ControlUiTranscriptEntry = {

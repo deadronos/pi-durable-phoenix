@@ -286,10 +286,12 @@ function releaseLease(lease: { lease: SessionLease }, key: string): void {
 }
 
 function reportSubmission(report: SubagentReport): SubmissionDraft {
-  // A paused run is not a failure (#141): the icon and the word differ, while `status` stays `failed`
-  // so the stored report shape is unchanged.
+  // Turn-limit reports keep their legacy stored status. Restart interruptions have their own status.
   const icon = report.continuable === true ? "⏸️" : report.status === "done" ? "🤖" : "⚠️";
-  const verdict = report.continuable === true ? "paused (resumable)" : report.status;
+  let verdict: string = report.status;
+  if (report.continuable === true) {
+    verdict = report.status === "interrupted" ? "interrupted (resumable)" : "paused (resumable)";
+  }
   const origin: MessageOrigin = { source: "subagent", sessionKey: report.key };
   return {
     type: "input",
@@ -531,11 +533,19 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
               return COMPLETED;
             }
             const now = runtime.now();
+            const recovery = record.restartRecovery;
+            let restartNotice = "";
+            if (recovery?.taskId === taskId) {
+              restartNotice = "Resumed after restart. ";
+              if (recovery.uncertainTools.length > 0) {
+                restartNotice += `Outcome unknown for ${recovery.uncertainTools.join(", ")}. Verify before retrying. `;
+              }
+            }
             const report: SubagentReport = {
               id: `${record.key}:task:${taskId}`,
               key: record.key,
               status: failed ? "failed" : "done",
-              summary: (summary === "" ? "(no output)" : summary).slice(0, 800),
+              summary: (restartNotice + (summary === "" ? "(no output)" : summary)).slice(0, 800),
               createdAt: now,
               deliveredAt: null,
               ...(continuable ? { continuable: true } : {}),
@@ -704,7 +714,11 @@ export class SessionManager {
    * here: `LEASE_TTL_MS` used to be written once at run start with no renewal, so any run longer than
    * two minutes silently lost the staging write lease while it was still writing (#126 finding c).
    */
-  async noteActivity(conversationId: ConversationId, delta: 0 | 1 | -1 = 0): Promise<void> {
+  async noteActivity(
+    conversationId: ConversationId,
+    delta: 0 | 1 | -1 = 0,
+    uncertainTool?: string,
+  ): Promise<void> {
     await this.harness.commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
       const record = Object.values(doc.sessions).find(
@@ -713,6 +727,15 @@ export class SessionManager {
       if (record === undefined) return;
       const now = this.clock();
       record.lastActivityAt = now;
+      const recovery = record.restartRecovery;
+      if (
+        uncertainTool !== undefined &&
+        recovery !== undefined &&
+        recovery.taskId === record.taskId
+      ) {
+        if (!recovery.uncertainTools.includes(uncertainTool))
+          recovery.uncertainTools.push(uncertainTool);
+      }
       if (delta !== 0) {
         record.inFlightTools = Math.max(0, (record.inFlightTools ?? 0) + delta);
         // Real work resets the nudge count, so "nudged twice" is a statement about *this* idle
@@ -1290,34 +1313,38 @@ export class SessionManager {
     if (!this.supervisorSettings().enabled) return { swept: [], reports: 0 };
     const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
     const active = Object.values(await this.readAll()).filter((record) => isActive(record.state));
-    const kept: string[] = [];
-    const orphaned: string[] = [];
+    const kept: SessionRecord[] = [];
+    const orphaned: SessionRecord[] = [];
     for (const record of active) {
-      if (taskMayResume(await this.taskStatusOf(record))) kept.push(record.key);
-      else orphaned.push(record.key);
+      if (taskMayResume(await this.taskStatusOf(record))) kept.push(record);
+      else orphaned.push(record);
     }
     const swept: string[] = [];
     let reports = 0;
-    for (const key of orphaned) {
+    for (const candidate of orphaned) {
+      const key = candidate.key;
       // One commit per row: an admission writes before the record does, and a commit may not read a
       // table after its first write — so the admit has to be the first write of its own commit.
       const sweptThisRow = await this.harness.commit(async (tx) => {
         const doc = await tx.doc(SessionsDoc);
         const record = doc.sessions[key];
         // Re-read inside the commit: another boot phase may already have settled the row.
-        if (record === undefined || !isActive(record.state)) return false;
+        if (record === undefined || !isActive(record.state) || record.taskId !== candidate.taskId) {
+          return false;
+        }
         const previous = record.state;
         const now = this.clock();
-        // A session driven by a durable task would have settled; only those ever admit a report.
-        if (record.taskId !== null) {
+        const continuable = record.kind === "task" || record.kind === "worker";
+        if (record.taskId !== null || continuable) {
           await admitReport(
             tx,
             main,
             {
-              id: `${record.key}:task:${record.taskId}:sweep`,
+              id: `${record.key}:task:${record.taskId ?? `boot:${record.updatedAt}`}:sweep`,
               key: record.key,
-              status: "failed",
-              summary: `Stopped: ${reason} while ${previous}`,
+              status: "interrupted",
+              continuable,
+              summary: `Stopped: ${reason} while ${previous}${continuable ? ". Use subagent_continue to resume this conversation." : ""}`,
               createdAt: now,
               deliveredAt: null,
             },
@@ -1325,9 +1352,8 @@ export class SessionManager {
           );
           reports += 1;
         }
-        record.state = "failed";
-        // An interrupted row is a failure, not a cap stop: no resume path (#141).
-        record.continuable = false;
+        record.state = "interrupted";
+        record.continuable = continuable;
         normalizeSessionPhase(record);
         record.lastError = `${reason} while ${previous}`;
         record.inFlightTools = 0;
@@ -1348,17 +1374,37 @@ export class SessionManager {
     if (kept.length > 0) {
       await this.harness.commit(async (tx) => {
         const sessions = await tx.doc(SessionsDoc);
-        for (const key of kept) {
-          const record = sessions.sessions[key];
-          if (record !== undefined && record.inFlightTools !== 0) record.inFlightTools = 0;
+        for (const previous of kept) {
+          const record = sessions.sessions[previous.key];
+          if (
+            record === undefined ||
+            !isActive(record.state) ||
+            record.taskId === null ||
+            record.taskId !== previous.taskId
+          )
+            continue;
+          record.inFlightTools = 0;
+          record.restartRecovery = {
+            taskId: record.taskId,
+            at: this.clock(),
+            uncertainTools:
+              record.restartRecovery?.taskId === record.taskId
+                ? record.restartRecovery.uncertainTools
+                : [],
+          };
         }
         return undefined;
       }, BACKGROUND_CONTEXT);
-    }
-    if (kept.length > 0) {
-      console.log(
-        `[pi-phoenix] Kept ${String(kept.length)} session(s) whose durable task can still resume: ${kept.join(", ")}`,
-      );
+      for (const record of kept) {
+        this.auditSession(
+          "restart-recovery",
+          `Durable task recovered after restart for ${record.key}`,
+          {
+            key: record.key,
+            taskId: record.taskId,
+          },
+        );
+      }
     }
     return { swept, reports };
   }
@@ -1690,7 +1736,7 @@ export class SessionManager {
     if (!sessionIsContinuable(record)) {
       return {
         ok: false,
-        error: `Session "${key}" is not resumable (state ${record.state}). Only a session that stopped at its tool-round cap can continue; a budget stop or a real failure is final.`,
+        error: `Session "${key}" is not resumable (state ${record.state}). Only interrupted sessions and sessions paused at the tool-round cap can continue.`,
       };
     }
     // A pause is only resumable when nothing else can still settle the row: a task that is parked,
@@ -1784,13 +1830,17 @@ export class SessionManager {
       return { ok: true, record: { ...current } };
     }, BACKGROUND_CONTEXT);
     if (outcome.ok) {
-      this.auditSession("continue", `Resumed ${key} after a turn-limit stop`, {
-        key,
-        taskId: outcome.record.taskId,
-        turns: outcome.record.turns,
-        usedTokens: outcome.record.usedTokens,
-        costUsd: outcome.record.costUsd,
-      });
+      this.auditSession(
+        "continue",
+        `Resumed ${key} after ${record.state === "interrupted" ? "a restart" : "a turn-limit stop"}`,
+        {
+          key,
+          taskId: outcome.record.taskId,
+          turns: outcome.record.turns,
+          usedTokens: outcome.record.usedTokens,
+          costUsd: outcome.record.costUsd,
+        },
+      );
     }
     return outcome;
   }

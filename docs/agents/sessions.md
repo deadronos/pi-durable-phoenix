@@ -195,13 +195,12 @@ A steer or a fresh input on a paused row starts a run, and **clears `continuable
 (`steerSession`): while the flag lingered on a `running` row, `continueSession()` would start a second
 run on a session that was already executing (#143 review).
 
-The state stays `failed` on purpose — both supervisor predicates already treat it as terminal-but-quiet:
-`decideSupervisorAction()` answers `none/not-running` (the tick asks "is something executing now?")
-and `sweepOrphanedSessions()` only looks at active rows (the boot sweep asks "can anything still
-settle this row?"). A new `SessionState` value would instead be rejected by validators baked into the
-running dashboard image, which drops the _whole_ snapshot rather than one row.
+Turn-cap stops keep the legacy `failed + continuable` representation. The boot sweep writes
+`interrupted` for busy rows without a task that can still settle. A delegated row can resume on the
+existing conversation. Both states are inactive, so the tick leaves them alone and the boot sweep
+can run again without repeating a report.
 
-`subagent_continue` (`/resume`) refuses, with the reason: a key that is not `failed + continuable`, a
+`subagent_continue` (`/resume`) refuses, with the reason: a row without a resumable state and flag, a
 durable task that can still settle (`taskMayResume`), an exhausted `budgetTokens`/`usdBudget`, a
 staging lease held by another live writer (read-only rows skip the lease), or the concurrency cap.
 Every refusal mirrors a gate the run itself would apply, so "resumed" is never followed by the same
@@ -371,8 +370,14 @@ inactive and skipped the settlement). The sweep now looks at the task:
 | `terminal`                                            | sweep: the task ended, the row never learned |
 | `pending`/`running`/`waiting`/`sleeping`/`completing` | keep — it can still be resumed or finalised  |
 
-A swept row keeps its `turns`/tokens/cost/`lastSummary` and admits the report a settle would have
-delivered; the lease is released **only** for rows actually swept. Idempotent, and gated by
+A swept row keeps its `turns`/tokens/cost/`lastSummary`. Delegated rows are shown as resumable in
+the report, `/status`, and `/agents`. A kept task gets a recovery timestamp on the session row and
+a boot audit event. The Control UI shows that timestamp, and the task's eventual report says it
+resumed after restart. Pi Durable commits tool intent before executing, persists results on
+settlement, and reruns an interrupted call only if the stored and current tool both declare replay
+safe. Phoenix projects the harness's interrupted-tool diagnostic into the recovered session and
+report. An unknown outcome requires verification before retrying. The sweep releases leases only
+for rows it interrupts. The sweep is idempotent and gated by
 `sessions.supervisor.enabled` (an operator who turns the supervisor off must not still get rows
 flipped at every boot). The ambiguous case — a task parked on a signal that will never fire, which is
 the 82-minute shape — is caught by the tick at T1/T2, which nudges first and aborts the run properly.

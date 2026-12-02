@@ -151,8 +151,9 @@ describe("A turn-limit stop is a pause, not a failure (#141)", () => {
 
         const main = await runtime.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
         assert.ok(main !== undefined);
+        await main.waitForIdle(BACKGROUND_CONTEXT);
         const page = await main.entries({}, 20, undefined, BACKGROUND_CONTEXT);
-        const texts = page.items.map((entry) => JSON.stringify(entry.data ?? entry)).join("\n");
+        const texts = page.items.map((entry) => JSON.stringify(entry.model)).join("\n");
         assert.match(texts, /paused \(resumable\)/, "the owner-facing line says paused");
         assert.doesNotMatch(texts, /Subagent .* failed:/);
       } finally {
@@ -163,85 +164,115 @@ describe("A turn-limit stop is a pause, not a failure (#141)", () => {
     }
   });
 
-  it("resumes with subagent_continue: the session becomes active and then finishes", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "phoenix-continue-run-"));
-    try {
-      const config = makeTempConfig(dir);
-      const { faux, models } = makeModels();
-      faux.setResponses([
-        toolRound(),
-        fauxAssistantMessage("report received"),
-        fauxAssistantMessage("finished after one more window"),
-        fauxAssistantMessage("report received again"),
-      ]);
-      const runtime = await createPhoenixRuntime({
-        config,
-        models,
-        onSwapRequested: () => undefined,
-      });
+  for (const interrupted of [false, true]) {
+    it(`continues an ${interrupted ? "interrupted" : "exhausted"} run on its existing conversation`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "phoenix-continue-run-"));
       try {
-        const spawned = await runtime.spawnSubagent({
-          task: "Careful multi-step task",
-          maxTurns: 1,
+        const config = makeTempConfig(dir);
+        const { faux, models } = makeModels();
+        faux.setResponses([
+          toolRound(),
+          fauxAssistantMessage("report received"),
+          fauxAssistantMessage("finished after one more window"),
+          fauxAssistantMessage("report received again"),
+        ]);
+        const runtime = await createPhoenixRuntime({
+          config,
+          models,
+          onSwapRequested: () => undefined,
         });
-        await settleTask(runtime, spawned.taskId);
-        const paused = await waitForRecord(runtime, spawned.key, (row) => row.continuable === true);
+        try {
+          const spawned = await runtime.spawnSubagent({
+            task: "Careful multi-step task",
+            maxTurns: 1,
+          });
+          await settleTask(runtime, spawned.taskId);
+          const paused = await waitForRecord(
+            runtime,
+            spawned.key,
+            (row) => row.continuable === true,
+          );
 
-        const callsBefore = faux.state.callCount;
-        const resumed = await runtime.continueSession(spawned.key);
-        assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.error);
-        if (!resumed.ok) return;
-        assert.equal(resumed.record.state, "running");
-        assert.equal(resumed.record.continuable, false, "a resumed row is not still paused");
-        assert.notEqual(
-          resumed.record.taskId,
-          paused.taskId,
-          "a continue starts a new durable task",
-        );
+          if (interrupted) {
+            await runtime.harness.commit(async (tx) => {
+              const row = (await tx.doc(SessionsDoc)).sessions[spawned.key];
+              assert.ok(row);
+              row.state = "running";
+              row.taskId = null;
+              row.continuable = false;
+            }, BACKGROUND_CONTEXT);
+            assert.deepEqual((await runtime.sweepOrphanedSessions()).swept, [spawned.key]);
+            assert.equal((await recordOf(runtime, spawned.key))?.state, "interrupted");
+            await runtime.supervisorTick();
+            assert.deepEqual((await runtime.sweepOrphanedSessions()).swept, []);
+            assert.equal((await recordOf(runtime, spawned.key))?.state, "interrupted");
+            const main = await runtime.harness.conversation(
+              ROOT_CONVERSATION_ID,
+              BACKGROUND_CONTEXT,
+            );
+            await main?.waitForIdle(BACKGROUND_CONTEXT);
+            faux.setResponses([
+              fauxAssistantMessage("finished after one more window"),
+              fauxAssistantMessage("report received again"),
+            ]);
+          }
 
-        // A second call while the resumed run is executing must not start another run.
-        const twice = await runtime.continueSession(spawned.key);
-        assert.equal(twice.ok, false);
-        if (!twice.ok) {
-          assert.match(twice.error, /not resumable/);
-          assert.match(twice.error, /state running/);
+          const callsBefore = faux.state.callCount;
+          const resumed = await runtime.continueSession(spawned.key);
+          assert.equal(resumed.ok, true, resumed.ok ? "" : resumed.error);
+          if (!resumed.ok) return;
+          assert.equal(resumed.record.state, "running");
+          assert.equal(resumed.record.continuable, false, "a resumed row is not still paused");
+          assert.notEqual(
+            resumed.record.taskId,
+            paused.taskId,
+            "a continue starts a new durable task",
+          );
+
+          // A second call while the resumed run is executing must not start another run.
+          const twice = await runtime.continueSession(spawned.key);
+          assert.equal(twice.ok, false);
+          if (!twice.ok) {
+            assert.match(twice.error, /not resumable/);
+            assert.match(twice.error, /state running/);
+          }
+
+          const finished = await waitForRecord(
+            runtime,
+            spawned.key,
+            (row) => row.state !== "running",
+          );
+          assert.equal(finished.state, "done", finished.lastSummary ?? "resumed run failed");
+          assert.equal(finished.continuable, false);
+          assert.match(finished.lastSummary ?? "", /finished after one more window/);
+          assert.equal(finished.turns, 2, "the resumed run is a second settled run");
+          assert.ok(
+            faux.state.callCount > callsBefore,
+            "the resumed run must actually call the model again",
+          );
+          // The mechanism, not just the outcome: a continue starts a run on the existing context, so
+          // the worker's transcript gains no second task message — only the answer.
+          const conversation = await runtime.harness.conversation(
+            spawned.conversationId,
+            BACKGROUND_CONTEXT,
+          );
+          const page = await conversation?.entries({}, 50, undefined, BACKGROUND_CONTEXT);
+          const inputs = (page?.items ?? []).filter(
+            (entry) => entry.kind === "phoenix.channel_input",
+          );
+          assert.equal(
+            inputs.length,
+            1,
+            "a continue must not re-admit the task text as a new user message",
+          );
+        } finally {
+          await runtime.close();
         }
-
-        const finished = await waitForRecord(
-          runtime,
-          spawned.key,
-          (row) => row.state !== "running",
-        );
-        assert.equal(finished.state, "done", finished.lastSummary ?? "resumed run failed");
-        assert.equal(finished.continuable, false);
-        assert.match(finished.lastSummary ?? "", /finished after one more window/);
-        assert.equal(finished.turns, 2, "the resumed run is a second settled run");
-        assert.ok(
-          faux.state.callCount > callsBefore,
-          "the resumed run must actually call the model again",
-        );
-        // The mechanism, not just the outcome: a continue starts a run on the existing context, so
-        // the worker's transcript gains no second task message — only the answer.
-        const conversation = await runtime.harness.conversation(
-          spawned.conversationId,
-          BACKGROUND_CONTEXT,
-        );
-        const page = await conversation?.entries({}, 50, undefined, BACKGROUND_CONTEXT);
-        const inputs = (page?.items ?? []).filter(
-          (entry) => entry.kind === "phoenix.channel_input",
-        );
-        assert.equal(
-          inputs.length,
-          1,
-          "a continue must not re-admit the task text as a new user message",
-        );
       } finally {
-        await runtime.close();
+        rmSync(dir, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
+    });
+  }
 
   it("refuses to resume a session that did not stop at its cap", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-continue-refuse-"));
@@ -605,15 +636,14 @@ describe("The supervisor ignores a paused session (#141)", () => {
         const swept = await rebooted.sweepOrphanedSessions();
         assert.deepEqual(swept, { swept: [], reports: 0 });
 
-        // The sweep's write also drops a flag that survived on a *busy* row: an interrupted run is a
-        // failure, not the pause a resume needs (#141 review — the assertion that proves that line).
+        // An orphaned delegated run becomes independently resumable after a restart (#147).
         const stale = "agent:main:subagent-stale-flag";
         await seedPaused(rebooted, stale, { state: "running", phase: "awaiting-run" });
         const staleSwept = await rebooted.sweepOrphanedSessions();
         assert.deepEqual(staleSwept.swept, [stale]);
         const staleRow = await recordOf(rebooted, stale);
-        assert.equal(staleRow?.state, "failed");
-        assert.equal(staleRow?.continuable, false, "an interrupted row must not offer a resume");
+        assert.equal(staleRow?.state, "interrupted");
+        assert.equal(staleRow?.continuable, true);
 
         const after = await recordOf(rebooted, key);
         assert.equal(after?.state, "failed");

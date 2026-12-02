@@ -33,6 +33,10 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     return node;
   };
   const label = (value) => value[0].toUpperCase() + value.slice(1).replaceAll("-", " ");
+  const sessionStateLabel = (state) =>
+    ["idle", "running", "waiting", "done", "failed", "interrupted", "archived"].includes(state)
+      ? label(state)
+      : "Unknown";
   const isText = (value) => typeof value === "string";
   let active = false;
   let capabilities = null;
@@ -58,7 +62,8 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
       isText(item.key) &&
       ["main", "chat"].includes(item.kind) &&
       isText(item.title) &&
-      ["idle", "running", "waiting", "done", "failed", "archived"].includes(item.state)
+      typeof item.state === "string" &&
+      item.state.length > 0
     );
   }
 
@@ -149,7 +154,10 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     const visible = sessions.filter(validSession);
     select.textContent = "";
     for (const session of visible) {
-      const option = element("option", sessionName(session) + " · " + label(session.state));
+      const option = element(
+        "option",
+        sessionName(session) + " · " + sessionStateLabel(session.state),
+      );
       option.value = session.key;
       select.append(option);
     }

@@ -297,7 +297,11 @@ describe("Durable subagents (P2)", () => {
         const busy = sessions.find((s) => s.key === "agent:main:subagent-busy");
         assert.equal(legacy?.state, "done");
         assert.equal(legacy?.phase, null, "boot must clear a stale phase");
-        assert.equal(busy?.state, "failed", "a busy row from a dead process is orphaned (#126)");
+        assert.equal(
+          busy?.state,
+          "interrupted",
+          "a busy row from a dead process is orphaned (#126)",
+        );
         assert.equal(busy?.phase, null, "the sweep's terminal write clears the phase");
         assert.equal(busy?.lastError, "interrupted by restart while running");
       } finally {

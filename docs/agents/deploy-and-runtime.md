@@ -619,3 +619,9 @@ The pilot routes built-in tools that use `ExecutionEnv`. Custom tools that call 
 trusted extension imports, the watchdog and host deployment still run on the controller. Promote
 candidate extensions through the existing trusted release path. The default deployment uses local
 execution.
+
+### Session state compatibility
+
+Deploy the Control UI reader that tolerates unknown session states before a runtime emitting
+`interrupted`. An older watchdog drops a snapshot containing a state it does not recognize. Once
+the reader is deployed, later state additions can ship with an agent slot swap.

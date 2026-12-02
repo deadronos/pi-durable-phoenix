@@ -9,7 +9,14 @@ const KEY_PATTERN = /^agent:([a-z0-9][a-z0-9-]{0,31}):([a-z0-9][a-z0-9-]{0,47})$
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,47}$/;
 
 export type SessionKind = "main" | "worker" | "task" | "chat";
-export type SessionState = "idle" | "running" | "waiting" | "done" | "failed" | "archived";
+export type SessionState =
+  | "idle"
+  | "running"
+  | "waiting"
+  | "done"
+  | "failed"
+  | "interrupted"
+  | "archived";
 
 /**
  * Where a busy session actually is. Background task phases only run when the foreground
@@ -67,18 +74,10 @@ export type SessionRecord = {
    * so a read-only worker that writes anyway loses the protection the lease would have given it.
    */
   readOnly?: boolean;
-  /**
-   * The row stopped because a run reached its tool-round cap (#141) — the run's work is in the
-   * conversation and `subagent_continue` can start a fresh run on its boundary.
-   *
-   * Deliberately a *flag* on a `failed` row, not a new `SessionState`: `failed` is terminal for both
-   * supervisor predicates (the tick only looks at `running`, the boot sweep only at active rows), so
-   * a paused session is **not executing** and **not swept away** — which is exactly what a resumable
-   * row must be. A new state value would also be rejected by validators baked into the running
-   * dashboard image (`validSession` enums), which drops the whole snapshot rather than one row.
-   * Read it through `sessionIsContinuable()`.
-   */
+  /** A delegated run can continue from its conversation after a cap stop or restart. */
   continuable?: boolean;
+  /** Recovery information scoped to the task that was active at restart. */
+  restartRecovery?: { taskId: string; at: number; uncertainTools: string[] };
   /** Accounting written after each settled run. */
   usedTokens: number;
   costUsd: number;
@@ -137,18 +136,20 @@ export function isActiveSessionState(state: SessionState): boolean {
  * Can `subagent_continue` resume this row (#141)?
  *
  * One rule, used by the manager, the tool and every surface that labels a session, so a paused row
- * can never be offered as resumable by one reader and refused by another. `failed` is required: any
+ * can never be offered as resumable by one reader and refused by another. Any
  * later transition (a continue, a close, a prune) clears the flag or changes the state.
  */
 export function sessionIsContinuable(
   record: Pick<SessionRecord, "state" | "continuable">,
 ): boolean {
-  return record.state === "failed" && record.continuable === true;
+  return (
+    (record.state === "failed" || record.state === "interrupted") && record.continuable === true
+  );
 }
 
 /** Settled states: no further transitions expect a parked position. */
 export function isTerminalSessionState(state: SessionState): boolean {
-  return state === "done" || state === "failed" || state === "archived";
+  return state === "done" || state === "failed" || state === "interrupted" || state === "archived";
 }
 
 /**
@@ -254,7 +255,7 @@ export function summarizeSession(record: SessionRecord): string {
     .join("\n");
 }
 
-export type SubagentReportStatus = "done" | "failed";
+export type SubagentReportStatus = "done" | "failed" | "interrupted";
 
 /** One finished subagent run, queued for delivery into the main session. */
 export type SubagentReport = {

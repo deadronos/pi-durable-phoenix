@@ -840,7 +840,8 @@ export async function createPhoenixRuntime(
   });
   sessionManagerRef = sessionManager;
   sessionActivityRef = {
-    noteTool: async (conversationId, delta) => sessionManager.noteActivity(conversationId, delta),
+    noteTool: async (conversationId, delta, uncertainTool) =>
+      sessionManager.noteActivity(conversationId, delta, uncertainTool),
     noteMessage: async (conversationId) => sessionManager.noteActivity(conversationId),
   };
   const root = await harness.root(BACKGROUND_CONTEXT, {

@@ -170,6 +170,9 @@ function describeSessionPosition(session: SessionSummaryPayload): string {
     return "running (parked at turn boundary)";
   }
   // #141: a cap stop is not a failure, and the position column is where the owner looks first.
+  if (session.state === "interrupted" && session.continuable === true) {
+    return "interrupted by restart — resumable (/resume)";
+  }
   if (session.state === "failed" && session.continuable === true) {
     return "paused at turn limit — resumable (/resume)";
   }
@@ -456,6 +459,7 @@ export interface StatusSnapshot {
   toolExposure?: ToolExposure & { codemode: boolean };
   thinking?: ThinkingResolution;
   toolUsage?: string | null;
+  interruptedSessions?: number;
   backups?: { enabled: boolean; sets: number; newestAt: string | null; ageHours: number | null };
 }
 
@@ -514,6 +518,11 @@ export function formatStatusLines(input: StatusSnapshot): string[] {
         `Backups: ${String(input.backups.sets)} set(s), newest ${String(input.backups.ageHours)}h ago`,
       );
     }
+  }
+  if (input.owner && (input.interruptedSessions ?? 0) > 0) {
+    lines.push(
+      `Interrupted sessions: ${String(input.interruptedSessions)} resumable via /agents and /resume`,
+    );
   }
   return lines;
 }
@@ -580,7 +589,7 @@ export const TELEGRAM_COMMAND_GROUPS: ReadonlyArray<{
     commands: [
       ["agents", "subagent sessions, staging lease and retention"],
       ["agent", "message a running subagent session"],
-      ["resume", "resume a subagent stopped at its turn limit"],
+      ["resume", "resume an interrupted or turn-limited subagent"],
       ["memory", "list or search long-term memory"],
       ["skill", "list, search, show or invoke reusable skills"],
     ],
@@ -686,6 +695,12 @@ export function createTelegramBridge(
       thinking: runtime.thinking?.(),
       toolUsage: await runtime.toolUsage?.(),
       backups: runtime.backupStatus?.(),
+      interruptedSessions:
+        access.role === "owner"
+          ? (await runtime.sessions?.())?.filter(
+              (session) => session.state === "interrupted" && session.continuable === true,
+            ).length
+          : undefined,
     });
   }
 

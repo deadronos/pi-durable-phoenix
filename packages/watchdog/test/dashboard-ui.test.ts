@@ -1874,6 +1874,16 @@ describe("Control UI Shell Contract", () => {
     assert.match(elementText(el("sessions-list")), /Build worker/);
   });
 
+  it("keeps a snapshot containing a future session state", async () => {
+    const { view, el, streams } = sessionsViewHarness();
+    await view.setActive(true);
+    streams.at(-1)!.send("snapshot", {
+      sessions: [{ ...mainSession, title: "Future Main", state: "future-state" }, workerSession],
+    });
+    assert.match(elementText(el("sessions-list")), /Future Main.*Unknown.*Build worker/);
+    assert.equal(el("session-state").textContent, "Unknown");
+  });
+
   it("retains the last valid session data on disconnect and invalid live frames", async () => {
     const { view, el, streams, response } = sessionsViewHarness();
     await view.setActive(true);

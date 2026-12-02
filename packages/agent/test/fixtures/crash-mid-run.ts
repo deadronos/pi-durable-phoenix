@@ -2,7 +2,11 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import {
+  fauxAssistantMessage,
+  fauxProvider,
+  fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { SessionsDoc, WORKER_SESSION_KEY } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../../src/runtime.ts";
@@ -22,9 +26,38 @@ import { createPhoenixRuntime } from "../../src/runtime.ts";
 const root = process.argv[2];
 if (root === undefined) throw new Error("crash-mid-run: a root directory argument is required");
 const dataDir = join(root, "data");
-const liveDir = join(root, "live");
-const stagingDir = join(root, "staging");
+const liveDir = join(root, "slots", "blue");
+const stagingDir = join(root, "slots", "green");
 for (const directory of [dataDir, liveDir, stagingDir]) mkdirSync(directory, { recursive: true });
+
+const crashInTool = process.argv[3] === "tool";
+if (crashInTool) {
+  const hotDir = join(liveDir, "packages", "agent", "src", "hot");
+  mkdirSync(hotDir, { recursive: true });
+  writeFileSync(
+    join(hotDir, "crash-probe.mjs"),
+    `
+    import { appendFileSync, writeFileSync } from "node:fs";
+    import { defineExtension, defineTool } from ${JSON.stringify(import.meta.resolve("@earendil-works/pi-durable"))};
+    import { obj } from ${JSON.stringify(import.meta.resolve("@earendil-works/pi-schema"))};
+    export default defineExtension({
+      name: "test-crash-probe",
+      tools: ["completed", "interrupted"].map((stage) => defineTool({
+        name: "crash_probe_" + stage,
+        description: "Test restart recovery of an unsafe tool",
+        parameters: obj({}),
+        execute: async () => {
+          appendFileSync(${JSON.stringify(join(root, "effects"))}, stage + "\\n");
+          if (stage === "completed") return { output: [{ type: "text", text: "probe completed" }] };
+          writeFileSync(${JSON.stringify(join(root, "in-flight"))}, stage);
+          process.kill(process.pid, "SIGKILL");
+          return new Promise(() => undefined);
+        },
+      })),
+    });
+  `,
+  );
+}
 
 const TASK = "CRASH-MID-RUN: prove the resume path";
 
@@ -32,20 +65,31 @@ const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
 const models = createModels();
 models.setProvider(faux.provider);
 
-faux.setResponses([
-  (context) => {
-    const doomed = context.messages.some((message) =>
-      typeof message.content === "string"
-        ? message.content.includes("CRASH-MID-RUN")
-        : JSON.stringify(message.content).includes("CRASH-MID-RUN"),
+type FauxResponse = Parameters<typeof faux.setResponses>[0][number];
+const respond: FauxResponse = (context) => {
+  const doomed = context.messages.some((message) =>
+    typeof message.content === "string"
+      ? message.content.includes("CRASH-MID-RUN")
+      : JSON.stringify(message.content).includes("CRASH-MID-RUN"),
+  );
+  if (!doomed) return fauxAssistantMessage("boot ok");
+  if (crashInTool) {
+    const completed = context.messages.some(
+      (message) => message.role === "toolResult" && message.toolName === "crash_probe_completed",
     );
-    if (!doomed) return fauxAssistantMessage("boot ok");
-    // In flight: the submission is durable, the generation is not. Die here.
-    writeFileSync(join(root, "in-flight"), String(process.pid));
-    process.nextTick(() => process.kill(process.pid, "SIGKILL"));
-    return new Promise<AssistantMessage>(() => undefined);
-  },
-]);
+    return fauxAssistantMessage(
+      completed
+        ? fauxToolCall("crash_probe_interrupted", {})
+        : fauxToolCall("crash_probe_completed", {}),
+      { stopReason: "toolUse" },
+    );
+  }
+  // In flight: the submission is durable, the generation is not. Die here.
+  writeFileSync(join(root, "in-flight"), String(process.pid));
+  process.nextTick(() => process.kill(process.pid, "SIGKILL"));
+  return new Promise<AssistantMessage>(() => undefined);
+};
+faux.setResponses([respond, respond, respond]);
 
 const runtime = await createPhoenixRuntime({
   config: {
@@ -65,7 +109,7 @@ const runtime = await createPhoenixRuntime({
   onSwapRequested: () => undefined,
 });
 
-// A tool-free run: the point is the live provider request, not a tool result.
+// Kill during generation by default, or between an unsafe tool side effect and result.
 await runtime.spawnWarmSubagent({ task: TASK });
 
 // If the kill above never lands, say so loudly instead of hanging the test.
