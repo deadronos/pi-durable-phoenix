@@ -1,0 +1,213 @@
+{
+  "exports": [
+    "READ_ONLY_FORBIDDEN_TOOLS",
+    "SUBAGENT_FORBIDDEN_TOOLS",
+    "SessionManager",
+    "budgetStopReason",
+    "createSubagentTask",
+    "sessionBudgetLimits",
+    "usageTotals"
+  ],
+  "functions": [
+    "SessionManager",
+    "budgetStopReason",
+    "createSubagentTask",
+    "sessionBudgetLimits",
+    "usageTotals"
+  ],
+  "sessionManagerPrototype": [
+    {
+      "name": "alarmOnExpiredLease",
+      "arity": 2
+    },
+    {
+      "name": "auditSession",
+      "arity": 3
+    },
+    {
+      "name": "breakLease",
+      "arity": 0
+    },
+    {
+      "name": "close",
+      "arity": 1
+    },
+    {
+      "name": "constructor",
+      "arity": 1
+    },
+    {
+      "name": "continueSession",
+      "arity": 1
+    },
+    {
+      "name": "conversationFor",
+      "arity": 1
+    },
+    {
+      "name": "createChat",
+      "arity": 0
+    },
+    {
+      "name": "createWorkerConversation",
+      "arity": 6
+    },
+    {
+      "name": "ensureMain",
+      "arity": 1
+    },
+    {
+      "name": "ensureWarmWorker",
+      "arity": 0
+    },
+    {
+      "name": "get",
+      "arity": 1
+    },
+    {
+      "name": "leaseStatus",
+      "arity": 0
+    },
+    {
+      "name": "list",
+      "arity": 0
+    },
+    {
+      "name": "liveRunKeys",
+      "arity": 1
+    },
+    {
+      "name": "liveSessions",
+      "arity": 0
+    },
+    {
+      "name": "maybeCompact",
+      "arity": 1
+    },
+    {
+      "name": "normalizePhases",
+      "arity": 0
+    },
+    {
+      "name": "noteActivity",
+      "arity": 1
+    },
+    {
+      "name": "nudgeSession",
+      "arity": 3
+    },
+    {
+      "name": "pruneSessions",
+      "arity": 0
+    },
+    {
+      "name": "readAll",
+      "arity": 0
+    },
+    {
+      "name": "readInbox",
+      "arity": 2
+    },
+    {
+      "name": "reclaimSession",
+      "arity": 3
+    },
+    {
+      "name": "recoverReports",
+      "arity": 0
+    },
+    {
+      "name": "sendMessage",
+      "arity": 2
+    },
+    {
+      "name": "sessionKeyForConversation",
+      "arity": 2
+    },
+    {
+      "name": "spawn",
+      "arity": 1
+    },
+    {
+      "name": "spawnWarm",
+      "arity": 1
+    },
+    {
+      "name": "steer",
+      "arity": 3
+    },
+    {
+      "name": "supervisorPass",
+      "arity": 2
+    },
+    {
+      "name": "supervisorSettings",
+      "arity": 0
+    },
+    {
+      "name": "supervisorTick",
+      "arity": 0
+    },
+    {
+      "name": "sweepOrphanedSessions",
+      "arity": 0
+    },
+    {
+      "name": "taskStatusOf",
+      "arity": 1
+    },
+    {
+      "name": "updateState",
+      "arity": 2
+    },
+    {
+      "name": "waitForReply",
+      "arity": 3
+    }
+  ],
+  "subagentForbiddenTools": ["phoenix_request_swap", "phoenix_request_rebuild"],
+  "readOnlyForbiddenTools": ["write", "edit"],
+  "usageTotals": [
+    {
+      "tokens": 0,
+      "costUsd": 0,
+      "costKnown": true
+    },
+    {
+      "tokens": 10,
+      "costUsd": 0.5,
+      "costKnown": true
+    },
+    {
+      "tokens": 10,
+      "costUsd": 0,
+      "costKnown": false
+    },
+    {
+      "tokens": 5,
+      "costUsd": 1,
+      "costKnown": true
+    }
+  ],
+  "sessionBudgetLimits": [
+    {
+      "tokens": 1,
+      "usd": 2
+    },
+    {
+      "tokens": 3,
+      "usd": 2
+    },
+    {
+      "tokens": 1,
+      "usd": 4
+    }
+  ],
+  "budgetStopReason": [
+    null,
+    "token budget exhausted (100/100)",
+    "USD budget exhausted ($2.0000/$2)",
+    null,
+    null
+  ]
+}
