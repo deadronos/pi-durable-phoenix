@@ -4,7 +4,7 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
 
 ## Workspace Packages
 
-- `packages/core` (`@pi-phoenix/core`) — shared message-content readers (`content.ts`: `textOf`/`thinkingOf`, one place for the `thinking`/`redacted` shape), bounded HTTP byte collection (`bounded-bytes.ts`; callers retain their own headers, limits, parsing, and status policy), shared config (`phoenix.config.json`, validated by a closed-set schema whose rejections the dashboard's PUT repeats so the editor cannot store what the agent would discard), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers (`writeFileAtomic`/`writeJsonAtomic`: temp file in the target's directory, `randomUUID` name, `wx` create, cleaned up after failed writes and renames; watchdog reuses these through the node-only entry point, while the standalone host broker keeps its own equivalent writer), SQLite FTS5 memory, audit/backup utilities, deploy drift reporting (`deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
+- `packages/core` (`@pi-phoenix/core`) — shared message-content readers (`content.ts`: `textOf`/`thinkingOf`, one place for the `thinking`/`redacted` shape), bounded HTTP byte collection (`bounded-bytes.ts`; callers retain their own headers, limits, parsing, and status policy), shared config (`phoenix.config.json`, validated by a closed-set schema whose rejections the dashboard's PUT repeats so the editor cannot store what the agent would discard), RBAC roles, persona manager, IPC path helpers, atomic JSON helpers (`writeFileAtomic`/`writeJsonAtomic`: temp file in the target's directory, `randomUUID` name, `wx` create, cleaned up after failed writes and renames; watchdog reuses these through the node-only entry point, while the standalone host broker keeps its own equivalent writer), SQLite FTS5 memory, audit utilities, backup storage (`backups/index.ts`, re-exported by the stable `backups.ts` facade), deploy drift reporting (`deploy/{tree,git,report,format}.ts`, re-exported by `deploy-report.ts`), and secret redaction (`redact.ts`: known token formats, URL credentials, `Bearer` headers, PEM blocks, assignment-shaped secrets).
 - `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter. `TELEGRAM_COMMAND_GROUPS` is the single command table for `/help` and the ☰ menu, and a test compares it with `README.md`'s hand-written list (#121); `/start` and `/status` render the same facts through `formatStatusLines()`. Also inline approval buttons, one error wrapper that replies with a redacted message (`replyRedacted` covers the inline `catch` paths, including the `/compact` result), and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
 - `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), the Phoenix tools and the `beforeTool` gate in `src/tools/`, the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
   `src/sessions.ts` is now the composition root: `sessions/subagent-task.ts` runs one worker
@@ -40,7 +40,7 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 - Each seeded slot is a self-contained pnpm workspace containing:
   - `package.json` (private root with dev toolchain `@types/node`, `oxfmt`, `oxlint`, `typescript`, plus a `docs:check` script)
   - `pnpm-workspace.yaml`, `tsconfig.base.json`, `.oxlintrc.json`, `.oxfmtrc.json`, `.seeded`
-  - `packages/{core,channel-telegram,agent}` (`src/`, `package.json`, `tsconfig.json`)
+  - `packages/{core,channel-telegram,agent}` (`src/` including nested feature modules, `package.json`, `tsconfig.json`)
   - `AGENTS.md`, `docs/` and `scripts/` — the progressive-disclosure docs and drift check, copied so the agent editing a slot can read the guidance it is expected to maintain and run `pnpm docs:check` there (#22)
 - Self-edits target the **inactive staging slot**; `phoenix_preflight` runs `pnpm -r typecheck`, `pnpm exec oxlint packages`, and `pnpm exec oxfmt --check packages` before `phoenix_request_swap`.
 - A candidate that fails before its first healthy heartbeat rolls back to `lastKnownGoodSlot` and writes `rollback-notice.json`. A stale heartbeat from an established slot triggers a restart. Readiness requires a fresh heartbeat from the live child in the current slot and generation.
@@ -627,7 +627,7 @@ watchdog's import boundary.
 ### Backups run off the event loop (#116)
 
 `createBackupSetAsync()` runs the same `createBackupSet()` body — `VACUUM INTO`, `integrity_check`,
-retention — on a `node:worker_threads` worker (`backup-worker.ts`), because a 43 MB `agent.sqlite`
+retention — on a `node:worker_threads` worker (`backups/worker.ts`), because a 43 MB `agent.sqlite`
 copy plus its integrity check blocked timers, heartbeats and HTTP handlers for the whole duration.
 The worker calls the identical function, so the set semantics above hold by construction rather than
 by a second implementation that can drift. The agent's scheduled and `/backup` paths use it; the

@@ -131,7 +131,10 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
         });
 
       // An unrelated learning edit must not mask deploy drift.
-      const unrelated = run(["Dockerfile", "docs/agents/learnings/toolchain.md"]);
+      const unrelated = run([
+        "packages/core/src/deploy/git.ts",
+        "docs/agents/learnings/toolchain.md",
+      ]);
       assert.ok(
         unrelated.warnings.some((w) => w.includes("Doc-drift check (deploy / runtime)")),
         "toolchain learnings touched, deploy drift still reported",
