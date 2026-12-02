@@ -57,7 +57,8 @@ describe("watchdog audit log tail read and byte bound (#118)", () => {
 
       // Whatever byte the 256 KiB window starts at, every returned event must be complete JSON —
       // the pre-#118 implementation read the whole file, so this only breaks if the fragment guard
-      // is missing.
+      // is missing. Note this is a sanity check, not a guard test: a truncated fragment fails
+      // `JSON.parse` and is skipped either way. The test below is the one that can distinguish.
       const events = readWatchdogAudit(dir, 2000);
       assert.ok(events.length > 0);
       for (const entry of events) {
