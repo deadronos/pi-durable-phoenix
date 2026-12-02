@@ -347,3 +347,76 @@ describe("config strictness (#123)", () => {
     }
   });
 });
+
+describe("decision model config (#135)", () => {
+  it("accepts a confidence threshold within 0..1 and rejects anything outside", () => {
+    const base = buildDefaults();
+    for (const value of [0, 0.6, 1]) {
+      const result = validatePhoenixConfig({
+        ...base,
+        decisionModel: {
+          enabled: false,
+          provider: "kev",
+          providers: { kev: { baseUrl: "http://host.docker.internal:8009", model: "kev-latest" } },
+          confidenceThreshold: value,
+        },
+      });
+      assert.equal(
+        result.ok,
+        true,
+        `${String(value)}: ${result.ok ? "" : result.errors.join("; ")}`,
+      );
+      if (result.ok) assert.equal(result.value.decisionModel?.confidenceThreshold, value);
+    }
+    for (const value of [-0.1, 1.5]) {
+      const result = validatePhoenixConfig({
+        ...base,
+        decisionModel: { enabled: false, provider: "kev", confidenceThreshold: value },
+      });
+      assert.equal(result.ok, false, `${String(value)} must be rejected`);
+      assert.match(result.ok ? "" : result.errors.join("; "), /confidenceThreshold/);
+    }
+  });
+
+  it("leaves an absent section undefined, which the consumer reads as disabled", () => {
+    // #154's contract: no defaults are merged into `decisionModel`, so the single gate that matters
+    // is `config?.enabled !== true`. Pin both halves so a future default cannot silently enable it.
+    const t = tempConfigDir();
+    try {
+      const store = new PhoenixConfigStore({
+        dataDir: t.dataDir,
+        workspaceDir: join(t.dir, "workspace"),
+        allowedTelegramUserId: 0,
+        provider: "test",
+        modelId: "test-model",
+      } as Parameters<typeof createDefaultPhoenixConfig>[0]);
+      const defaults = buildDefaults();
+      writeFileSync(
+        store.configPath,
+        `${JSON.stringify(
+          {
+            version: 1,
+            model: defaults.model,
+            harness: defaults.harness,
+            tools: defaults.tools,
+            roles: defaults.roles,
+            personas: defaults.personas,
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      const loaded = store.get();
+      assert.equal(loaded.decisionModel, undefined);
+      // Re-read through a widened view: the assertion above narrows the property to `undefined`.
+      const consumerView = loaded as {
+        decisionModel?: { enabled?: boolean; confidenceThreshold?: number };
+      };
+      assert.notEqual(consumerView.decisionModel?.enabled, true);
+      assert.equal(consumerView.decisionModel?.confidenceThreshold ?? 0, 0, "gate off by default");
+    } finally {
+      t.cleanup();
+    }
+  });
+});

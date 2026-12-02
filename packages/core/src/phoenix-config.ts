@@ -135,6 +135,8 @@ export const PhoenixConfigSchema = obj({
       enabled: bool(),
       provider: str({ minLength: 1, maxLength: 64, pattern: "^[a-zA-Z0-9_-]+$" }),
       timeoutMs: opt(int({ minimum: 1, maximum: 2000 })),
+      // Below this confidence the caller's fallback wins; 0 (or absent) disables the gate (#135).
+      confidenceThreshold: opt(num({ minimum: 0, maximum: 1 })),
       providers: opt(
         map(
           obj({

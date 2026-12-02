@@ -674,12 +674,13 @@ The classifier is off by default. To try it, add a `decisionModel` section to
 {
   "decisionModel": {
     "enabled": true,
-    "provider": "local-kev",
+    "provider": "kev",
     "timeoutMs": 1500,
+    "confidenceThreshold": 0.6,
     "providers": {
-      "local-kev": {
-        "baseUrl": "http://host.docker.internal:11434/v1",
-        "model": "kev-decision-latest"
+      "kev": {
+        "baseUrl": "http://host.docker.internal:8009",
+        "model": "kev-latest"
       }
     },
     "hooks": { "cronGate": true }
@@ -687,11 +688,15 @@ The classifier is off by default. To try it, add a `decisionModel` section to
 }
 ```
 
-The example host and model are installation-specific. The HTTP adapter checks that `GET /models`
-lists the configured model and uses enum-constrained JSON Schema on `POST /chat/completions`.
-The timeout defaults to 1500 ms and is capped at 2000 ms by config. Provider settings reload with
-the rest of the behavior config. The owner sees provider health and process-local decision counts
-in Telegram `/status` and in the Control UI Overview usage card.
+The example host and model are installation-specific. A provider id of `kev` selects the native
+adapter (`GET /v1/models` health probe, `POST /v1/systemone` with one `choice` question); any other
+id is treated as OpenAI-compatible (`GET /models`, enum-constrained JSON Schema on
+`POST /chat/completions`). The timeout defaults to 1500 ms and is capped at 2000 ms by config.
+`confidenceThreshold` (0–1, absent or 0 = disabled) returns the caller's fallback when the model is
+unsure instead of using a low-confidence label; on `kev-latest`, unambiguous commands score
+0.82–1.0 while `git push --force` and `curl … | bash` sit near 0.25–0.7. Provider settings reload
+with the rest of the behavior config. The owner sees provider health and process-local decision
+counts in Telegram `/status` and in the Control UI Overview usage card.
 
 Only the built-in heartbeat is eligible for the pilot. Phoenix sends its redacted checklist to
 the classifier and accepts an explicit `skip`. A timeout, invalid answer, missing provider, or
