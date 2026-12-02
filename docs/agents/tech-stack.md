@@ -3,9 +3,9 @@
 - **Runtime:** Node.js `>= 22.19` (Docker image uses `node:24-trixie`). Runs TypeScript directly via Node's native type-stripping — **no build/transpile step**.
 - **Storage:** Built-in `node:sqlite` (SQLite with FTS5 and online `VACUUM INTO` backups). No native SQLite npm addons.
 - **Package Manager:** `pnpm` workspace (`pnpm-workspace.yaml`, currently `12.25.1` in CI/Docker).
-- **Typechecking:** TypeScript 7 (`typescript@^7.0.2`) with `tsc --noEmit` across all workspace packages (`pnpm -r typecheck`).
+- **Typechecking:** TypeScript 7 (`typescript@^7.0.2`) with `tsc --noEmit` across all workspace packages (`pnpm -r typecheck`), plus a root `tsconfig.json` (`typecheck:root`) that typechecks `deploy/*.ts` and `scripts/*.ts` — no workspace tsconfig reached those before (#123). `pnpm typecheck` runs both.
 - **Linting & Formatting:**
-  - `oxlint` (`.oxlintrc.json`) — plugins `typescript`, `unicorn`, `oxc`, `import`; `correctness: error`, `suspicious: warn`.
+  - `oxlint` (`.oxlintrc.json`) — plugins `typescript`, `unicorn`, `oxc`, `import`; `correctness: error`, `suspicious: warn`. `pnpm lint` passes `--deny-warnings`, so a new warning fails CI exactly like an error; fix the code, do not add a disable comment.
   - `oxfmt` (`.oxfmtrc.json`) — double quotes, semicolons, `printWidth: 100`.
   - Both configs **must** keep recursive ignores (`**/node_modules/**`, `**/dist/**`, `**/.git/**`) so workspace-layout slots do not lint/format nested package `node_modules`.
 - **Testing:** Built-in `node:test` + `node:assert/strict` (`node --test packages/*/test/*.test.ts`).

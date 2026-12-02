@@ -207,7 +207,7 @@ so the owner can watch or take over. Everything is lazy: nothing starts until `d
 | Input      | `xdotool`                                                                 | Click/type/key/scroll work; **drag does not** (see #78)                                                                                                                |
 | Screenshot | `scrot` → PNG                                                             | ~1.4k image tokens at 1280x800; cost is iteration count, not pixels                                                                                                    |
 | Remote     | `x11vnc` with `-rfbauth`                                                  | Never unauthenticated; password file is generated on first start                                                                                                       |
-| Browser    | `chromium` with a persistent profile                                      | `--no-sandbox` is required (no user namespaces in this container)                                                                                                      |
+| Browser    | `chromium` with a persistent profile                                      | `--no-sandbox` is required (no user namespaces in this container) and `--disable-dev-shm-usage` follows from the 64 MB `/dev/shm` — both load-bearing                  |
 
 The panel layout and its launchers are seeded **once** on first start, through **`xfconf-query`** —
 the API the panel's own preferences dialog uses — and an existing layout is never overwritten:
@@ -367,6 +367,12 @@ Both live outside `packages/agent`, so a **swap is not enough**; the path is:
 
 Volumes survive a rebuild, so the browser profile and the VNC password persist across it. Slots
 survive too: the rebuilt image changes `/app`, not the live slot, so agent code still arrives by swap.
+
+Two rebuild failures worth knowing before you hit them (#78): the `Dockerfile` must create
+`/home/phoenix/desktop` **after** `useradd phoenix` (a `chown -R phoenix:phoenix` before the user
+exists dies with `chown: invalid user`), and publishing `127.0.0.1:5900` fails with
+`bind: address already in use` on macOS because launchd owns 5900 for Screen Sharing — which is why
+the compose mapping is host `5901` → container `5900`.
 
 ## What Slot Preflight Covers (#63)
 
@@ -567,7 +573,11 @@ mind:
 - `bind9-dnsutils` (`dig`/`host`) — provider/DNS failures. Debian 13 dropped the `dnsutils` metapackage.
 - `zip` (only `unzip` existed), `nano` (no editor at all), `tree`, `pv`, `ncdu`, `zstd`, `fd-find`, `moreutils`, `yq`.
 
-Deliberately excluded, with the reasoning recorded in the file itself: chromium+Playwright (672 MB — verify dashboard/SSE auth with `curl -N -H 'Cookie: …'` instead), `shellcheck` (CI's job), `htop`/`vim-tiny`/`python3-pip`/`git-delta` (redundant), `restic` (backup strategy is a separate decision).
+Deliberately excluded, with the reasoning recorded in the file itself: **Playwright's bundled browser
+download** (672 MB — `chromium` itself ships for the desktop, so drive the installed browser over CDP;
+verify dashboard/SSE auth with `curl -N -H 'Cookie: …'` instead), `shellcheck` (CI's job — it runs
+there on `deploy/*.sh`), `htop`/`vim-tiny`/`python3-pip`/`git-delta` (redundant), `restic` (backup
+strategy is a separate decision).
 
 Debian's `yq` is the jq-syntax wrapper (3.4.3), **not** mikefarah's Go `yq` — dot paths read the same, operators do not.
 
