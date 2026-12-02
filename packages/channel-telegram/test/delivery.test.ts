@@ -378,6 +378,68 @@ test("prunes completed receipts past the retention window and keeps the rest", (
 test("the pending index is partial so the 1s poll never scans completed receipts", () => {
   const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-index-"));
   const file = join(dir, "telegram.sqlite");
+  let queue = new TelegramDeliveryQueue(file);
+  try {
+    const readIndex = (): { sql: string; rootpage: number } | undefined => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return db
+          .prepare("SELECT sql, rootpage FROM sqlite_master WHERE type = 'index' AND name = ?")
+          .get("telegram_delivery_pending") as { sql: string; rootpage: number } | undefined;
+      } finally {
+        db.close();
+      }
+    };
+    // `schema_version` only moves on an actual schema change, so an equal value proves the reopen did
+    // not drop and recreate the index.
+    const readSchemaVersion = (): number => {
+      const db = new DatabaseSync(file, { readOnly: true });
+      try {
+        return (db.prepare("PRAGMA schema_version").get() as { schema_version: number })
+          .schema_version;
+      } finally {
+        db.close();
+      }
+    };
+    const first = readIndex();
+    assert.ok(first !== undefined, "the pending index exists");
+    assert.match(first.sql, /WHERE done = 0/);
+    const schemaVersion = readSchemaVersion();
+
+    // #116 (P2): reopening must not drop and rebuild an index that is already right.
+    queue.close();
+    queue = new TelegramDeliveryQueue(file);
+    assert.equal(readIndex()?.rootpage, first.rootpage, "the index is still there");
+    assert.equal(readSchemaVersion(), schemaVersion, "and it was not rebuilt");
+  } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// #116 (P2): a database written before this PR carries the whole-table index. `IF NOT EXISTS` cannot
+// change a definition, so that shape is the one case that must be rebuilt.
+test("rebuilds a legacy whole-table pending index instead of trusting it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-legacy-index-"));
+  const file = join(dir, "telegram.sqlite");
+  const legacy = new DatabaseSync(file);
+  try {
+    legacy.exec(`
+      CREATE TABLE telegram_delivery (
+        id TEXT PRIMARY KEY,
+        chat_id INTEGER NOT NULL,
+        input TEXT,
+        chunks TEXT,
+        next_chunk INTEGER NOT NULL DEFAULT 0,
+        progress_id INTEGER,
+        done INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX telegram_delivery_pending ON telegram_delivery(done);
+    `);
+  } finally {
+    legacy.close();
+  }
+
   const queue = new TelegramDeliveryQueue(file);
   try {
     const db = new DatabaseSync(file, { readOnly: true });
@@ -385,8 +447,7 @@ test("the pending index is partial so the 1s poll never scans completed receipts
       const row = db
         .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
         .get("telegram_delivery_pending") as { sql: string } | undefined;
-      assert.ok(row !== undefined, "the pending index exists");
-      assert.match(row.sql, /WHERE done = 0/);
+      assert.match(row?.sql ?? "", /WHERE done = 0/);
     } finally {
       db.close();
     }

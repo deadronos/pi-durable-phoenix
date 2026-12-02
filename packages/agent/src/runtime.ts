@@ -968,7 +968,13 @@ export async function createPhoenixRuntime(
     return primary;
   };
 
+  // A copy set can take longer than the 60 s tick, and the gate below reads the sets *on disk* — a
+  // set only appears there when the worker has finished (#116). Without this flag a slow volume
+  // starts a second worker under a new stamp: two concurrent `VACUUM INTO`s and two retention passes.
+  let backupInFlight = false;
+
   const maybeRunScheduledBackup = async (): Promise<void> => {
+    if (backupInFlight) return;
     // Section defaults are merged at config load (#57), so `enabled` is present and defaults to true.
     const cfg = configStore.get().backups;
     if (!cfg.enabled || !existsSync(ipc.sqlitePath)) {
@@ -978,7 +984,12 @@ export async function createPhoenixRuntime(
     const intervalMs = cfg.intervalHours * 3_600_000;
     const latestMs = existing[0] ? Date.parse(existing[0].createdAt) : 0;
     if (Date.now() - latestMs >= intervalMs) {
-      await createBackupNow();
+      backupInFlight = true;
+      try {
+        await createBackupNow();
+      } finally {
+        backupInFlight = false;
+      }
     }
   };
 

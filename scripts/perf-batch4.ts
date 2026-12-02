@@ -10,21 +10,15 @@
  * Method: every probe is deterministic work (fixed input sizes, no network), repeated `repeat`
  * times; a probe reports the **median** wall time and, where the point is a stall, the **worst
  * event-loop lag** observed by a 5 ms interval timer. Backups run against a *copy* in a temp dir —
- * never `/app/runtime/data`.
+ * never `/app/runtime/data` — and only a database named explicitly in `PHOENIX_PERF_DB` is read at
+ * all (via `VACUUM INTO`, so a live WAL database is read consistently rather than torn); otherwise
+ * the probe builds a synthetic 60k-row one.
  *
  * A probe whose API does not exist in this checkout prints `n/a` and keeps going, so the same script
  * measures the pre-fix tree.
  */
 import { execFile } from "node:child_process";
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -300,9 +294,17 @@ async function probeEsm(): Promise<void> {
     const heapAfterKeyed = process.memoryUsage().heapUsed;
 
     record("esm.dateLoads", 50, `${String(datedLoads)} module evaluations for 50 imports`);
-    record("esm.dateHeap", (heapAfterDated - heapBefore) / (1024 * 1024), "MiB growth");
+    record(
+      "esm.dateHeap",
+      (heapAfterDated - heapBefore) / (1024 * 1024),
+      "MiB, heapUsed delta without a forced GC — indicative only",
+    );
     record("esm.revisionLoads", 50, `${String(keyedLoads - datedLoads)} extra evaluations for 50`);
-    record("esm.revisionHeap", (heapAfterKeyed - heapAfterDated) / (1024 * 1024), "MiB growth");
+    record(
+      "esm.revisionHeap",
+      (heapAfterKeyed - heapAfterDated) / (1024 * 1024),
+      "MiB, heapUsed delta without a forced GC — indicative only",
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -311,12 +313,19 @@ async function probeEsm(): Promise<void> {
 async function probeBackup(): Promise<void> {
   const core = await import("../packages/core/src/index.ts");
   const dir = tempDir("phoenix-perf-backup-");
-  const sourceDb = process.env.PHOENIX_PERF_DB ?? "/app/runtime/data/agent.sqlite";
+  // No default path: reading production data is an explicit choice (#138 review). `copyFileSync` of a
+  // live WAL database misses `-wal`, so it silently measured a torn snapshot whose size depended on
+  // whatever production held that day; `VACUUM INTO` reads a consistent database.
+  const sourceDb = (process.env.PHOENIX_PERF_DB ?? "").trim();
   try {
     const workDb = join(dir, "agent.sqlite");
-    if (existsSync(sourceDb)) {
-      // Read-only copy of the live file; SQLite's own files are never touched by the probes.
-      copyFileSync(sourceDb, workDb);
+    if (sourceDb !== "") {
+      const source = new DatabaseSync(sourceDb, { readOnly: true });
+      try {
+        source.exec(`VACUUM INTO '${workDb.replaceAll("'", "''")}'`);
+      } finally {
+        source.close();
+      }
     } else {
       makeDb(workDb, 60_000);
     }

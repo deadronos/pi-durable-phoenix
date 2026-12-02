@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -111,6 +111,62 @@ describe("memory index (#116)", () => {
       rmSync(daily);
       f.manager.syncIndex();
       assert.equal(f.manager.search("alpha").length, 0);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116 (P2): keying on mtime alone misses a rewrite that preserved the timestamp — `cp -p`, a
+  // restore with preserved mtimes, a coarse-timestamp filesystem. The size catches it.
+  it("notices a rewrite that kept the mtime because the size changed", () => {
+    const f = fixture();
+    try {
+      const daily = join(f.memoryDir, "2026-12-06.md");
+      writeFileSync(daily, "# Daily\n\nold body.\n", "utf8");
+      f.manager.syncIndex();
+      const original = statSync(daily);
+
+      writeFileSync(daily, "# Daily\n\na replacement body, longer than before.\n", "utf8");
+      utimesSync(daily, original.atimeMs / 1000, original.mtimeMs / 1000);
+      const restored = statSync(daily);
+      assert.equal(restored.mtimeMs, original.mtimeMs, "the premise: the mtime did not move");
+      assert.notEqual(restored.size, original.size, "the premise: the size did");
+
+      f.manager.syncIndex();
+      assert.equal(f.manager.search("replacement").length, 1, "the new body is indexed");
+      assert.equal(f.manager.search("old").length, 0, "the old body is gone from the index");
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116 (P2): the map is loaded once. If another connection rewrites the index — a restored
+  // `memory.sqlite`, a second writer — the map must be reloaded, not trusted.
+  it("reloads the indexed map after another connection changed the database", () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.memoryDir, "2026-12-07.md"), "# Daily\n\ngamma entry.\n", "utf8");
+      f.manager.syncIndex();
+      assert.equal(f.manager.search("gamma").length, 1);
+
+      // A second connection throws the whole index away.
+      const other = new DatabaseSync(f.manager.dbPath);
+      try {
+        other.exec("DELETE FROM memory_fts; DELETE FROM memory_files;");
+      } finally {
+        other.close();
+      }
+
+      // `PRAGMA data_version` changed, so the map is discarded and the index rebuilt from disk. A
+      // stale map would skip every file and answer 0 here, forever.
+      assert.equal(f.manager.search("gamma").length, 1);
+      const rows = new DatabaseSync(f.manager.dbPath, { readOnly: true });
+      try {
+        const count = rows.prepare("SELECT count(*) AS n FROM memory_files").get() as { n: number };
+        assert.equal(count.n, 2, "MEMORY.md and the daily file");
+      } finally {
+        rows.close();
+      }
     } finally {
       f.cleanup();
     }

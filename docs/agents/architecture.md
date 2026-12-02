@@ -763,10 +763,12 @@ discovered tools into the Durable registry.
 `packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:
 
 - Normal scans skip unchanged files. The shared extension loader keys each import by
-  `mtimeMs:size` (`fileModuleRevision()`), so an unchanged skill or plugin resolves to the module
-  Node already holds instead of allocating a new graph that ESM can never unload, while a rewritten
-  file — even one rewritten within the same millisecond — gets a new key and therefore fresh code.
-  An explicit force still imports under a fresh revision.
+  `mtimeNs:size` (`fileModuleRevision()`, `statSync(..., { bigint: true })`), so an unchanged skill or
+  plugin resolves to the module Node already holds instead of allocating a new graph that ESM can
+  never unload, while a rewritten file gets a new key and therefore fresh code. Nanosecond resolution
+  covers a rewrite within the same millisecond; on a coarse-timestamp filesystem (1 s FAT/exFAT, some
+  network mounts) only a size change is visible, so a same-size edit there needs an explicit force
+  (an explicit revision, or `/plugins reload`).
 - The registry replaces extensions under the same name. When an extension is renamed successfully,
   the loader retires the previous registration.
 - Failures are isolated: a module that throws or exports no `Extension` keeps the **previous version serving** and is reported in `phoenix_status` → `hotZone.errors`. Deleted files are uninstalled.
@@ -783,6 +785,8 @@ Skills are distinct from both tools and plugins:
 - A **skill** is a searchable, parameterized procedure stored at `<workspace>/skills/<name>/SKILL.md`, with an optional typed `skill.ts` entrypoint loaded only when invoked.
 
 `skill_list`, `skill_search`, `skill_show`, `skill_invoke`, and `skill_drafts` expose the registry to the agent; `/skill` provides the corresponding Telegram surface. Skill files are discovered without importing executable code. Prose skills substitute `{{parameter}}` placeholders; typed entrypoints export a function or an object with `invoke()`.
+
+An executable `skill.ts` is imported under its file revision (`mtimeNs:size`), so **an unchanged entrypoint resolves to the cached module**: module-level state (`let`, a memo, a `const startedAt`, a config read at module scope) persists across `skill_invoke` calls and is initialised once per process, not once per invocation. That is the fix for the module-graph leak (#117), but it is a real contract change for user code: keep module state out of skills, or key it on the invocation.
 
 Use counts and last-used timestamps, plus pending draft metadata, live in the Pi Durable session-scoped `SkillsDoc`. Published invocation is owner-only when it can execute a `skill.ts`; list/search/show remain readable. Captured workflows are written atomically under `skills/.drafts/<id>/` and are never published automatically. A qualifying owner turn needs at least three distinct tools, a failure followed by later success, and an explicit verification in the final answer. Drafts persist only tool names, argument structure, and recovery evidence: raw argument values and tool-result text are omitted before filesystem writes. `/skill approve` is the only promotion path.
 

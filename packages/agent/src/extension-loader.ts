@@ -11,19 +11,23 @@ export function isExtensionModule(fileName: string): boolean {
 }
 
 /**
- * Cache key for one version of a module file: `mtimeMs:size` (#117).
+ * Cache key for one version of a module file: `mtimeNs:size` (#117).
  *
  * ESM cannot unload a module, so every distinct import URL keeps its whole module graph alive
  * forever. Keying the URL by "when this file was last written" means an unchanged skill or plugin
  * re-imports to the *cached* module instead of allocating a new one, while a rewritten file still
- * gets fresh code. `mtimeMs` alone is not enough: two writes inside the same millisecond, or a
- * filesystem with coarse timestamps, would collide. Size catches the common case, and a caller that
- * truly needs a forced reload can pass its own revision (`loadExtension(path, { revision })`).
+ * gets fresh code. Nanoseconds rather than milliseconds removes the same-millisecond class
+ * outright — ext4/overlayfs/APFS report them, and `bigint: true` keeps the value exact.
+ *
+ * Size stays in the key because a filesystem with coarse timestamps (1 s FAT/exFAT, some network
+ * mounts) reports the same mtime for two writes: there only a size change is visible, and a
+ * same-size edit still needs an explicit revision (`loadExtension(path, { revision })`, which
+ * `/plugins reload` uses).
  */
 export function fileModuleRevision(filePath: string): string | undefined {
   try {
-    const stat = statSync(filePath);
-    return `${String(stat.mtimeMs)}:${String(stat.size)}`;
+    const stat = statSync(filePath, { bigint: true });
+    return `${String(stat.mtimeNs)}:${String(stat.size)}`;
   } catch {
     return undefined;
   }

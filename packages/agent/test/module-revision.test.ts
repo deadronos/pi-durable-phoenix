@@ -51,9 +51,29 @@ describe("ESM revisions (#117)", () => {
       utimesSync(file, 1_000, 1_000);
       const second = fileModuleRevision(file);
       assert.ok(second !== undefined);
-      assert.equal(second.split(":")[0], first.split(":")[0], "mtimeMs is identical");
-      assert.notEqual(second, first, "same mtimeMs, different size: still a new revision");
-      assert.match(first, /^\d+(?:\.\d+)?:\d+$/, "revision is `mtimeMs:size`");
+      assert.equal(second.split(":")[0], first.split(":")[0], "the timestamp is identical");
+      assert.notEqual(second, first, "same timestamp, different size: still a new revision");
+      assert.match(first, /^\d+:\d+$/, "revision is `mtimeNs:size`");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #117 (P2): millisecond keys missed a same-size rewrite inside one millisecond — and the prose
+  // claimed they did not. Two same-length writes now differ by nanosecond timestamp alone.
+  it("changes the cache key for a same-size rewrite", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-revision-size-"));
+    try {
+      const file = join(dir, "module.ts");
+      writeFileSync(file, "export const v = 1;\n");
+      const first = fileModuleRevision(file);
+      writeFileSync(file, "export const v = 2;\n");
+      const second = fileModuleRevision(file);
+      const [firstTime = "", firstSize = ""] = (first ?? "").split(":");
+      const [secondTime = "", secondSize = ""] = (second ?? "").split(":");
+      assert.equal(firstSize, secondSize, "the premise: same byte length");
+      assert.notEqual(firstTime, secondTime, "the nanosecond timestamp still moved");
+      assert.notEqual(second, first, "a same-size rewrite is a new revision");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

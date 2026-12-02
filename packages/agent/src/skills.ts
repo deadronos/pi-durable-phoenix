@@ -335,7 +335,7 @@ export class SkillManager {
     } else {
       // #117: keyed by the module's own revision instead of `Date.now()`. A fresh URL per call meant
       // every invocation of an unchanged skill allocated another module graph that ESM can never
-      // unload; `mtimeMs:size` gives a new URL exactly when the file changed.
+      // unload; `mtimeNs:size` gives a new URL exactly when the file changed.
       const moduleUrl = pathToFileURL(entrypointPath);
       moduleUrl.searchParams.set("v", fileModuleRevision(entrypointPath) ?? String(Date.now()));
       const loaded = (await import(moduleUrl.href)) as {

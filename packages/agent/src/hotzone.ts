@@ -24,7 +24,7 @@ export interface HotZoneOptions {
 interface InstalledHotModule {
   id: string;
   name: string;
-  /** `mtimeMs:size` of the file this version was imported from (#117). */
+  /** `mtimeNs:size` of the file this version was imported from (#117). */
   revision: string;
   extension: Extension;
 }

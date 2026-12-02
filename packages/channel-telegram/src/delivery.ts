@@ -88,8 +88,11 @@ export class TelegramDeliveryQueue {
    * Two schema upgrades for databases written by an older agent (#116):
    * - `completed_at`, without which a receipt cannot be aged at all;
    * - the pending index becomes partial (`WHERE done = 0`), so the 1 s poll scans the backlog
-   *   instead of every receipt ever written. `IF NOT EXISTS` cannot change an existing index, so
-   *   the old one is dropped first; both statements are cheap and idempotent.
+   *   instead of every receipt ever written. `IF NOT EXISTS` cannot change an existing index, so an
+   *   index with the old whole-table definition is dropped and rebuilt — but only then: this runs on
+   *   every open, and a rebuild scans the whole table (the very table this PR bounds) before the bot
+   *   answers anything. Two overlapping processes (blue/green swap, `--watch`) can also drop it while
+   *   the other polls.
    */
   private migrate(): void {
     const columns = this.db.prepare("PRAGMA table_info(telegram_delivery)").all() as {
@@ -98,10 +101,19 @@ export class TelegramDeliveryQueue {
     if (!columns.some((column) => column.name === "completed_at")) {
       this.db.exec("ALTER TABLE telegram_delivery ADD COLUMN completed_at INTEGER");
     }
-    this.db.exec(`
-      DROP INDEX IF EXISTS telegram_delivery_pending;
-      CREATE INDEX IF NOT EXISTS telegram_delivery_pending ON telegram_delivery(done) WHERE done = 0;
-    `);
+    const existing = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?")
+      .get("telegram_delivery_pending") as { sql: string | null } | undefined;
+    const isPartial =
+      existing?.sql !== null &&
+      existing?.sql !== undefined &&
+      /where\s+done\s*=\s*0/i.test(existing.sql);
+    if (!isPartial) {
+      this.db.exec(`
+        DROP INDEX IF EXISTS telegram_delivery_pending;
+        CREATE INDEX IF NOT EXISTS telegram_delivery_pending ON telegram_delivery(done) WHERE done = 0;
+      `);
+    }
   }
 
   enqueueInput(input: TelegramInput): void {
