@@ -189,8 +189,12 @@ export const PhoenixConfigSchema = obj({
     obj({
       liveProgress: bool(),
       progressThrottleMs: int({ minimum: 500, maximum: 30_000 }),
-      /** Reasoning display: "off" (default), "live" (tail in the progress line) or "final" (appended to the answer). */
-      showThinking: opt(str()),
+      /**
+       * Reasoning display: "off" (default), "live" (tail in the progress line) or "final"
+       * (appended to the answer). A closed set, because a typo used to pass validation and then
+       * silently behave like "off" (#123).
+       */
+      showThinking: opt(oneOf(["off", "live", "final"])),
     }),
   ),
   sessions: opt(
@@ -429,13 +433,36 @@ export function validatePhoenixConfig(
   raw: unknown,
 ): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
   const result = phoenixConfigValidator.validate(raw);
-  if (result.ok) {
-    return { ok: true, value: result.value };
+  if (!result.ok) {
+    return {
+      ok: false,
+      errors: result.errors.map((err) => `${err.path || "<root>"}: ${err.message}`),
+    };
   }
-  return {
-    ok: false,
-    errors: result.errors.map((err) => `${err.path || "<root>"}: ${err.message}`),
-  };
+  const crossFieldErrors = crossFieldErrorsOf(result.value);
+  if (crossFieldErrors.length > 0) {
+    return { ok: false, errors: crossFieldErrors };
+  }
+  return { ok: true, value: result.value };
+}
+
+/**
+ * Constraints a per-node schema cannot express.
+ *
+ * `hardAfter < softAfter` is the one that bit us: `resolveLoopGuardConfig` silently floors
+ * `hardAfter` at `softAfter`, so a contradictory file looked accepted while quietly ignoring half
+ * of what the owner wrote (#123). Naming it is cheaper than debugging it.
+ */
+function crossFieldErrorsOf(cfg: PhoenixBehaviorConfig): string[] {
+  const errors: string[] = [];
+  const softAfter = cfg.tools?.loopGuard?.softAfter;
+  const hardAfter = cfg.tools?.loopGuard?.hardAfter;
+  if (softAfter !== undefined && hardAfter !== undefined && hardAfter < softAfter) {
+    errors.push(
+      `tools.loopGuard.hardAfter: ${String(hardAfter)} is below tools.loopGuard.softAfter: ${String(softAfter)}; the hard block must not fire before the soft nudge`,
+    );
+  }
+  return errors;
 }
 
 export function resolvePersonasDir(
@@ -514,7 +541,7 @@ export class PhoenixConfigStore {
     this.lastMtimeMs = this.readMtimeMs();
 
     if (parsed.ok) {
-      const merged = this.normalize(parsed.value);
+      const { config: merged, ownerAdded } = this.normalize(parsed.value);
       // Keep model in sync if model-config.json override is newer than phoenix.config.json
       const modelOverridePath = join(this.agentConfig.dataDir, "model-config.json");
       if (existsSync(modelOverridePath)) {
@@ -533,6 +560,12 @@ export class PhoenixConfigStore {
           return synced;
         }
       }
+      if (ownerAdded) {
+        // Explicit, at load: the derived owner rule is written once so the file shows it. `get()`
+        // deliberately does not do this (#123).
+        writeJsonAtomic(this.configPath, merged);
+        this.lastMtimeMs = this.readMtimeMs();
+      }
       return merged;
     }
 
@@ -543,20 +576,33 @@ export class PhoenixConfigStore {
     return createDefaultPhoenixConfig(this.agentConfig);
   }
 
-  /** Validate → merge section defaults → ensure the owner is present. */
-  private normalize(cfg: PhoenixBehaviorConfig): ResolvedPhoenixConfig {
-    return this.ensureOwnerPresent(
+  /**
+   * Validate → merge section defaults → derive the owner rule.
+   *
+   * **Pure**: it never touches disk. `ownerAdded` says whether the owner rule had to be
+   * synthesised; the callers that legitimately persist it (`loadOrInit`, `update`) do so at their
+   * own call site. It used to write here, which meant `get()` — a getter read on every config
+   * access — could rewrite the live file as a side effect (#123).
+   */
+  private normalize(cfg: PhoenixBehaviorConfig): {
+    config: ResolvedPhoenixConfig;
+    ownerAdded: boolean;
+  } {
+    return this.withOwnerRule(
       mergeSectionDefaults(cfg, createDefaultPhoenixConfig(this.agentConfig)),
     );
   }
 
-  private ensureOwnerPresent(cfg: ResolvedPhoenixConfig): ResolvedPhoenixConfig {
+  private withOwnerRule(cfg: ResolvedPhoenixConfig): {
+    config: ResolvedPhoenixConfig;
+    ownerAdded: boolean;
+  } {
     if (this.agentConfig.allowedTelegramUserId <= 0) {
-      return cfg;
+      return { config: cfg, ownerAdded: false };
     }
     const ownerKey = String(this.agentConfig.allowedTelegramUserId);
     if (cfg.roles.users[ownerKey]?.role === "owner") {
-      return cfg;
+      return { config: cfg, ownerAdded: false };
     }
     const updated: ResolvedPhoenixConfig = {
       ...cfg,
@@ -572,9 +618,7 @@ export class PhoenixConfigStore {
         },
       },
     };
-    writeJsonAtomic(this.configPath, updated);
-    this.lastMtimeMs = this.readMtimeMs();
-    return updated;
+    return { config: updated, ownerAdded: true };
   }
 
   private readMtimeMs(): number {
@@ -595,7 +639,8 @@ export class PhoenixConfigStore {
       const parsed = validatePhoenixConfig(raw);
       this.lastMtimeMs = mtime;
       if (parsed.ok) {
-        this.current = this.normalize(parsed.value);
+        // Normalising here must stay pure: a getter that writes can rewrite the live file.
+        this.current = this.normalize(parsed.value).config;
         this.healthState = {
           ok: true,
           errors: [],
@@ -623,7 +668,7 @@ export class PhoenixConfigStore {
     if (!parsed.ok) {
       return parsed;
     }
-    const normalized = this.normalize(parsed.value);
+    const normalized = this.normalize(parsed.value).config;
     writeJsonAtomic(this.configPath, normalized);
     this.lastMtimeMs = this.readMtimeMs();
     this.current = normalized;

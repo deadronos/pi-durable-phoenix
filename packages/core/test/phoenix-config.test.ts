@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -250,5 +250,84 @@ describe("nested defaults inside required sections (#104)", () => {
       undefined,
       "a broken config must still fail validation, not be patched over",
     );
+  });
+});
+
+describe("config strictness (#123)", () => {
+  it("rejects an unknown telegram.showThinking value instead of behaving like off", () => {
+    const config = buildDefaults();
+    const result = validatePhoenixConfig({
+      ...config,
+      telegram: { ...config.telegram, showThinking: "sometimes" },
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.errors.join("; "), /showThinking/);
+  });
+
+  it("accepts every documented showThinking value", () => {
+    for (const value of ["off", "live", "final"] as const) {
+      const config = buildDefaults();
+      const result = validatePhoenixConfig({
+        ...config,
+        telegram: { ...config.telegram, showThinking: value },
+      });
+      assert.equal(result.ok, true, result.ok ? "" : result.errors.join("; "));
+    }
+  });
+
+  it("rejects loopGuard.hardAfter below softAfter, and accepts equality", () => {
+    const config = buildDefaults();
+    const contradictory = validatePhoenixConfig({
+      ...config,
+      tools: { ...config.tools, loopGuard: { softAfter: 6, hardAfter: 4 } },
+    });
+    assert.equal(contradictory.ok, false, "a hard block before the soft nudge is a contradiction");
+    assert.match(
+      contradictory.ok ? "" : contradictory.errors.join("; "),
+      /hardAfter: 4 is below tools\.loopGuard\.softAfter: 6/,
+    );
+
+    const equal = validatePhoenixConfig({
+      ...config,
+      tools: { ...config.tools, loopGuard: { softAfter: 4, hardAfter: 4 } },
+    });
+    assert.equal(equal.ok, true, equal.ok ? "" : equal.errors.join("; "));
+  });
+
+  it("persists the derived owner rule at load but never from get()", () => {
+    const t = tempConfigDir();
+    try {
+      const agentConfig = {
+        dataDir: t.dataDir,
+        workspaceDir: join(t.dir, "workspace"),
+        allowedTelegramUserId: 42,
+        provider: "test",
+        modelId: "test-model",
+      } as Parameters<typeof createDefaultPhoenixConfig>[0];
+      const store = new PhoenixConfigStore(agentConfig);
+
+      const defaults = createDefaultPhoenixConfig(agentConfig);
+      const withoutOwner = {
+        ...defaults,
+        roles: { ...defaults.roles, users: {} },
+      };
+      writeFileSync(store.configPath, `${JSON.stringify(withoutOwner, null, 2)}\n`, "utf8");
+      // A distinctive, clearly-past mtime: any write would replace it.
+      const sentinel = new Date(1_000_000);
+      utimesSync(store.configPath, sentinel, sentinel);
+      const beforeContent = readFileSync(store.configPath, "utf8");
+      const beforeMtime = statSync(store.configPath).mtimeMs;
+
+      const loaded = store.get();
+      assert.equal(
+        loaded.roles.users["42"]?.role,
+        "owner",
+        "the owner rule is still derived in memory",
+      );
+      assert.equal(readFileSync(store.configPath, "utf8"), beforeContent, "get() wrote content");
+      assert.equal(statSync(store.configPath).mtimeMs, beforeMtime, "get() rewrote the file");
+    } finally {
+      t.cleanup();
+    }
   });
 });
