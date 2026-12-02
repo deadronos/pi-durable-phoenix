@@ -698,6 +698,12 @@ unsure instead of using a low-confidence label; on `kev-latest`, unambiguous com
 with the rest of the behavior config. The owner sees provider health and process-local decision
 counts in Telegram `/status` and in the Control UI Overview usage card.
 
+The approval matrix is a **live** evaluation and therefore opt-in: `pnpm eval:decision`
+(`KEV_EVAL=1`) runs it against the classifier and prints choice, confidence and latency per case;
+a plain `pnpm test` skips it, and so does a run where a call gets no answer within the budget —
+the box being slow is an environment fact, not a regression. `KEV_EVAL_STRICT=1` turns label drift
+into a failure; `KEV_EVAL_TIMEOUT_MS` (default 30 s) widens the per-call budget.
+
 Only the built-in heartbeat is eligible for the pilot. Phoenix sends its redacted checklist to
 the classifier and accepts an explicit `skip`. A timeout, invalid answer, missing provider, or
 oversized checklist leaves the heartbeat's usual path in effect. An enabled model with
