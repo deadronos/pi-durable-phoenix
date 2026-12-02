@@ -539,7 +539,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       readOnly: opt(
         bool({
           description:
-            "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing. Do not set it for tasks that edit files or request a swap.",
+            "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing, and their conversation is created without `write`/`edit`; `bash` stays, and can still write. Do not set it for tasks that edit files or request a swap.",
         }),
       ),
     }),
