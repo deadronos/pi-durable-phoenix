@@ -288,3 +288,14 @@ export { ControlUiPromptDoc } from "./control-ui-prompt-doc.ts";
 export * from "./serialised.ts";
 export * from "./compaction.ts";
 export * from "./desktop.ts";
+
+export {
+  createDecisionModel,
+  describeDecisionModel,
+  type DecisionHealth,
+  type DecisionModel,
+  type DecisionModelStatus,
+  type DecisionProvider,
+  type DecisionRequest,
+  type DecisionResult,
+} from "./decision-model.ts";

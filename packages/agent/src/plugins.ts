@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
-import type { PhoenixConfigStore } from "@pi-phoenix/core";
+import type { DecisionProvider, PhoenixConfigStore } from "@pi-phoenix/core";
 import {
   fileModuleRevision,
   isExtensionModule,
@@ -78,6 +78,26 @@ export class PluginManager {
       loaded: [...this.installed.keys()].toSorted(),
       errors: [...this.lastErrors],
     };
+  }
+
+  decisionProvider(id: string): DecisionProvider | undefined {
+    for (const { extension } of this.installed.values()) {
+      const provider: unknown = (extension as Extension & { decisionProvider?: unknown })
+        .decisionProvider;
+      if (
+        typeof provider === "object" &&
+        provider !== null &&
+        "id" in provider &&
+        provider.id === id &&
+        "classify" in provider &&
+        typeof provider.classify === "function" &&
+        "probe" in provider &&
+        typeof provider.probe === "function"
+      ) {
+        return provider as DecisionProvider;
+      }
+    }
+    return undefined;
   }
 
   async reload(): Promise<PluginLoadResult> {

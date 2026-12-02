@@ -254,6 +254,7 @@ export interface PhoenixChannelRuntime {
     reason?: string,
   ): Promise<{ id: string; ref: string; digest: string; path: string }>;
   toolUsage?(): Promise<string | null>;
+  decisionModelStatus?(): Promise<string | undefined>;
   leaseStatus?(): Promise<{ holder: string | null; expiresAt: number }>;
   pruneSessions?(options?: { dryRun?: boolean }): Promise<{
     plan: { archive: string[]; delete: string[]; protected: string[] };
@@ -459,6 +460,7 @@ export interface StatusSnapshot {
   toolExposure?: ToolExposure & { codemode: boolean };
   thinking?: ThinkingResolution;
   toolUsage?: string | null;
+  decisionModel?: string;
   interruptedSessions?: number;
   backups?: { enabled: boolean; sets: number; newestAt: string | null; ageHours: number | null };
 }
@@ -470,6 +472,7 @@ export function formatStatusLines(input: StatusSnapshot): string[] {
       lines.push(`Staging: ${oppositeSlot(input.slot)} (${input.stagingDir})`);
     }
     if (input.pid !== undefined) lines.push(`PID: ${String(input.pid)}`);
+    if (input.decisionModel !== undefined) lines.push(`Decision model: ${input.decisionModel}`);
     if (input.hotZone !== undefined) {
       const errors =
         input.hotZone.errors.length > 0 ? `, ${String(input.hotZone.errors.length)} error(s)` : "";
@@ -694,6 +697,7 @@ export function createTelegramBridge(
       toolExposure: runtime.toolExposure?.(),
       thinking: runtime.thinking?.(),
       toolUsage: await runtime.toolUsage?.(),
+      decisionModel: access.role === "owner" ? await runtime.decisionModelStatus?.() : undefined,
       backups: runtime.backupStatus?.(),
       interruptedSessions:
         access.role === "owner"

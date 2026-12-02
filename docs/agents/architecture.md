@@ -856,3 +856,10 @@ Use counts and last-used timestamps, plus pending draft metadata, live in the Pi
 The agent supplies a live config reader, proactive Telegram enqueue, and audit path. The extension
 owns the snapshot and notice state and exposes `budget_status` to owner conversations. The
 Telegram and Control UI prompt entry points share its admission decision.
+
+## Decision model providers (#135)
+
+Core defines the classifier contract, redaction, deadline, and fallback. The agent resolves the
+configured provider from a loaded workspace plugin's optional `decisionProvider` property or the
+built-in OpenAI-compatible adapter. A plugin attaches a `DecisionProvider` with `id`, `classify`,
+and `probe` to its extension export. Configure the matching provider ID to select it.

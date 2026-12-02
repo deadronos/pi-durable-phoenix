@@ -81,6 +81,7 @@ export interface CronExtensionDeps {
     context: Context,
   ) => Promise<string>;
   onProactiveMessage: (text: string, id: string) => Promise<void>;
+  heartbeatDecision?: (checklist: string) => Promise<"run" | "skip">;
 }
 
 export function extractTextFromEntryRecord(
@@ -89,6 +90,14 @@ export function extractTextFromEntryRecord(
   const message = entry?.model?.[0] as { content?: readonly unknown[] } | undefined;
   return textOf(message);
 }
+
+export const HeartbeatDecisionDoc = defineDoc<{ runAt: number | null; choice: "run" | "skip" }>({
+  kind: "phoenix.heartbeat-decision",
+  version: 1,
+  scope: "task",
+  initial: () => ({ runAt: null, choice: "run" }),
+  checkpointWhen: () => true,
+});
 
 export function createPhoenixCronTask(deps: CronExtensionDeps) {
   return defineTask<{ jobId: string }, CronCheckpoint, null>({
@@ -158,6 +167,40 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
                 existing.lastRunAt = nowMs;
                 existing.lastStatus = "skipped";
                 existing.lastSummary = "Skipped (no actionable HEARTBEAT.md items)";
+              }
+              return {
+                status: "sleeping",
+                until: nextRunAt,
+                checkpoint: { phase: "trigger", runAt: nextRunAt },
+              };
+            }, context);
+            return;
+          }
+
+          const previous = await runtime.snapshot(HeartbeatDecisionDoc, runtime.taskId, context);
+          let choice = previous?.runAt === runAt ? previous.choice : "run";
+          if (
+            previous?.runAt !== runAt &&
+            behavior.decisionModel?.enabled === true &&
+            behavior.decisionModel.hooks?.cronGate === true &&
+            deps.heartbeatDecision !== undefined
+          ) {
+            choice = await deps.heartbeatDecision(checklist).catch(() => "run" as const);
+            await runtime.commit(async (tx) => {
+              const decision = await tx.doc(HeartbeatDecisionDoc, runtime.taskId);
+              decision.runAt = runAt;
+              decision.choice = choice;
+              return undefined;
+            }, context);
+          }
+          if (choice === "skip") {
+            const nextRunAt = nextScheduleTimeMs(job.schedule, nowMs);
+            await runtime.commit(async (tx) => {
+              const existing = (await tx.doc(CronJobsDoc)).jobs[job.id];
+              if (existing?.taskId === runtime.taskId) {
+                existing.lastRunAt = nowMs;
+                existing.lastStatus = "skipped";
+                existing.lastSummary = "Skipped (decision model found no required action)";
               }
               return {
                 status: "sleeping",

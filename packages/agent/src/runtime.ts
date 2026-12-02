@@ -35,6 +35,7 @@ import {
   serialised,
   type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
+  describeDecisionModel,
   buildDeployReport,
   type ConfigHealth,
   ConversationPersonaDoc,
@@ -106,6 +107,7 @@ import { createControlUiProjection, findPublicSession } from "./control-ui-proje
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
 import { createBudgetGuard } from "./budget/guard.ts";
+import { createDecisionService } from "./decision-model.ts";
 import {
   type ChatSessionInput,
   createSubagentTask,
@@ -152,6 +154,7 @@ export interface UsageSnapshot {
   models: UsageState["models"];
   tools: UsageState["tools"];
   activeTasks: number;
+  decisionModel?: string;
 }
 
 export interface PhoenixRuntimeOptions {
@@ -304,6 +307,7 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     names: string[];
   };
   toolUsage(): Promise<string | null>;
+  decisionModelStatus(): Promise<string | undefined>;
   /** `{ soft, hard }` when the loop guard fired in this process, else null. */
   loopGuardStats(): { soft: number; hard: number } | null;
   hotZoneStatus(): HotZoneStatus;
@@ -577,6 +581,14 @@ export async function createPhoenixRuntime(
   }
   const approvalExt = createApprovalExtension(configStore, approvalManager);
 
+  const decisionService = createDecisionService(
+    () => configStore.get().decisionModel,
+    (id) => pluginManager.decisionProvider(id),
+  );
+  const decisionModelStatus = async () => {
+    const status = await decisionService.status();
+    return status === undefined ? undefined : describeDecisionModel(status);
+  };
   const cronBundle = createCronExtension(
     {
       configStore,
@@ -594,6 +606,16 @@ export async function createPhoenixRuntime(
         return extractTextFromEntryRecord(page.items[0]);
       },
       onProactiveMessage: proactiveHandler,
+      heartbeatDecision: async (checklist) => {
+        if (checklist.length > 4000) return "run";
+        const decision = await decisionService.decide({
+          task: "cron.gate",
+          choices: ["run", "skip"],
+          fallback: "run",
+          context: { checklist },
+        });
+        return decision.choice;
+      },
     },
     () => cronManager,
   );
@@ -967,7 +989,11 @@ export async function createPhoenixRuntime(
   const writeUsageSnapshot = async (): Promise<void> => {
     try {
       const snap = await getUsage();
-      writeJsonAtomic(usageSnapshotPath, snap);
+      const decisionModel = await decisionModelStatus();
+      writeJsonAtomic(
+        usageSnapshotPath,
+        decisionModel === undefined ? snap : { ...snap, decisionModel },
+      );
     } catch {
       // Non-fatal: snapshot is best-effort for Watchdog Dashboard
     }
@@ -1306,6 +1332,7 @@ export async function createPhoenixRuntime(
     },
 
     getUsage,
+    decisionModelStatus,
 
     async sessions() {
       // `liveRun` is the evidence the record cannot carry on its own (#126): a session whose stream
