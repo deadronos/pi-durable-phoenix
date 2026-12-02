@@ -87,7 +87,7 @@ sequenceDiagram
   B->>A: rebuild-result.json, next boot reports it
 ```
 
-Owners: `packages/agent/src/tools/lifecycle.ts` (the levers), `packages/watchdog/src/watchdog.ts`
+Owners: `packages/agent/src/tools/deploy.ts` (the levers), `packages/watchdog/src/watchdog.ts`
 (supervision, rollback), `packages/watchdog/src/audit-backups.ts` (`deploy-history.jsonl`),
 `deploy/broker/*` (host side).
 
