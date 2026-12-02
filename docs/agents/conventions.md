@@ -17,11 +17,11 @@
 
 ## Watchdog Dashboard Sources
 
-- `packages/watchdog/src/dashboard-ui*.ts` build the dashboard as **template literals**, so a single
-  backslash escape such as `split("\n")` is evaluated at render time and shipped as a raw newline,
-  which makes the whole inline script fail to parse (the page renders but never polls or connects).
-  Write `\\n` there, and keep the `renderDashboardHtml()` parse test in
-  `packages/watchdog/test/dashboard-ui.test.ts` green.
+- The dashboard shell is rendered from TypeScript template literals, so a single backslash escape
+  such as `split("\n")` is evaluated at render time and shipped as a raw newline, which makes the
+  whole inline script fail to parse (the page renders but never polls or connects). Write `\\n`
+  there, and keep the `renderDashboardHtml()` parse test in
+  `packages/watchdog/test/dashboard-ui-shell.test.ts` green.
 
 ## Testing
 

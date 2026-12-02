@@ -70,7 +70,13 @@ describe("Control UI assets (#122)", () => {
     assert.match(styles, /^ {6}:root \{/);
     assert.doesNotMatch(styles, /\$\{/);
     assert.ok(styles.indexOf(":root {") < styles.indexOf("body {"));
-    assert.ok(styles.indexOf("body {") < styles.indexOf(".control-ui-shell {"));
+    assert.ok(styles.indexOf("body {") < styles.indexOf(".sessions-layout {"));
+    assert.ok(styles.indexOf(".sessions-layout {") < styles.indexOf(".control-ui-shell {"));
+    assert.ok(styles.indexOf(".control-ui-shell {") < styles.indexOf("@media (max-width: 760px)"));
+    assert.ok(
+      styles.indexOf("@media (max-width: 760px)") <
+        styles.indexOf("@media (prefers-reduced-motion: reduce)"),
+    );
     assert.match(styles, /@media \(prefers-reduced-motion: reduce\)/);
   });
 });
