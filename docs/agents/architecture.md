@@ -67,6 +67,7 @@ The dashboard renderer in `packages/watchdog/src/` is split into maintainable, t
 - **`ui/client/views/sessions.js`** — Sessions search (debounced by 150 ms), details, transcript pagination, and reconnect state. Snapshot and transcript updates are compared field by field instead of with `JSON.stringify`, so an unchanged SSE event neither allocates nor rebuilds the DOM (#118).
 - **`ui/client/views/chat.js`** — Capability-gated composer for Shared Main and independent chats with durable prompts, steer/stop/compact/approvals, live tool cards, and per-session drafts.
 - **`dashboard-ui.ts`** — Composition layer: exports the single render function passed to `dashboard.ts` HTTP handler.
+- **Dashboard UI tests** — `dashboard-ui-shell.test.ts`, `dashboard-ui-connection.test.ts`, `dashboard-ui-settings.test.ts`, and `dashboard-ui-chat-sessions.test.ts` run each feature area independently; shared fake browser fixtures and view harnesses live in `dashboard-ui-test-support.ts`.
 
 ### Watchdog Hot Paths
 

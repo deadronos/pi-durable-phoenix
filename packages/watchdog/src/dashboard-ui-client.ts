@@ -15,8 +15,8 @@ import { indentAsset, joinScriptParts, readUiAsset } from "./dashboard-ui-assets
  * and starts the SSE streams. Reordering is a behaviour change.
  *
  * The parts contain no added header comments, so the assembled script is byte-for-byte what the
- * template literal used to produce; `packages/watchdog/test/dashboard-ui.test.ts` (unmodified)
- * pins the markers it slices on.
+ * template literal used to produce; the feature suites under `packages/watchdog/test/dashboard-ui-*.test.ts`
+ * pin the markers they slice on.
  */
 /** Exported so the asset test can assert the manifest is complete and ordered. */
 export const CONTROL_UI_CLIENT_PARTS = [
