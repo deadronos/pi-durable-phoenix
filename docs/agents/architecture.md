@@ -594,6 +594,20 @@ the script. The detector is a pure class in `packages/core/src/loop-guard.ts`; t
 `loop guard: N nudge(s), M block(s)` when it fired. This is not a substitute for `maxTurns`, which
 bounds a run; the guard bounds repetition inside it.
 
+**State is per conversation (#113).** One `LoopGuardSet` serves the whole process, so each
+conversation gets its own `LoopGuard` — two sessions making the identical call are not a loop — and
+the map is bounded at 256 conversations by least-recently-used eviction. Trigger totals live in one
+shared counter object, so a hot reload of `tools.loopGuard` moves the thresholds without resetting
+the run in progress or the totals (it used to build `new LoopGuard()` and wipe both).
+
+## Tool-usage counters
+
+`ToolUsageDoc` holds lifetime per-tool counts, split into model-issued (`calls`) and nested
+(`nested`). The in-memory map holds only the **delta since the last flush**; the heartbeat pass and
+`runtime.close()` add that delta to the document, so a restart accumulates instead of overwriting
+(it used to write the process-local count, so one `read` after a boot reset 412 to 1 — #113). A
+failed flush leaves the delta pending for the next attempt.
+
 ## Code mode
 
 `codemode.enabled` (default off, boot-time read) installs one `codemode` tool that runs model-written
@@ -613,6 +627,15 @@ same question. Host-side deploy approval remains separate.
 When Pi Durable reports `storage_failed`, the worker stops readiness and exits through normal
 shutdown so the watchdog can reopen the harness in a new worker. Phoenix uses
 `afterFailedRun: "continue"` so queued follow-ups can proceed after a failed turn.
+
+**Shutdown and post-boot work (#113).** `index.ts` keeps the boot outcome and the teardown apart:
+`main()` ends at `"Ready"`, and `handlePostBootNotices()` runs detached with its own error log —
+awaiting it meant a rejected notice, or a wake-up queued for up to an hour, reported
+`Fatal boot error` and `exit(1)` on a healthy agent. `runtime.close()` flushes the pending
+tool-usage counters and runs each subsystem close through `guardedStep()`
+(`packages/agent/src/process-guard.ts`), so one failing close cannot keep the slot busy or skip the
+rest. `unhandledRejection`/`uncaughtException` start an orderly `shutdown(1)`; after shutdown has
+begun they only log, because the exit code is how a swap or rollback is requested (#88).
 
 ## MCP Tool Bridge
 

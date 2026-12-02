@@ -10,6 +10,7 @@ import {
 import { loadAgentConfig, MAIN_SESSION_KEY, redactText, SWAP_EXIT_CODE } from "@pi-phoenix/core";
 
 import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui-adapter.ts";
+import { createFatalHandler, guardedStep, runDetached } from "./process-guard.ts";
 import { createPhoenixRuntime } from "./runtime.ts";
 
 // A swap is requested by exiting with SWAP_EXIT_CODE; anything that can change that exit code can
@@ -17,22 +18,8 @@ import { createPhoenixRuntime } from "./runtime.ts";
 // once shutdown has begun, later failures are reported but cannot decide how the process exits.
 let shuttingDown = false;
 let shutdownExitCode = 0;
-
-/**
- * Run one teardown step, swallowing its failure: a harness that is already sealed (the race that
- * turned a requested swap into a crash, #88) must not be able to change the exit code.
- */
-async function guardedStep(
-  label: string,
-  step: (() => Promise<void> | void) | undefined,
-): Promise<void> {
-  if (step === undefined) return;
-  try {
-    await step();
-  } catch (err) {
-    console.error(`[pi-phoenix] ${label} failed during shutdown (ignored):`, err);
-  }
-}
+/** Set once `main()` has built its shutdown closure; the fatal handler uses it for an orderly exit. */
+let requestShutdown: ((exitCode: number) => void) | undefined;
 
 async function main(): Promise<void> {
   const config = loadAgentConfig();
@@ -82,6 +69,9 @@ async function main(): Promise<void> {
       clearTimeout(forceExitTimer);
       process.exit(exitCode);
     }
+  };
+  requestShutdown = (exitCode) => {
+    void shutdown(exitCode);
   };
 
   runtime = await createPhoenixRuntime({
@@ -170,8 +160,36 @@ async function main(): Promise<void> {
     `[pi-phoenix] Ready on slot="${config.slot}" generation=${config.generation} pid=${process.pid}`,
   );
 
-  await runtime.handlePostBootNotices();
+  // #113: notices are post-boot work, not boot work. Awaiting them here made a rejected notice (or a
+  // wake-up queued for an hour) report "Fatal boot error" and exit(1) on a healthy agent.
+  runDetached("post-boot notices", () => runtime!.handlePostBootNotices());
 }
+
+const fatal = createFatalHandler({
+  isShuttingDown: () => shuttingDown,
+  shutdownExitCode: () => shutdownExitCode,
+  shutdown: (exitCode) => {
+    if (requestShutdown === undefined) {
+      // Nothing has booted far enough to have anything to close.
+      console.error(
+        `[pi-phoenix] Fatal error (exitCode=${String(exitCode)}): no shutdown path yet.`,
+      );
+      process.exit(exitCode);
+      return;
+    }
+    requestShutdown(exitCode);
+  },
+  exit: (code) => process.exit(code),
+  log: (message, error) => {
+    const text = error instanceof Error ? error.message : String(error);
+    console.error(message, redactText(text));
+  },
+});
+
+// Without these, Node kills the process on an unhandled rejection (exit code 1) with no teardown at
+// all — no heartbeat stop, no swap, and no crash log the watchdog can attribute.
+process.on("unhandledRejection", (error) => fatal(error, "unhandledRejection"));
+process.on("uncaughtException", (error) => fatal(error, "uncaughtException"));
 
 main().catch((error) => {
   if (shuttingDown) {
