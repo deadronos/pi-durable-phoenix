@@ -449,7 +449,9 @@ injected `SessionIo` built from the tool's `api.commit`/`api.snapshot`.
 
 `/agents` renders one block per session with its accounting — `turns`, tokens, cost, and a `read-only`
 marker — so a worker that ran and failed is distinguishable from one that never started. The renderer
-is a pure function (`formatSessionBlocks`) in the channel package, unit-tested without a bot.
+is a pure function (`formatSessionBlocks`) in the channel package, unit-tested without a bot, and it
+takes the supervisor config so `nudge n/<minNudges>` and `wedged` follow the policy in force rather
+than a hardcoded copy of it (#126).
 
 Delegation split: read-only workers (`subagent_spawn({ readOnly: true })`) skip the global staging
 write lease and run concurrently; anything that edits the staging slot takes it. The flag is an
