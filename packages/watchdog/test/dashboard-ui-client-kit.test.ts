@@ -174,6 +174,23 @@ describe("shared Control UI client kit (#162)", () => {
     stream.emit("session", '{"key":"a"}');
     stream.emit("session", "{");
     assert.deepEqual(seen, [{ key: "a" }]);
+    const chatStream = new FakeStream();
+    const retryTimes: number[] = [];
+    kit.openEventStream(
+      chatStream,
+      () => true,
+      () => {},
+      (listen) => {
+        listen("session", (value) => {
+          if (typeof value !== "number") throw new RangeError("Invalid retry time");
+          retryTimes.push(value);
+        });
+      },
+      { ignoreHandlerErrors: true },
+    );
+    assert.doesNotThrow(() => chatStream.emit("session", '"invalid"'));
+    chatStream.emit("session", "123");
+    assert.deepEqual(retryTimes, [123]);
     current = false;
     stream.emit("session", '{"key":"stale"}');
     assert.deepEqual(seen, [{ key: "a" }]);

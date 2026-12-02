@@ -75,6 +75,8 @@ function createChatView({ ui, apiFetch, withTokenQuery, renderAsyncState, preset
     return (
       value &&
       ["idle", "running", "waiting", "retrying", "compacting", "approval"].includes(value.status) &&
+      (value.retryAt == null ||
+        (typeof value.retryAt === "number" && Math.abs(value.retryAt) <= 8.64e15)) &&
       Array.isArray(value.tools) &&
       Array.isArray(value.approvals || [])
     );
@@ -345,6 +347,7 @@ function createChatView({ ui, apiFetch, withTokenQuery, renderAsyncState, preset
           renderTranscript();
         });
       },
+      { ignoreHandlerErrors: true },
     );
     source = stream;
     sourceUrl = url;
