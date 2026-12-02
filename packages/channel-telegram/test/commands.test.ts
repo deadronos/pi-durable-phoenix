@@ -118,3 +118,24 @@ describe("shared /start + /status facts (#121)", () => {
     assert.match(lines, /model\.contextWindow/);
   });
 });
+
+it("keeps README's command list in step with the shared table", async () => {
+  // README.md is hand-written markdown: without this, "the same table powers /help and README"
+  // is a claim that decays the first time someone adds a command (#121 review).
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const readme = readFileSync(join(import.meta.dirname, "../../../README.md"), "utf8");
+  const documented = readme
+    .split("\n")
+    .map((line) => /^\s*[-*] `\/([a-z]+)/.exec(line)?.[1])
+    .filter((name): name is string => name !== undefined)
+    .toSorted();
+  const table = TELEGRAM_COMMAND_GROUPS.flatMap((group) =>
+    group.commands.map(([name]) => name),
+  ).toSorted();
+  assert.deepEqual(
+    documented,
+    table,
+    "README.md must list every command in TELEGRAM_COMMAND_GROUPS",
+  );
+});

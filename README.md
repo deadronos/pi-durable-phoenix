@@ -71,7 +71,8 @@ docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --bui
 
 ## Telegram Commands
 
-The same table powers `/help` and the phone ☰ menu (`setMyCommands`), so the two cannot drift.
+The same table powers `/help` and the phone ☰ menu (`setMyCommands`); this list is hand-written and a
+test compares it with that table (`packages/channel-telegram/test/commands.test.ts`), so drift fails CI.
 Anything that is not a command is just a message to the agent.
 
 **Everyday**

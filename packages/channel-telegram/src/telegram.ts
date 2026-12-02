@@ -496,8 +496,22 @@ interface PhoenixContext extends GrammyContext {
 }
 
 /**
- * The single command table (#121): `/help`, the ☰ menu (`setMyCommands`) and README.md all derive
- * from this list, so a description cannot drift from what the handler actually does.
+ * Reply with redacted text (#121 review): the shared error wrapper redacts, but inline `catch`
+ * blocks interpolated `err.message` and model output straight into `ctx.reply`. Model output is the
+ * risky case — a compaction summary can quote file contents.
+ */
+async function replyRedacted(
+  ctx: { reply: (text: string) => Promise<unknown> },
+  text: string,
+): Promise<void> {
+  await ctx.reply(redactText(text)).catch(() => undefined);
+}
+
+/**
+ * The single command table (#121): `/help` and the ☰ menu (`setMyCommands`) are generated from this
+ * list, and `README.md` is kept in step by a test that parses its command table and compares it with
+ * this one — README is hand-written markdown, so "derives from" needed something that fails when it
+ * stops being true.
  */
 export const TELEGRAM_COMMAND_GROUPS: ReadonlyArray<{
   title: string;
@@ -808,7 +822,10 @@ export function createTelegramBridge(
       return;
     }
     const result = await runtime.steerSession(key, rest.join(" "));
-    await ctx.reply(result.ok ? `Steered ${key}.` : `Failed: ${result.error ?? "unknown error"}`);
+    await replyRedacted(
+      ctx,
+      result.ok ? `Steered ${key}.` : `Failed: ${result.error ?? "unknown error"}`,
+    );
   });
 
   command("config", async (ctx) => {
@@ -862,7 +879,7 @@ export function createTelegramBridge(
       },
     }));
     if (!result.ok) {
-      await ctx.reply(`Failed to update role: ${result.errors.join("; ")}`);
+      await replyRedacted(ctx, `Failed to update role: ${result.errors.join("; ")}`);
       return;
     }
     await ctx.reply(`✅ User ${targetId} is now "${role}".`);
@@ -891,7 +908,7 @@ export function createTelegramBridge(
       };
     });
     if (!result.ok) {
-      await ctx.reply(`Failed to revoke user: ${result.errors.join("; ")}`);
+      await replyRedacted(ctx, `Failed to revoke user: ${result.errors.join("; ")}`);
       return;
     }
     await ctx.reply(`✅ Revoked access for user ${targetId}.`);
@@ -1138,7 +1155,7 @@ export function createTelegramBridge(
         );
         await ctx.reply(`✅ Scheduled "${job.id}" (${job.schedule}).`);
       } catch (err) {
-        await ctx.reply(`❌ ${err instanceof Error ? err.message : String(err)}`);
+        await replyRedacted(ctx, `❌ ${err instanceof Error ? err.message : String(err)}`);
       }
       return;
     }
@@ -1168,7 +1185,7 @@ export function createTelegramBridge(
         },
       }));
       if (!updated.ok) {
-        await ctx.reply(`❌ ${updated.errors.join("; ")}`);
+        await replyRedacted(ctx, `❌ ${updated.errors.join("; ")}`);
         return;
       }
       await runtime.cronManager.syncHeartbeatJob(updated.value.heartbeat, BACKGROUND_CONTEXT);
@@ -1221,7 +1238,8 @@ export function createTelegramBridge(
     const instructions = ctx.match?.trim() || undefined;
     await ctx.replyWithChatAction("typing");
     const result = await runtime.compact(instructions, conv.id);
-    await ctx.reply(result);
+    // A compaction summary is model output and can quote file contents.
+    await replyRedacted(ctx, result);
   });
 
   command("steer", (ctx) => {
@@ -1267,7 +1285,10 @@ export function createTelegramBridge(
           `✅ Created SQLite backup: ${entry.name} (${Math.round(entry.sizeBytes / 1024)} KiB)`,
         );
       } catch (err) {
-        await ctx.reply(`❌ Backup failed: ${err instanceof Error ? err.message : String(err)}`);
+        await replyRedacted(
+          ctx,
+          `❌ Backup failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
       return;
     }

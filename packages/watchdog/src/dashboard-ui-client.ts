@@ -525,6 +525,7 @@ export function renderDashboardClient(): string {
       let activeEventSource = null;
       let bootstrapRetry = null;
       let bootstrapAttempts = 0;
+      let bootstrapAuthFailed = false;
 
       // #120: a failed first load used to leave a dead shell with no way back. Back off 1s, 2s, 4s
       // … 30s and keep the manual Retry control in the toolbar available alongside it.
@@ -534,6 +535,9 @@ export function renderDashboardClient(): string {
 
       function scheduleBootstrapRetry() {
         if (bootstrapRetry !== null) return;
+        // A rejected token is not transient: retrying every 30 s forever keeps a dead shell alive
+        // and hides the cause behind a spinner (#121 review). Network/5xx failures still retry.
+        if (bootstrapAuthFailed) return;
         bootstrapAttempts += 1;
         const delay = nextBootstrapDelay(bootstrapAttempts);
         bootstrapRetry = setTimeout(() => {
@@ -1439,6 +1443,7 @@ export function renderDashboardClient(): string {
         dashboardToken = val;
         sessionStorage.setItem(TOKEN_STORAGE_KEY, val);
         input.value = "";
+        bootstrapAuthFailed = false;
         if (authBanner) authBanner.hidden = true;
         if (els.authError) els.authError.textContent = "";
         bootstrapAttempts = 0;
@@ -1485,6 +1490,9 @@ export function renderDashboardClient(): string {
           return;
         }
         if (!statusRes.ok) {
+          // 401/403 is a credential problem, not a transient one: stop retrying and let the token
+          // form be the way out, instead of re-failing every 30 s forever (#121 review).
+          bootstrapAuthFailed = statusRes.status === 401 || statusRes.status === 403;
           await renderBootstrapFailure(statusRes);
           scheduleBootstrapRetry();
           return;
@@ -1676,6 +1684,8 @@ export function renderDashboardClient(): string {
         // #120: a collapsed tool card used to render an empty <details> next to a 160-char
         // teaser, so the triangle opened nothing. The disclosure now carries the whole output.
         function renderTranscript() {
+          const previousScrollTop = transcript.scrollTop;
+          const previousScrollHeight = transcript.scrollHeight;
           transcript.textContent = "";
           const latest = entries.slice(-50);
           for (const entry of latest) {
@@ -1702,8 +1712,13 @@ export function renderDashboardClient(): string {
             transcript.append(row);
           }
           if (!latest.length) transcript.append(element("li", "No messages yet.", "muted"));
-          // #120: keep the newest message in view instead of leaving the thread scrolled to the top.
-          transcript.scrollTop = transcript.scrollHeight;
+          // #120: keep the newest message in view — but only when the reader is already at the
+          // bottom. Scrolling up to read history while a reply streams in must not yank them back
+          // (#121 review).
+          const distanceFromBottom = previousScrollHeight - previousScrollTop - transcript.clientHeight;
+          if (previousScrollTop === 0 || distanceFromBottom < 48) {
+            transcript.scrollTop = transcript.scrollHeight;
+          }
         }
 
         function renderLive(value) {

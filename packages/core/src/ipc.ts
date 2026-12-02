@@ -57,6 +57,12 @@ export interface RebuildRequest {
   ref: string;
   reason: string;
   resyncSlots: boolean;
+  /**
+   * Not proof of anything by itself: the container writes `true` when it *requests* a rebuild, so a
+   * request queued by `/rebuild` or `phoenix_request_rebuild` carries this field before the owner
+   * has approved. The real gate is the host broker, which refuses to run a request whose digest was
+   * not approved in a host terminal (#121 review — the name overstates it, the check is the digest).
+   */
   approvedByOwner: true;
   requestedAt: number;
   requestedFromSlot: SlotName;
