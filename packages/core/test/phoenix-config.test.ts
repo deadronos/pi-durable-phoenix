@@ -264,6 +264,22 @@ describe("config strictness (#123)", () => {
     assert.match(result.ok ? "" : result.errors.join("; "), /showThinking/);
   });
 
+  it("accepts a hand-edited showThinking that only differs in case or whitespace", () => {
+    // #146 review P2-3: `normalizeShowThinking()` trims and lowercases, so `"Live"` used to work;
+    // an exact-match schema must not turn a working value into a whole-file rejection.
+    for (const value of ["Live", " OFF ", "Final"]) {
+      const base = buildDefaults();
+      const result = validatePhoenixConfig({
+        ...base,
+        telegram: { ...base.telegram, showThinking: value },
+      });
+      assert.equal(result.ok, true, `${value}: ${result.ok ? "" : result.errors.join("; ")}`);
+      if (result.ok) {
+        assert.equal(result.value.telegram?.showThinking, value.trim().toLowerCase());
+      }
+    }
+  });
+
   it("accepts every documented showThinking value", () => {
     for (const value of ["off", "live", "final"] as const) {
       const config = buildDefaults();
@@ -294,7 +310,7 @@ describe("config strictness (#123)", () => {
     assert.equal(equal.ok, true, equal.ok ? "" : equal.errors.join("; "));
   });
 
-  it("persists the derived owner rule at load but never from get()", () => {
+  it("persists the derived owner rule at load, and get() leaves the file untouched", () => {
     const t = tempConfigDir();
     try {
       const agentConfig = {

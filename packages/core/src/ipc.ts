@@ -149,7 +149,14 @@ export function writeFileAtomic(filePath: string, content: string): void {
     rmSync(tmpPath, { force: true });
     throw error;
   }
-  renameSync(tmpPath, filePath);
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    // #146 review P2-2: a failed rename used to leave the temp file behind (in the target's
+    // directory, so it accumulated next to the live file rather than in /tmp).
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
 }
 
 export function writeJsonAtomic(filePath: string, value: unknown): void {

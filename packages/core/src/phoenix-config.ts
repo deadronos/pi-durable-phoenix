@@ -432,7 +432,7 @@ export function mergeSectionDefaults(
 export function validatePhoenixConfig(
   raw: unknown,
 ): { ok: true; value: PhoenixBehaviorConfig } | { ok: false; errors: string[] } {
-  const result = phoenixConfigValidator.validate(raw);
+  const result = phoenixConfigValidator.validate(coerceCaseInsensitiveEnums(raw));
   if (!result.ok) {
     return {
       ok: false,
@@ -444,6 +444,27 @@ export function validatePhoenixConfig(
     return { ok: false, errors: crossFieldErrors };
   }
   return { ok: true, value: result.value };
+}
+
+/**
+ * Normalise the few closed sets whose consumer is already case- and whitespace-tolerant.
+ *
+ * `normalizeShowThinking()` (`runtime.ts`) trims and lowercases, so `"Live"` used to display
+ * reasoning; an exact-match schema would now reject the *whole* file over it — turning a working
+ * hand-edited value into a boot fallback (#146 review P2-3). Coercing here keeps the schemas exact
+ * and the accepted set a superset of what used to work.
+ */
+function coerceCaseInsensitiveEnums(raw: unknown): unknown {
+  if (typeof raw !== "object" || raw === null) return raw;
+  const cfg = raw as Record<string, unknown>;
+  const telegram = cfg.telegram;
+  if (typeof telegram !== "object" || telegram === null) return raw;
+  const thinking = (telegram as Record<string, unknown>).showThinking;
+  if (typeof thinking !== "string") return raw;
+  return {
+    ...cfg,
+    telegram: { ...telegram, showThinking: thinking.trim().toLowerCase() },
+  };
 }
 
 /**
