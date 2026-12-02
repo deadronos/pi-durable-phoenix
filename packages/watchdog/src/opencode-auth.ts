@@ -12,11 +12,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
-// The credential resolver lives in core and imports node builtins only, so the supervisor can
-// share the agent's one implementation (#131) without dragging agent code into its boot path —
-// see the boundary note in docs/agents/architecture.md.
-import { appendAuthAuditEvent } from "../../core/src/auth-audit.ts";
+// The credential resolver and audit writer live in core's node-only surface, so the supervisor can
+// share the agent's one implementation (#131/#132) without dragging agent code into its boot path —
+// see `core/src/node.ts` and docs/agents/architecture.md.
 import {
+  appendAuthAuditEvent,
   fingerprintOpenCodeKey,
   getOpenCodeAuthPath,
   getPiAuthPath,
@@ -27,7 +27,7 @@ import {
   summarizeOpenCodeKey,
   type OpenCodeKeySource,
   type OpenCodeStoreRemoval,
-} from "../../core/src/opencode-credentials.ts";
+} from "../../core/src/node.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 
 export { getOpenCodeAuthPath };

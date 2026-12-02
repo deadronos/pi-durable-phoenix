@@ -16,7 +16,7 @@ import {
   listBackupSets,
   pruneBackupSets,
   type BackupSource,
-} from "../../core/src/backups.ts";
+} from "../../core/src/node.ts";
 
 export interface WatchdogAuditEvent {
   timestamp: string;

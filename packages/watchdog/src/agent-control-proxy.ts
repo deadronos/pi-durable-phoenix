@@ -6,7 +6,7 @@ import {
   isControlUiRequestId,
   isControlUiSessionKey,
   normalizeControlUiTranscriptRequest,
-} from "../../core/src/control-ui.ts";
+} from "../../core/src/node.ts";
 
 const PREFIX = "/api/control";
 const UNAVAILABLE = "Agent control adapter unavailable";
