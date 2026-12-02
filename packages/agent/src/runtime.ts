@@ -228,6 +228,12 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     message: string,
     fromConversationId?: ConversationId,
   ): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * The object handed to the session tools. Exposed because the tools reach the manager through
+   * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
+   * conversation id was dropped — the bug the #130 re-review found.
+   */
+  sessionTools: PhoenixSessionsApi;
   closeSession(
     key: string,
     options?: { reason?: string },
@@ -619,10 +625,12 @@ export async function createPhoenixRuntime(
       sessionManagerRef === undefined
         ? { plan: { archive: [], delete: [], protected: [] }, applied: false }
         : sessionManagerRef.pruneSessions(pruneOptions),
-    steer: async (key, message) =>
+    // The caller's conversation must survive this hop: dropping it made every steer look like an
+    // owner turn, which is the forgery the #128 review found (#130 re-review).
+    steer: async (key, message, fromConversationId) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.steer(key, message),
+        : sessionManagerRef.steer(key, message, fromConversationId),
     sendMessage: async (input) =>
       sessionManagerRef === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
@@ -1271,6 +1279,13 @@ export async function createPhoenixRuntime(
     steerSession(key, message, fromConversationId) {
       return sessionManager.steer(key, message, fromConversationId);
     },
+
+    /**
+     * The object handed to the session tools. Exposed because the tools reach the manager through
+     * this proxy: a test that calls `steerSession` directly skips the hop where the caller's
+     * conversation id was dropped, which is exactly the bug the #130 re-review found.
+     */
+    sessionTools: sessionsProxy,
 
     closeSession(key, closeOptions) {
       return sessionManager.close(key, closeOptions);

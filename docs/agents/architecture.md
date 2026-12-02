@@ -435,7 +435,10 @@ is still running. Delivery is a durable admission into the target conversation (
 msg:<from>:<seq>`, so a replay delivers once) with the origin stamped by the admit path
 (`{ source: "subagent", sessionKey }`) — a child-authored message can therefore never render as an
 owner turn. `subagent_steer` follows the same rule: it stamps the caller's origin (a steer used to
-arrive as a plain `pi.user` input, i.e. as the owner typing). `replyWithinMs` is capped at 60 s and a
+arrive as a plain `pi.user` input, i.e. as the owner typing). The caller's conversation id must survive
+the hop from the tool through the sessions proxy into the manager — when that argument was dropped, every
+steer looked like an owner turn and the "must be running" refusal never ran, which is why the regression
+test drives the proxy (`runtime.sessionTools`) rather than the manager. `replyWithinMs` is capped at 60 s and a
 timeout is a normal result, so no cross-session deadlock is representable. Guardrails (hop limit 3 from
 the **furthest** inbound, 3 messages per minute per sender, 20 messages and 20k estimated tokens per
 sender, 4000 chars per message) live in one pure function (`checkMessageGate`) and refusals are

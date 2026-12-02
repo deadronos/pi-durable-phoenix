@@ -841,6 +841,23 @@ export class SessionManager {
   ): Promise<{ nudged: string[]; reclaimed: string[] }> {
     const config = this.supervisorSettings();
     if (!config.enabled) return { nudged: [], reclaimed: [] };
+    // One pass at a time: a slow tick (harness inspection, reports) must not overlap the next one
+    // and decide on the same snapshot twice.
+    if (this.supervisorRunning) return { nudged: [], reclaimed: [] };
+    this.supervisorRunning = true;
+    try {
+      return await this.supervisorPass(config, nowMs);
+    } finally {
+      this.supervisorRunning = false;
+    }
+  }
+
+  private supervisorRunning = false;
+
+  private async supervisorPass(
+    config: SessionSupervisorConfig,
+    nowMs: number,
+  ): Promise<{ nudged: string[]; reclaimed: string[] }> {
     const sessions = await this.readAll();
     const live = await this.liveRunKeys(sessions);
     const nudged: string[] = [];
@@ -1154,6 +1171,19 @@ export class SessionManager {
       console.log(
         `[pi-phoenix] Swept ${String(swept.length)} orphaned session(s) as ${reason}: ${swept.join(", ")}`,
       );
+    }
+    // Nothing is executing yet at boot, so a kept row cannot have a tool in flight: clear the
+    // counter a crashed process may have left behind. Otherwise one leaked increment exempts that
+    // session from the supervisor forever (#130 re-review of P1-4).
+    if (kept.length > 0) {
+      await this.harness.commit(async (tx) => {
+        const sessions = await tx.doc(SessionsDoc);
+        for (const key of kept) {
+          const record = sessions.sessions[key];
+          if (record !== undefined && record.inFlightTools !== 0) record.inFlightTools = 0;
+        }
+        return undefined;
+      }, BACKGROUND_CONTEXT);
     }
     if (kept.length > 0) {
       console.log(

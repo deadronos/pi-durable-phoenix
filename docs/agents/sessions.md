@@ -326,10 +326,14 @@ lease, **admits the `failed` report in the same commit** (a session has no way t
 gone), and then stops the work itself: `abortTask` for the durable task **and**
 `conversation.abort({ background: true })` for the run — the same pair `close()` uses. Aborting the
 task alone leaves a live run burning tokens and writing to a staging slot whose lease was just
-released. The commit also re-checks activity, in-flight tools and live runs, because the decision came
-from a snapshot taken earlier in the pass.
+released. The commit re-checks state, activity and in-flight tools, because the decision came from a
+snapshot taken earlier in the pass; live runs are read immediately before the commit rather than inside
+it (the harness inspection is async and cannot join the commit), so a run that starts in that window is
+caught by the next pass rather than by this one.
 
-Each nudge and reclaim writes a `type: "session"` audit event. A lease that expired while its holder
+Only one pass runs at a time: a tick that is still inspecting or reporting makes the next tick a
+no-op, so two passes cannot decide on the same snapshot. Each nudge and reclaim writes a
+`type: "session"` audit event. A lease that expired while its holder
 has tools in flight is the one failure the supervisor cannot fix (a hung tool call is not a wedge), so
 it is reported **once per stale lease** to the owner conversation as a `system` message and audited as
 `lease-stale` — not logged every 60 s forever.
