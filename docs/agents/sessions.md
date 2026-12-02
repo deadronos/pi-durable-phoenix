@@ -207,9 +207,21 @@ further spawns are refused with a message telling the caller to close one first.
   submitting; a refused session becomes `waiting`, sleeps 15 s and retries. The lease is released on
   settle or abort. An elapsed lease stays held while the owning durable task is live, including
   across worker restarts. A stale lease with no live task can be reclaimed.
+- **`readOnly` spawns skip the lease and lose `write`/`edit`** (#114 review P2-5). A read-only task
+  promised not to touch the staging slot, but kept every tool that could: the conversation is now
+  created with `write` and `edit` removed (`READ_ONLY_FORBIDDEN_TOOLS`), so the promise is a
+  capability rather than a comment on the row. `bash` stays — a reviewer needs `git`, `rg` and the
+  test suite — which is why `readOnly` narrows the _lease_ claim and is not a security boundary. The
+  warm worker is never read-only (`spawnWarm` clears the flag), so its shared conversation keeps the
+  full tool set.
 - **Persona discipline** — owner-role sessions other than `main` are refused `memory_*` tools and any
   `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
   report back; only `main` writes them.
+- **No durable owner work from a delegate** (#114 review P1-1) — a delegated worker is refused
+  `cron_add`, `phoenix_queue_wakeup` and `phoenix_sync_staging` in the `beforeTool` hook
+  (`DELEGATION_RESERVED_TOOLS`). Each would outlive the worker with the owner's authority: a
+  permanent scheduled prompt in the owner conversation, work that runs as the owner on the next boot,
+  or a `rmSync`/`cpSync` over the slot the owner is editing. A chat keeps all three.
 
 ## Turn-boundary scheduling & the lease break (P5)
 

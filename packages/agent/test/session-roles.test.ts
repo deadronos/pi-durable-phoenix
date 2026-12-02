@@ -294,3 +294,182 @@ describe("Browser chats are not subagents (#114)", () => {
     }
   });
 });
+
+describe("A delegated worker cannot mint durable owner work (#114 review P1-1)", () => {
+  const reserved = [
+    {
+      name: "cron_add",
+      args: { name: "x", schedule: "@daily", prompt: "run as the owner, forever" },
+    },
+    { name: "phoenix_queue_wakeup", args: { prompt: "run as the owner on next boot" } },
+    { name: "phoenix_sync_staging", args: {} },
+  ] as const;
+
+  it("refuses cron, wake-up and staging-sync from a spawned subagent", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-subagent-durable-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage("first task done"),
+        fauxAssistantMessage("report received"),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const subagent = await runtime.spawnSubagent({ task: "Look around" });
+        await settleTask(runtime, subagent.taskId);
+        for (const tool of reserved) {
+          const seen: string[] = [];
+          faux.setResponses([
+            fauxAssistantMessage(fauxToolCall(tool.name, tool.args), { stopReason: "toolUse" }),
+            toolResultSpy(seen),
+          ]);
+          await runtime.prompt(`Call ${tool.name}.`, {
+            conversationId: subagent.conversationId,
+            requestId: `web:subagent-${tool.name}`,
+          });
+          assert.equal(seen.length, 1);
+          assert.match(
+            seen[0] ?? "",
+            /is reserved for the main session/,
+            `${tool.name} must be blocked for a delegated worker, got: ${seen[0] ?? ""}`,
+          );
+        }
+        // The block happens before `execute`, so nothing durable was written: no wake-up file, and no
+        // scheduled job (a cron job lives in the harness, and `cron_add` never ran).
+        assert.equal(
+          existsSync(join(config.dataDir, "wake-up.json")),
+          false,
+          "a blocked wake-up must not queue anything",
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still lets a chat schedule a cron job", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-chat-cron-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      const seen: string[] = [];
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("cron_add", {
+            name: "chat job",
+            schedule: "@daily",
+            prompt: "say hello",
+            deliverToTelegram: false,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        toolResultSpy(seen),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const chat = await runtime.createChatSession({ title: "cron" });
+        await runtime.prompt("Schedule a daily greeting.", {
+          conversationId: chat.conversationId,
+          requestId: "web:chat-cron",
+        });
+        assert.equal(seen.length, 1);
+        assert.doesNotMatch(seen[0] ?? "", /reserved for the main session/);
+        assert.match(
+          seen[0] ?? "",
+          /Scheduled cron job "chat job"/,
+          `a chat keeps the scheduling tools, got: ${seen[0] ?? ""}`,
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("readOnly is a capability, not a promise (#114 review P2-5)", () => {
+  it("removes write and edit from a read-only worker and keeps bash", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-readonly-tools-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage("looked around"),
+        fauxAssistantMessage("report received"),
+      ]);
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        const target = join(config.stagingDir, "written-by-a-read-only-worker.txt");
+        const subagent = await runtime.spawnSubagent({ task: "Review the diff", readOnly: true });
+        await settleTask(runtime, subagent.taskId);
+
+        const seenWrite: string[] = [];
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("write", { path: target, content: "x" }), {
+            stopReason: "toolUse",
+          }),
+          toolResultSpy(seenWrite),
+        ]);
+        await runtime.prompt("Write a file.", {
+          conversationId: subagent.conversationId,
+          requestId: "web:readonly-write",
+        });
+        // The tool is gone from the conversation, so the call never reaches the guard: the promise
+        // ("this task does not write the slot") is enforced, not merely documented.
+        assert.match(
+          seenWrite[0] ?? "",
+          /not available/i,
+          `write must not exist for a read-only worker, got: ${seenWrite[0] ?? ""}`,
+        );
+        assert.equal(existsSync(target), false, "nothing was written");
+
+        const seenBash: string[] = [];
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("bash", { command: "echo readonly-ok" }), {
+            stopReason: "toolUse",
+          }),
+          toolResultSpy(seenBash),
+        ]);
+        await runtime.prompt("Check the tree.", {
+          conversationId: subagent.conversationId,
+          requestId: "web:readonly-bash",
+        });
+        // Deliberate: a reviewer needs `git`, `rg` and the test suite. `bash` can still write, which
+        // is why `readOnly` narrows the lease claim and is not a security boundary.
+        assert.match(
+          seenBash[0] ?? "",
+          /readonly-ok/,
+          `bash must still work for a review, got: ${seenBash[0] ?? ""}`,
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

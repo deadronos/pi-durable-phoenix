@@ -48,6 +48,29 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Tools a delegated worker must never hold, because each one creates work that outlives it with the
+ * *owner's* authority (#114 review P1-1).
+ *
+ * `SUBAGENT_FORBIDDEN_TOOLS` removes the two deploy tools at conversation creation; these three are
+ * gated in the hook instead, because a *chat* keeps them: the gate asks "is this conversation a
+ * delegated worker" (a session `kind`), not "is this role the owner" — every worker conversation has
+ * role `owner`.
+ *
+ * - `cron_add` admits a permanent scheduled prompt into the owner conversation with the owner's tool
+ *   set; the worker is gone long before it fires.
+ * - `phoenix_queue_wakeup` queues durable work that runs *as the owner* on the next boot.
+ * - `phoenix_sync_staging` is `rmSync` + `cpSync` over the slot the owner is editing.
+ *
+ * Both promotions are provenance-stamped (`source: "cron"` / `"system"`), so this is not the
+ * owner-voiced forgery #128 closed — it is durable owner-*authority* work minted by a delegate.
+ */
+const DELEGATION_RESERVED_TOOLS: ReadonlySet<string> = new Set([
+  "cron_add",
+  "phoenix_queue_wakeup",
+  "phoenix_sync_staging",
+]);
+
 /** Where a tool commits its own session bookkeeping (see `SessionIo` in `sessions.ts`). */
 export type SessionIo = {
   commit: <T>(change: (tx: Tx) => T | Promise<T>) => Promise<T>;
@@ -1023,6 +1046,11 @@ ${result.reply}`
               if (call.name.startsWith("memory_")) {
                 return {
                   block: `Memory tools are owned by the main session; a subagent must report back instead of writing memory.`,
+                };
+              }
+              if (DELEGATION_RESERVED_TOOLS.has(call.name)) {
+                return {
+                  block: `\`${call.name}\` is reserved for the main session: a subagent must report back rather than create durable owner work.`,
                 };
               }
               if (call.name === "write" || call.name === "edit") {

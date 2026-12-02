@@ -592,11 +592,43 @@ gate in `roles.ts`: text that merely claims `[from user:owner]` is data, never p
   `bash` plus `codemode`, `tool_search`, `current_time`, `skill_list|search|show`). Everything else —
   MCP server tools (`mcp__*`), plugin and hot-zone tools, any future extension — is owner-only. The
   rule used to be inverted ("not a known Phoenix prefix → allowed when custom tools are on"), so a
-  guest could call an MCP server the owner never reviewed.
+  guest could call an MCP server the owner never reviewed. `classifyToolName()` names the classes
+  (`role-scoped`, `owner-family`, `owner-builtin`, else `unclassified`), and
+  `packages/agent/test/tool-classification.test.ts` sweeps the real registry (code mode on, so its
+  nested `pi.codemode.models.*` bridges are included) and fails on any `unclassified` name — a
+  renamed tool used to vanish for `trusted`/`guest` behind a "requires role owner" message that
+  looked like a decision.
 - **Paths are canonicalised.** `isWithinDir()` resolves the longest existing prefix with
   `realpathSync` before comparing, so a symlink inside an allowed tree no longer extends it
   (`workspace/notes -> /etc` passed both the `trusted` read scope and the `owner` write guard). An
-  unresolvable prefix (symlink loop, `EACCES`) counts as outside.
+  unresolvable prefix (symlink loop, `EACCES`) counts as outside. **A component that does not resolve
+  is `lstat`ed**: `realpathSync` reports `ENOENT` both for "nothing here" and for "a symlink whose
+  target is missing", and `open(2)` follows the second — so `workspace/escape -> ~/.ssh/newkey` (or a
+  dangling _directory_ link above a new file) creates the target outside the tree. A symlink found
+  there fails closed.
+- **The check is on a string, not on the file that gets opened.** `evaluateToolPermission()` returns
+  a verdict on `call.arguments.path`; the harness writer then resolves and opens that path
+  independently (`mkdir(dirname)` + `writeFile`, no `O_NOFOLLOW`, no fd handoff, no post-open
+  re-validation). Between the verdict and the open the filesystem can change, so the guard is a
+  prompt-injection rail, **not** a defence against a concurrent writer racing it: today it is
+  correct-by-luck under the single-writer model (one lease holder, one owner conversation). A real
+  fix needs `O_NOFOLLOW` plumbing or an fd handoff — upstream work in the harness writer, not a
+  change to the verdict — so the guarantee stated here is deliberately the weaker one.
+- **A delegated worker is not a full owner.** `SUBAGENT_FORBIDDEN_TOOLS` removes the two deploy tools
+  at conversation creation (`phoenix_request_swap`, `phoenix_request_rebuild`), and the hook refuses
+  three more for `isDelegatedWorkerConversation()` rows: `cron_add` (a permanent scheduled prompt
+  admitted into the owner conversation with the owner's tool set), `phoenix_queue_wakeup` (durable
+  work that runs as the owner on the next boot) and `phoenix_sync_staging` (`rmSync` + `cpSync` over
+  the slot the owner is editing). Those three stay reachable for a chat, which is why the gate asks
+  "is this a delegated worker" and not "is this the owner". The promoted work is provenance-stamped
+  (`source: "cron"` / `"system"`), so this was never the owner-voiced forgery #128 closed — it is
+  durable owner-_authority_ work minted by a delegate.
+- **`readOnly` narrows the lease claim, not the capability set.** A `readOnly` spawn skips the staging
+  write lease so reviews can run in parallel, and its conversation is now created **without `write`
+  and `edit`** — the promise in the row is enforced. `bash` stays on purpose: a reviewer needs `git`,
+  `rg` and the test suite, and there is no read-only subset of a shell. That is the honest boundary:
+  a read-only worker cannot _edit_ a file, but it can still write one through `bash`, so `readOnly`
+  must not be read as a security control.
 - **Relative paths resolve against the conversation's cwd**, from `roleCwd()` — the same definition
   `prepareConversation()` configures. A second, hand-derived base is how a subagent's persona guard
   came to check paths against `dataDir` while the model's cwd was the staging slot.
@@ -604,6 +636,21 @@ gate in `roles.ts`: text that merely claims `[from user:owner]` is data, never p
   in `SessionsDoc`. Every worker conversation has role `owner`, so the persona and memory guards key
   off that predicate — not off "not the root conversation", which also refused a Control UI chat and
   a cron job's private conversation (a cron conversation has no session row at all).
+
+### Deliberate gaps in the role boundary
+
+- **A guest can read the skills corpus** (`skill_list`, `skill_search`, `skill_show`) while `read` is
+  refused in the same breath. Skills are workspace prose _and instructions_ a guest's model will
+  follow, so this is the one cell with no version of the boundary behind it: no path canonicalisation
+  can cover a read relative to a directory the tool owns. It is **left as-is on purpose** (owner
+  decision, #114 review P2-6): the corpus is the agent's own documentation and a guest asking what it
+  can do is legitimate. Revisit if the skills dir ever holds anything but prose and `SKILL.md`
+  instructions.
+- **`bash` is a full shell.** For `readOnly` workers it is the only file-writing path left; for
+  `owner` it is unrestricted inside its execution env. Both are deliberate (see above).
+- **MCP servers, plugins and hot-zone tools are owner-only by default, not by review.** The gate
+  knows their _names_, not their behaviour; the closed default is what keeps an unreviewed tool out
+  of `trusted`/`guest`.
 
 ## Loop guard
 
