@@ -23,13 +23,13 @@ Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, a
 
 Fix durable task idempotency, state-loss bugs, concurrency races, and role/path boundaries.
 
-- [ ] **#113** — `bug(agent)`: fix `flushToolUsage` lifetime counter wipe, scope `LoopGuard` per `conversationId`, fix `showThinking: "final"` (`answer?.model?.[0]`), detach `handlePostBootNotices()` from fatal boot exit.
+- [x] **#113** — `bug(agent)`: fix `flushToolUsage` lifetime counter wipe, scope `LoopGuard` per `conversationId`, fix `showThinking: "final"` (`answer?.model?.[0]`), detach `handlePostBootNotices()` from fatal boot exit.
 - [x] **#112** — `bug(agent)`: fix `control-ui-chat-task.ts` stuck `admit` & post-commit mirror loss, wire `hotZone.reload()`/`configure()`/`withOriginMarker()` for browser prompts, scope `live.approvals` per conversation.
-- [ ] **#114** — `security(roles)`: stop misclassifying browser chats/cron as subagents, add `realpathSync()` to `isWithinDir()`, gate `mcp__*`/plugin/hot tools to `owner`, fix subagent `maxTurns`/`spawnWarm`/`steer`.
+- [x] **#114** — `security(roles)`: stop misclassifying browser chats/cron as subagents, add `realpathSync()` to `isWithinDir()`, gate `mcp__*`/plugin/hot tools to `owner`, fix subagent `maxTurns`/`spawnWarm`/`steer`.
 
 **Execution note:** Land `#113` before `#112` (both touch `packages/agent/src/runtime.ts`); `#114` can run in parallel.
 
-**Status: in progress** — #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 remain open.
+**Status: in review** — #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 are implemented in PR #134, one commit per finding, each with a test that fails on the pre-fix code. Two findings were already fixed and are reported rather than re-fixed: subagent `steer` on a finished session (#130) and `spawnWarm`'s `turns`/`inFlightTools`/`nudges` reset (#130).
 
 ---
 
