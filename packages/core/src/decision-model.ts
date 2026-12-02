@@ -73,7 +73,23 @@ function redactContext(value: unknown): unknown {
   );
 }
 
-export function createDecisionModel(provider: DecisionProvider, timeoutMs = 1500): DecisionModel {
+function asConfidence(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? value
+    : undefined;
+}
+
+/**
+ * `confidenceThreshold` upgrades "caller-defined fallback" from *error* to *uncertainty* (#135):
+ * below the threshold (or with no confidence reported while one is set) the caller's fallback is
+ * returned instead of a guess. Zero disables the gate, so existing providers behave unchanged.
+ */
+export function createDecisionModel(
+  provider: DecisionProvider,
+  timeoutMs = 1500,
+  confidenceThreshold = 0,
+): DecisionModel {
+  const threshold = Math.min(1, Math.max(0, confidenceThreshold));
   return {
     id: provider.id,
     async decide<T extends string>(request: DecisionRequest<T>): Promise<DecisionResult<T>> {
@@ -98,15 +114,32 @@ export function createDecisionModel(provider: DecisionProvider, timeoutMs = 1500
         if (typeof raw === "object" && raw !== null && "choice" in raw) {
           const choice = request.choices.find((candidate) => candidate === raw.choice);
           if (choice !== undefined) {
-            const confidence = "confidence" in raw ? raw.confidence : undefined;
+            const confidence = asConfidence("confidence" in raw ? raw.confidence : undefined);
+            if (threshold > 0) {
+              if (confidence === undefined) {
+                return {
+                  choice: request.fallback,
+                  source: "fallback",
+                  latencyMs: elapsed(),
+                  reason: `confidence missing, threshold ${threshold.toFixed(2)}`,
+                };
+              }
+              if (confidence < threshold) {
+                return {
+                  choice: request.fallback,
+                  confidence,
+                  source: "fallback",
+                  latencyMs: elapsed(),
+                  reason: `confidence ${confidence.toFixed(2)} below ${threshold.toFixed(2)} (model said ${choice})`,
+                };
+              }
+            }
             const reason = "reason" in raw ? raw.reason : undefined;
             return {
               choice,
               source: "model",
               latencyMs: elapsed(),
-              ...(typeof confidence === "number" && confidence >= 0 && confidence <= 1
-                ? { confidence }
-                : {}),
+              ...(confidence === undefined ? {} : { confidence }),
               ...(typeof reason === "string" ? { reason: redactText(reason).slice(0, 300) } : {}),
             };
           }
