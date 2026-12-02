@@ -651,11 +651,13 @@ export function createTelegramBridge(
     const conv = await runtime.conversationForUser(access);
     const persona = await runtime.getConversationPersona(conv.id);
     await ctx.reply(
-      [
-        "pi-phoenix is online.",
-        `Role: ${access.role} | Persona: ${persona}`,
-        ...(await collectStatusLines(access)),
-      ].join("\n"),
+      redactText(
+        [
+          "pi-phoenix is online.",
+          `Role: ${access.role} | Persona: ${persona}`,
+          ...(await collectStatusLines(access)),
+        ].join("\n"),
+      ),
     );
   });
 
@@ -668,11 +670,13 @@ export function createTelegramBridge(
     const conv = await runtime.conversationForUser(access);
     const persona = await runtime.getConversationPersona(conv.id);
     await ctx.reply(
-      [
-        `Role: ${access.role} (conv #${String(conv.id)})`,
-        `Persona: ${persona}`,
-        ...(await collectStatusLines(access)),
-      ].join("\n"),
+      redactText(
+        [
+          `Role: ${access.role} (conv #${String(conv.id)})`,
+          `Persona: ${persona}`,
+          ...(await collectStatusLines(access)),
+        ].join("\n"),
+      ),
     );
   });
 
@@ -707,13 +711,15 @@ export function createTelegramBridge(
     // Be explicit: queueing is not building. The host broker refuses any request the owner has
     // not approved on the host, so a reply that implies "rebuilding now" would be a lie (#121).
     await ctx.reply(
-      [
-        `🧱 Rebuild request ${queued.id} queued for ${queued.ref}.`,
-        "Nothing is rebuilt yet: the host broker only runs a request it has approved.",
-        "On the host, approve this exact request with:",
-        `host-deploy-broker.ts --approve ${queued.id} ${queued.digest}`,
-        "The broker also refuses a dirty host tree, a request older than 15 minutes, or one during the rebuild cooldown.",
-      ].join("\n"),
+      redactText(
+        [
+          `🧱 Rebuild request ${queued.id} queued for ${queued.ref}.`,
+          "Nothing is rebuilt yet: the host broker only runs a request it has approved.",
+          "On the host, approve this exact request with:",
+          `host-deploy-broker.ts --approve ${queued.id} ${queued.digest}`,
+          "The broker also refuses a dirty host tree, a request older than 15 minutes, or one during the rebuild cooldown.",
+        ].join("\n"),
+      ),
     );
   });
 
