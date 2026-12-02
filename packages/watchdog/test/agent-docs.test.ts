@@ -39,7 +39,10 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
     assert.equal(result.ok, true, JSON.stringify(result.errors));
     assert.ok(result.stats.agentsMdLines <= MAX_AGENTS_MD_LINES);
     assert.ok(result.stats.topicFiles >= 3);
-    assert.ok(result.stats.totalLearnings >= 3);
+    // No floor on entries: consolidation empties a topic file once its rules are promoted (#123,
+    // 14 -> 0 on 2026-12-02). Counting is covered by the fixture tests below.
+    assert.ok(result.stats.totalLearnings >= 0);
+    assert.deepEqual(result.warnings, []);
   });
 
   it("rejects malformed timestamps, missing bodies, broken links, and oversized AGENTS.md", () => {
