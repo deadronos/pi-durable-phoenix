@@ -7,7 +7,12 @@ import {
   type TelegramBridge,
   TelegramDeliveryQueue,
 } from "@pi-phoenix/channel-telegram";
-import { loadAgentConfig, MAIN_SESSION_KEY, SWAP_EXIT_CODE } from "@pi-phoenix/core";
+import {
+  loadAgentConfig,
+  MAIN_SESSION_KEY,
+  recordBootCredentialAudit,
+  SWAP_EXIT_CODE,
+} from "@pi-phoenix/core";
 
 import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui-adapter.ts";
 import {
@@ -31,6 +36,9 @@ let requestShutdown: ((exitCode: number) => void) | undefined;
 async function main(): Promise<void> {
   const config = loadAgentConfig();
   mkdirSync(config.dataDir, { recursive: true });
+  // #140 P2-6: the boot audit record is written here, not inside loadAgentConfig — a config load
+  // must not write to a data directory it merely derived from the environment.
+  recordBootCredentialAudit(config);
   const delivery = config.headless
     ? undefined
     : new TelegramDeliveryQueue(join(config.dataDir, "telegram.sqlite"));

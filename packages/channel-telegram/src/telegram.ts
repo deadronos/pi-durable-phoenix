@@ -4,6 +4,7 @@ import {
   DEFAULT_SESSION_SUPERVISOR,
   type AgentConfig,
   type BackupEntry,
+  describeOpenCodeAuth,
   describeThinking,
   describeToolExposure,
   type DeployReport,
@@ -11,6 +12,7 @@ import {
   formatSessionPrunePlan,
   isValidGitRef,
   type MemoryManager,
+  type OpenCodeAuthSummary,
   oppositeSlot,
   redactAndClamp,
   redactConfigSnapshot,
@@ -226,6 +228,8 @@ export interface PhoenixChannelRuntime {
     skipped: string[];
     errors: string[];
   };
+  /** Boot-time OpenCode credential resolution (#131) — fingerprints only, never the key. */
+  openCodeAuthSummary?(): OpenCodeAuthSummary | undefined;
   sessions?(): Promise<SessionSummaryPayload[]>;
   /** The supervisor policy in force (#126), so `/agents` renders the configured thresholds. */
   supervisorConfig?(): SessionSupervisorConfig;
@@ -439,6 +443,8 @@ export interface StatusSnapshot {
     effective: "file" | "defaults" | "previous";
   };
   hotZone?: { installed: string[]; errors: string[] };
+  /** Which credential store the running process hydrated (#131), fingerprints only. */
+  providerAuth?: OpenCodeAuthSummary;
   toolExposure?: ToolExposure & { codemode: boolean };
   thinking?: ThinkingResolution;
   toolUsage?: string | null;
@@ -459,6 +465,18 @@ export function formatStatusLines(input: StatusSnapshot): string[] {
     }
   }
   lines.push(`Model: ${input.model}`);
+  // #131: "pi says ready, Phoenix says not configured" was invisible. Name the winning store —
+  // or say plainly that there is none, and list what was checked.
+  if (input.providerAuth !== undefined) {
+    lines.push(describeOpenCodeAuth(input.providerAuth));
+    // #140 P2-3: the disagreement and env-precedence warnings were printed only when nothing was
+    // configured — i.e. never in the one state where two surfaces disagree. The two the line above
+    // already states (no key, pi fallback) are skipped so nothing appears twice (#140 P2-7).
+    for (const warning of input.providerAuth.warningDetails) {
+      if (warning.code === "unconfigured" || warning.code === "pi-fallback") continue;
+      lines.push(`  ⚠️ ${warning.message}`);
+    }
+  }
   // The cap that decides when context is summarised is worth seeing (#104).
   if (input.compaction !== undefined) lines.push(`Compaction: ${input.compaction}`);
   // A rejected config used to be a console.warn nobody reads (#57 follow-up).
@@ -651,6 +669,7 @@ export function createTelegramBridge(
       pid: process.pid,
       stagingDir: config.stagingDir,
       hotZone: runtime.hotZoneStatus?.(),
+      providerAuth: runtime.openCodeAuthSummary?.(),
       model: `${behavior.model.provider}/${behavior.model.modelId}`,
       compaction: runtime.compactionStatus?.(),
       configHealth: runtime.configHealth?.(),

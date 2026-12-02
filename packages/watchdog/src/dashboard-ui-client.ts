@@ -1210,13 +1210,32 @@ export function renderDashboardClient(): string {
           const disconnectBtn = document.getElementById("btn-oc-disconnect");
           if (disconnectBtn) disconnectBtn.hidden = !data.configured;
           if (data.configured) {
+            // #131: the fingerprint lets an operator match this against the /status line and
+            // the auth-audit trail without either surface ever holding the key.
+            // #140 P2-1: the masked key is gone — it was eight characters of the live key on a
+            // surface that has no auth by default, and the fingerprint identifies it just as well.
             renderAsyncState(
               els.ocStatus,
               "ready",
-              "connected (" + data.source + " · " + data.maskedKey + ")",
+              "connected (" +
+                data.source +
+                (data.fingerprint ? " · " + data.fingerprint : "") +
+                (data.storeConfigured === false ? " · not in the dashboard store" : "") +
+                ")",
             );
           } else {
-            renderAsyncState(els.ocStatus, "empty", "not configured");
+            // Name every store that was checked: "not configured" alone is what made the
+            // two-store trap (#131) invisible for a day.
+            renderAsyncState(
+              els.ocStatus,
+              "empty",
+              "not configured — checked " +
+                ((data.checked && data.checked.length > 0 ? data.checked : ["no stores"])
+                  .join(", ") || "no stores"),
+            );
+          }
+          if (data.warnings && data.warnings.length > 0) {
+            console.warn("[opencode-auth] " + data.warnings.join(" "));
           }
           if (data.modelConfig && data.modelConfig.provider === "opencode-go") {
             selectConfiguredModel(els.ocModel, data.modelConfig.modelId);
@@ -1261,16 +1280,22 @@ export function renderDashboardClient(): string {
       document.getElementById("btn-oc-disconnect").addEventListener("click", () => {
         openConfirm(
           "Disconnect OpenCode Go?",
-          "This removes the stored OpenCode credentials (auth.json). The agent keeps running with whatever model is configured until the next restart.",
+          "This removes the stored OpenCode credentials from auth.json (the opencode-go and older opencode entries) and restarts the active slot so the agent stops using the key. A key that comes from OPENCODE_API_KEY or the pi CLI store is not affected.",
           "/api/auth/opencode",
           true,
           {
             action: "OpenCode disconnect",
             method: "DELETE",
-            body: {},
+            // #140 P2-4: a clear can request the restart the save path always had; without it the
+            // agent keeps its boot-time key and "removed" only describes the file.
+            body: { restart: true },
             onDone: async (res) => {
               if (res.ok) {
-                renderAsyncState(els.ocFeedback, "ready", "OpenCode credentials removed.");
+                renderAsyncState(
+                  els.ocFeedback,
+                  "ready",
+                  "Removed from auth.json. Restarting the active slot...",
+                );
               } else {
                 await renderResponseFailure(els.ocFeedback, res, "Failed to disconnect OpenCode Go.");
               }

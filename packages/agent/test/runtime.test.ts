@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -18,6 +18,7 @@ import {
   getIpcPaths,
   loadAgentConfig,
   readJsonIfExists,
+  recordBootCredentialAudit,
   type RestartFlagPayload,
   type RollbackNotice,
   type WakeupNotice,
@@ -405,7 +406,7 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
     }
   });
 
-  it("hydrates OPENCODE_API_KEY from opencode auth.json and reads model-config.json override", () => {
+  it("hydrates OPENCODE_API_KEY from the dashboard store and reads model-config.json override", () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-oc-config-"));
     try {
       const dataDir = join(dir, "data");
@@ -424,11 +425,129 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
         PHOENIX_HEADLESS: "1",
         PHOENIX_DATA_DIR: dataDir,
         PHOENIX_OPENCODE_AUTH_PATH: authPath,
+        HOME: join(dir, "home"),
       };
       const cfg = loadAgentConfig(env);
       assert.equal(env.OPENCODE_API_KEY, "sk-test-opencode-1234");
       assert.equal(cfg.provider, "opencode-go");
       assert.equal(cfg.modelId, "deepseek-v4.1-flash");
+      assert.equal(cfg.openCodeAuth?.source, "opencode-auth-json");
+      assert.equal(cfg.openCodeAuth?.configured, true);
+      assert.equal(cfg.openCodeAuth?.fingerprint?.includes("sk-test-opencode-1234"), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #131: `pi auth login` alone must be enough — the pi store is a fallback, never a write target.
+  it("falls back to the pi CLI store when the dashboard store holds no key", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-oc-pi-"));
+    try {
+      const dataDir = join(dir, "data");
+      const home = join(dir, "home");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+      writeFileSync(
+        join(home, ".pi", "agent", "auth.json"),
+        JSON.stringify({ "opencode-go": { type: "api", key: "oc-pi-fallback-key-1234" } }),
+      );
+
+      const env: NodeJS.ProcessEnv = {
+        PHOENIX_HEADLESS: "1",
+        PHOENIX_DATA_DIR: dataDir,
+        PHOENIX_OPENCODE_AUTH_PATH: join(dir, "empty", "auth.json"),
+        XDG_DATA_HOME: join(dir, "xdg"),
+        HOME: home,
+      };
+      const cfg = loadAgentConfig(env);
+      assert.equal(env.OPENCODE_API_KEY, "oc-pi-fallback-key-1234");
+      assert.equal(cfg.openCodeAuth?.source, "pi-auth-json");
+      assert.match(cfg.openCodeAuth?.warnings.join(" ") ?? "", /fallback/);
+      // The pi store is read, not adopted: nothing is written next to it.
+      assert.deepEqual(
+        readFileSync(join(home, ".pi", "agent", "auth.json"), "utf8"),
+        JSON.stringify({ "opencode-go": { type: "api", key: "oc-pi-fallback-key-1234" } }),
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #131: boot must survive a missing credential and say so — the age of `pi says ready` while
+  // every turn failed started with this being silent.
+  it("boots without a key, audits the resolution and reports it as unconfigured", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-oc-none-"));
+    try {
+      const dataDir = join(dir, "data");
+      mkdirSync(dataDir, { recursive: true });
+      const env: NodeJS.ProcessEnv = {
+        PHOENIX_HEADLESS: "1",
+        PHOENIX_DATA_DIR: dataDir,
+        PHOENIX_OPENCODE_AUTH_PATH: join(dir, "own", "auth.json"),
+        XDG_DATA_HOME: join(dir, "xdg"),
+        HOME: join(dir, "home"),
+        OPENCODE_API_KEY: "",
+      };
+
+      const cfg = loadAgentConfig(env);
+      assert.equal(env.OPENCODE_API_KEY, "", "an empty env var stays absent, it is not invented");
+      assert.equal(cfg.openCodeAuth?.configured, false);
+      assert.equal(cfg.openCodeAuth?.source, null);
+      assert.match(cfg.openCodeAuth?.warnings[0] ?? "", /No OpenCode credential is configured/);
+      // #140 P2-6: loading a config writes nothing — the boot site records the audit explicitly.
+      assert.equal(existsSync(join(dataDir, "auth-audit.jsonl")), false);
+
+      recordBootCredentialAudit(cfg);
+      const audit = readFileSync(join(dataDir, "auth-audit.jsonl"), "utf8")
+        .trimEnd()
+        .split("\n")
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      assert.equal(audit[0]?.type, "auth");
+      assert.equal(audit[0]?.action, "resolve");
+      assert.equal(audit[0]?.actor, "agent-boot");
+      assert.deepEqual(audit[0]?.result, { configured: false, state: "unconfigured" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("records a disagreement between the dashboard and pi stores without writing to either", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-oc-disagree-"));
+    try {
+      const dataDir = join(dir, "data");
+      const home = join(dir, "home");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+      mkdirSync(join(dir, "own"), { recursive: true });
+      writeFileSync(
+        join(dir, "own", "auth.json"),
+        JSON.stringify({ "opencode-go": { type: "api", key: "oc-ours-key-000000" } }),
+      );
+      writeFileSync(
+        join(home, ".pi", "agent", "auth.json"),
+        JSON.stringify({ "opencode-go": { type: "api", key: "oc-theirs-key-999999" } }),
+      );
+
+      const env: NodeJS.ProcessEnv = {
+        PHOENIX_HEADLESS: "1",
+        PHOENIX_DATA_DIR: dataDir,
+        PHOENIX_OPENCODE_AUTH_PATH: join(dir, "own", "auth.json"),
+        XDG_DATA_HOME: join(dir, "xdg"),
+        HOME: home,
+      };
+      const cfg = loadAgentConfig(env);
+      assert.equal(cfg.openCodeAuth?.source, "opencode-auth-json");
+      assert.equal(cfg.openCodeAuth?.disagreement !== null, true);
+
+      recordBootCredentialAudit(cfg);
+      const text = readFileSync(join(dataDir, "auth-audit.jsonl"), "utf8");
+      assert.equal(text.includes("oc-ours-key-000000"), false);
+      assert.equal(text.includes("oc-theirs-key-999999"), false);
+      const actions = text
+        .trimEnd()
+        .split("\n")
+        .map((line) => (JSON.parse(line) as { action: string }).action);
+      assert.deepEqual(actions, ["resolve", "disagree"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -144,8 +144,12 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
 
       // 7. OpenCode Go auth API saves masked key & model override
       const prevAuthPath = process.env.PHOENIX_OPENCODE_AUTH_PATH;
+      const prevPiAuthPath = process.env.PHOENIX_PI_AUTH_PATH;
       const prevApiKey = process.env.OPENCODE_API_KEY;
       process.env.PHOENIX_OPENCODE_AUTH_PATH = join(runtimeDir, "opencode-auth.json");
+      // #131: the resolver falls back to the pi CLI store, which exists on a real machine. Pin it
+      // to an empty temp path so "cleared" really means "no credential anywhere".
+      process.env.PHOENIX_PI_AUTH_PATH = join(runtimeDir, "pi-auth.json");
       delete process.env.OPENCODE_API_KEY;
       try {
         const saveRes = await fetch(`${baseUrl}/api/auth/opencode`, {
@@ -164,24 +168,46 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
           status: {
             configured: boolean;
             source: string;
-            maskedKey: string;
+            fingerprint: string;
+            storeConfigured: boolean;
             modelConfig: { provider: string; modelId: string };
           };
         };
         assert.equal(saved.ok, true);
         assert.equal(saved.status.configured, true);
         assert.equal(saved.status.source, "opencode-auth-json");
-        assert.equal(saved.status.maskedKey, "sk-o…9876");
+        assert.equal(saved.status.storeConfigured, true);
+        // #140 P2-1: the response identifies the key by fingerprint, never by part of the value.
+        assert.match(saved.status.fingerprint, /^sha256:[0-9a-f]{8} len:\d+$/);
+        assert.equal(JSON.stringify(saved).includes("sk-o"), false);
+        assert.equal(JSON.stringify(saved).includes("9876"), false);
         assert.equal(saved.status.modelConfig.provider, "opencode-go");
         assert.equal(saved.status.modelConfig.modelId, "deepseek-v4.1-flash");
 
         const clearRes = await fetch(`${baseUrl}/api/auth/opencode`, {
           method: "DELETE",
           headers: { "content-type": "application/json" },
+          // A clear takes the same `restart` flag the save path always had.
+          body: JSON.stringify({ restart: false }),
         });
         assert.equal(clearRes.status, 200);
-        const cleared = (await clearRes.json()) as { status: { configured: boolean } };
+        const cleared = (await clearRes.json()) as {
+          status: { configured: boolean; storeConfigured: boolean; removedEntries: unknown[] };
+        };
         assert.equal(cleared.status.configured, false);
+        assert.equal(cleared.status.storeConfigured, false);
+        assert.deepEqual(
+          cleared.status.removedEntries,
+          [
+            {
+              entryKey: "opencode-go",
+              fingerprint:
+                // eslint-disable-next-line no-useless-escape
+                (saved.status as unknown as { fingerprint: string }).fingerprint,
+            },
+          ],
+          "the clear reports which entry it removed, by fingerprint",
+        );
 
         // 8. GET/PUT /api/config
         const cfgPayload = {
@@ -271,6 +297,8 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       } finally {
         if (prevAuthPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
         else process.env.PHOENIX_OPENCODE_AUTH_PATH = prevAuthPath;
+        if (prevPiAuthPath === undefined) delete process.env.PHOENIX_PI_AUTH_PATH;
+        else process.env.PHOENIX_PI_AUTH_PATH = prevPiAuthPath;
         if (prevApiKey !== undefined) process.env.OPENCODE_API_KEY = prevApiKey;
       }
     } finally {
