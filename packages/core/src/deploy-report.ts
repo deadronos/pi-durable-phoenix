@@ -476,17 +476,18 @@ export async function buildDeployReport(input: DeployReportInput): Promise<Deplo
     } else {
       originMain = await resolveOriginMain(gitRoot);
       if (originMain.commit !== null && compared.length > 0) {
-        const diffs: TreeDiff[] = [];
-        for (const pkg of compared) {
-          diffs.push(
-            await diffWorkingTreeVsGit({
+        // #117: one `git diff` per package against a local ref, independent of each other. Run
+        // together: the report is built while the owner waits on `/status`.
+        const diffs = await Promise.all(
+          compared.map((pkg) =>
+            diffWorkingTreeVsGit({
               repoRoot: gitRoot,
-              ref: originMain.commit,
+              ref: originMain.commit as string,
               relPath: `packages/${pkg}/src`,
               workRoot: imageRoot,
             }),
-          );
-        }
+          ),
+        );
         imageVsOrigin = mergeTreeDiffs(diffs);
       }
       if (originMain.commit === null) {

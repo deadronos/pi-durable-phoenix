@@ -7,6 +7,7 @@ import { describe, it } from "node:test";
 import {
   checkSqliteIntegrity,
   createBackupSet,
+  createBackupSetAsync,
   type BackupSource,
   listBackupSets,
   pruneBackupSets,
@@ -165,6 +166,121 @@ describe("backup sets (#57)", () => {
         readdirSync(f.backupsDir).filter((name) => name.startsWith("broken-")),
         [],
         "a failed snapshot must not survive",
+      );
+    } finally {
+      f.cleanup();
+    }
+  });
+  // #116: `stampOf()` excluded `-` from the label class, but `createSqliteBackup()` keeps `-` and
+  // `_` in a label. A hyphenated label therefore produced a file no set could see: it was listed by
+  // `listBackups()` and never by `listBackupSets()`, so retention never deleted it.
+  it("lists and prunes a set whose label contains a hyphen", () => {
+    const f = fixture();
+    try {
+      const set = createBackupSet(
+        [
+          { label: "pre-pr49", path: join(f.dir, "agent.sqlite"), kind: "sqlite" },
+          { label: "pre-rebuild", path: join(f.dir, "phoenix.config.json"), kind: "file" },
+        ],
+        f.backupsDir,
+        { stamp: "2026-12-01T13-00-00-000Z" },
+      );
+      assert.equal(set.files.length, 2);
+
+      const sets = listBackupSets(f.backupsDir);
+      assert.equal(sets.length, 1);
+      assert.equal(sets[0]?.stamp, "2026-12-01T13-00-00-000Z");
+      assert.equal(sets[0]?.files.length, 2);
+
+      // Retention by set must reach it too.
+      const removed = pruneBackupSets(f.backupsDir, 1);
+      assert.deepEqual(removed, [], "the only set is the newest and stays");
+      createBackupSet(f.sources, f.backupsDir, { stamp: "2026-12-01T14-00-00-000Z" });
+      const afterPrune = pruneBackupSets(f.backupsDir, 1);
+      assert.ok(afterPrune.some((name) => name.startsWith("pre-pr49-")));
+      assert.equal(listBackupSets(f.backupsDir).length, 1);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116: the copy is verified once. `createSqliteBackup()` owns the check; the set builder used to
+  // run a second `PRAGMA integrity_check` on the same file it had just produced.
+  it("runs integrity_check exactly once per database", () => {
+    const f = fixture();
+    try {
+      const verified: string[] = [];
+      createBackupSet(f.sources, f.backupsDir, {
+        stamp: "2026-12-01T15-30-00-000Z",
+        verify: (dbPath) => {
+          verified.push(dbPath);
+          return { ok: true, messages: ["ok"] };
+        },
+      });
+      assert.equal(verified.length, 3, "agent, memory and telegram — one check each");
+      assert.equal(new Set(verified).size, 3, "no database verified twice");
+      assert.deepEqual(
+        verified.map((p) => p.split("/").at(-1)?.split("-")[0]),
+        ["agent", "memory", "telegram"],
+      );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116: a set that fails halfway left the files it had already copied behind. They were invisible
+  // to `listBackupSets()` (no manifest), so nothing ever deleted them.
+  it("removes the files it already copied when the set fails", () => {
+    const f = fixture();
+    try {
+      const broken = join(f.dir, "broken.sqlite");
+      writeFileSync(broken, "not a database");
+      assert.throws(() =>
+        createBackupSet(
+          [
+            { label: "agent", path: join(f.dir, "agent.sqlite"), kind: "sqlite" },
+            { label: "broken", path: broken, kind: "sqlite" },
+          ],
+          f.backupsDir,
+          { stamp: "2026-12-01T16-00-00-000Z" },
+        ),
+      );
+      assert.deepEqual(
+        readdirSync(f.backupsDir),
+        [],
+        "no orphaned copy and no manifest for a set that never completed",
+      );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("produces a coherent set on a worker thread", async () => {
+    const f = fixture();
+    try {
+      const run = await createBackupSetAsync(f.sources, f.backupsDir, {
+        stamp: "2026-12-01T17-00-00-000Z",
+        retainCount: 1,
+      });
+      assert.equal(run.mode, "worker");
+      assert.equal(run.set.stamp, "2026-12-01T17-00-00-000Z");
+      assert.equal(run.set.files.length, 4);
+      assert.deepEqual(run.pruned, []);
+      // Same semantics as the synchronous path: the manifest is on disk and the agent copy verifies.
+      assert.equal(existsSync(run.set.manifestPath), true);
+      const agentCopy = run.set.files.find((file) => file.name.startsWith("agent-"));
+      assert.ok(agentCopy !== undefined);
+      assert.equal(checkSqliteIntegrity(agentCopy.path).ok, true);
+      assert.equal(listBackupSets(f.backupsDir).length, 1);
+
+      const second = await createBackupSetAsync(f.sources, f.backupsDir, {
+        stamp: "2026-12-01T18-00-00-000Z",
+        retainCount: 1,
+      });
+      assert.equal(second.pruned.length, 5, "the older set's four files plus its manifest");
+      assert.deepEqual(
+        listBackupSets(f.backupsDir).map((set) => set.stamp),
+        ["2026-12-01T18-00-00-000Z"],
       );
     } finally {
       f.cleanup();

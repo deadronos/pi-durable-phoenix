@@ -15,13 +15,19 @@ import {
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   ConversationRoleDoc,
+  nextScheduleTimeMs,
   textOf,
   type PersonaManager,
   type PhoenixConfigStore,
+  validateScheduleExpression,
   withOriginMarker,
 } from "@pi-phoenix/core";
 
 import { originEntry } from "./control-ui-provenance.ts";
+
+// The schedule grammar lives in core (#117) so the tool, the task and the docs cannot disagree;
+// these re-exports keep `../src/cron.ts` the import path the agent tests already use.
+export { nextScheduleTimeMs, validateScheduleExpression };
 
 export type CronJobRecord = {
   id: string;
@@ -45,142 +51,6 @@ export const CronJobsDoc = defineDoc<{ jobs: Record<string, CronJobRecord> }>({
   initial: () => ({ jobs: {} }),
   checkpointWhen: () => false,
 });
-
-const INTERVAL_RE = /^@every\s+(\d+)\s*(s|m|h|d)$/i;
-
-function parseCronField(field: string, min: number, max: number): Set<number> {
-  const result = new Set<number>();
-  const parts = field.split(",");
-
-  for (const rawPart of parts) {
-    const part = rawPart.trim();
-    if (!part) throw new Error(`Empty cron field segment in "${field}"`);
-
-    const [rangeRaw, stepRaw] = part.split("/");
-    if (rangeRaw === undefined) throw new Error(`Invalid cron segment "${part}"`);
-
-    const step = stepRaw !== undefined ? Number.parseInt(stepRaw, 10) : 1;
-    if (!Number.isInteger(step) || step <= 0) {
-      throw new Error(`Invalid cron step "${stepRaw}" in "${part}"`);
-    }
-
-    let start: number;
-    let end: number;
-    if (rangeRaw === "*") {
-      start = min;
-      end = max;
-    } else if (rangeRaw.includes("-")) {
-      const [aRaw, bRaw] = rangeRaw.split("-");
-      start = Number.parseInt(aRaw ?? "", 10);
-      end = Number.parseInt(bRaw ?? "", 10);
-    } else {
-      start = Number.parseInt(rangeRaw, 10);
-      end = stepRaw !== undefined ? max : start;
-    }
-
-    if (
-      !Number.isInteger(start) ||
-      !Number.isInteger(end) ||
-      start < min ||
-      end > max ||
-      start > end
-    ) {
-      throw new Error(`Out-of-range cron value "${part}" (expected ${min}-${max})`);
-    }
-
-    for (let v = start; v <= end; v += step) {
-      result.add(v);
-    }
-  }
-
-  return result;
-}
-
-export function validateScheduleExpression(schedule: string): void {
-  const trimmed = schedule.trim();
-  if (INTERVAL_RE.test(trimmed)) {
-    const match = INTERVAL_RE.exec(trimmed)!;
-    const count = Number.parseInt(match[1]!, 10);
-    if (count <= 0) throw new Error("Interval must be positive.");
-    return;
-  }
-
-  const normalized =
-    trimmed === "@hourly"
-      ? "0 * * * *"
-      : trimmed === "@daily" || trimmed === "@midnight"
-        ? "0 0 * * *"
-        : trimmed === "@weekly"
-          ? "0 0 * * 0"
-          : trimmed;
-
-  const fields = normalized.split(/\s+/);
-  if (fields.length !== 5) {
-    throw new Error(
-      `Invalid schedule "${schedule}". Expected 5-field cron (e.g. "0 9 * * *"), @hourly/@daily/@weekly, or "@every 30m".`,
-    );
-  }
-
-  parseCronField(fields[0]!, 0, 59);
-  parseCronField(fields[1]!, 0, 23);
-  parseCronField(fields[2]!, 1, 31);
-  parseCronField(fields[3]!, 1, 12);
-  parseCronField(fields[4]!, 0, 7);
-}
-
-export function nextScheduleTimeMs(schedule: string, fromMs: number): number {
-  const trimmed = schedule.trim();
-  const intervalMatch = INTERVAL_RE.exec(trimmed);
-  if (intervalMatch !== null) {
-    const amount = Number.parseInt(intervalMatch[1]!, 10);
-    const unit = intervalMatch[2]!.toLowerCase();
-    const mult =
-      unit === "s" ? 1_000 : unit === "m" ? 60_000 : unit === "h" ? 3_600_000 : 86_400_000;
-    return fromMs + Math.max(1_000, amount * mult);
-  }
-
-  const normalized =
-    trimmed === "@hourly"
-      ? "0 * * * *"
-      : trimmed === "@daily" || trimmed === "@midnight"
-        ? "0 0 * * *"
-        : trimmed === "@weekly"
-          ? "0 0 * * 0"
-          : trimmed;
-
-  const fields = normalized.split(/\s+/);
-  if (fields.length !== 5) {
-    throw new Error(`Invalid cron expression "${schedule}"`);
-  }
-
-  const minutes = parseCronField(fields[0]!, 0, 59);
-  const hours = parseCronField(fields[1]!, 0, 23);
-  const doms = parseCronField(fields[2]!, 1, 31);
-  const months = parseCronField(fields[3]!, 1, 12);
-  const dowsRaw = parseCronField(fields[4]!, 0, 7);
-  const dows = new Set([...dowsRaw].map((d) => (d === 7 ? 0 : d)));
-
-  // Start at the next whole minute strictly after fromMs
-  const candidate = new Date(fromMs);
-  candidate.setSeconds(0, 0);
-  candidate.setMinutes(candidate.getMinutes() + 1);
-
-  const maxIterations = 366 * 24 * 60;
-  for (let i = 0; i < maxIterations; i++) {
-    const m = candidate.getMinutes();
-    const h = candidate.getHours();
-    const dom = candidate.getDate();
-    const month = candidate.getMonth() + 1;
-    const dow = candidate.getDay();
-
-    if (minutes.has(m) && hours.has(h) && doms.has(dom) && months.has(month) && dows.has(dow)) {
-      return candidate.getTime();
-    }
-    candidate.setMinutes(candidate.getMinutes() + 1);
-  }
-
-  throw new Error(`Could not find next occurrence within 366 days for "${schedule}"`);
-}
 
 export function isWithinQuietHours(
   nowMs: number,
@@ -331,6 +201,18 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
             }
             convId = created.id;
           }, context);
+        } else {
+          // #117: a recurring job used to keep the model/thinking level it was created with, so a
+          // hot-reloaded `phoenix.config.json` changed every conversation except the cron ones.
+          // Re-applying the current config on each trigger is idempotent (a given field replaces
+          // the stored one) and costs one commit per run, not per tick.
+          const target = convId;
+          await runtime.commit(async (tx) => {
+            await configure(tx, target, {
+              model: { provider: behavior.model.provider, modelId: behavior.model.modelId },
+              thinkingLevel: behavior.model.thinkingLevel ?? null,
+            });
+          }, context);
         }
 
         const targetConv = await runtime.conversation(convId!, context);
@@ -386,11 +268,15 @@ export function createPhoenixCronTask(deps: CronExtensionDeps) {
         if (job && job.id === "heartbeat" && text.includes("HEARTBEAT_OK")) {
           status = "skipped";
         } else if (job && job.deliverToTelegram && text.length > 0) {
-          const alreadyNotified = await runtime.memo<boolean>(`notified:${runAt}`, context);
-          if (!alreadyNotified) {
+          // #117: the dedupe memo used to be keyed by the run timestamp, so a job that ran nightly
+          // grew the task's `memos` object by one entry per night, forever (there is no memo-delete
+          // API). One key holding the last notified run has the same effect — this task's phases run
+          // one at a time, so two runs cannot interleave — and stays O(1).
+          const lastNotified = await runtime.memo<number>("notified", context);
+          if (lastNotified !== runAt) {
             const prefix = job.id === "heartbeat" ? "💓 [Heartbeat]" : `⏰ [${job.name}]`;
             await deps.onProactiveMessage(`${prefix}\n${text}`, `cron:${runtime.taskId}:${runAt}`);
-            await runtime.memo(`notified:${runAt}`, true, context);
+            await runtime.memo("notified", runAt, context);
           }
         }
 

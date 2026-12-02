@@ -5,18 +5,25 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 
 export interface BackupEntry {
   name: string;
   path: string;
   sizeBytes: number;
   createdAt: string;
+  /**
+   * Result of `PRAGMA integrity_check` on the copy, filled by `createSqliteBackup()` for SQLite
+   * sources. The set builder reuses it instead of verifying the same file a second time (#116).
+   */
+  integrity?: SqliteIntegrityResult;
 }
 
 export interface AuditEvent {
@@ -40,7 +47,7 @@ export function createSqliteBackup(
   sourceDbPath: string,
   backupsDir: string,
   prefix = "agent",
-  options: { stamp?: string } = {},
+  options: { stamp?: string; verify?: (dbPath: string) => SqliteIntegrityResult } = {},
 ): BackupEntry {
   if (!existsSync(sourceDbPath)) {
     throw new Error(`Source database does not exist: ${sourceDbPath}`);
@@ -51,23 +58,27 @@ export function createSqliteBackup(
   const filename = `${safePrefix}-${stamp}.sqlite`;
   const targetPath = join(backupsDir, filename);
 
-  const db = new DatabaseSync(sourceDbPath, { readOnly: true });
   try {
-    const escaped = targetPath.replace(/'/g, "''");
-    db.exec(`VACUUM INTO '${escaped}'`);
-  } finally {
-    db.close();
+    const db = new DatabaseSync(sourceDbPath, { readOnly: true });
+    try {
+      const escaped = targetPath.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+    } finally {
+      db.close();
+    }
+  } catch (error) {
+    // A failed copy must not leave a half-written file behind: it would be listed as a backup and
+    // could survive pruning as part of a stamp it does not belong to (#116).
+    removeQuietly(targetPath);
+    throw error;
   }
 
   // An unverified backup is a hypothesis: check the copy we just produced, and refuse to keep a
   // corrupt one rather than discovering it during a restore (#57).
-  const integrity = checkSqliteIntegrity(targetPath);
+  const integrity = (options.verify ?? checkSqliteIntegrity)(targetPath);
   if (!integrity.ok) {
-    try {
-      unlinkSync(targetPath);
-    } catch {
-      // Best effort: the throw below is the signal that matters.
-    }
+    // Best effort: the throw below is the signal that matters.
+    removeQuietly(targetPath);
     throw new Error(`Backup ${filename} failed integrity_check: ${integrity.messages.join("; ")}`);
   }
 
@@ -77,7 +88,17 @@ export function createSqliteBackup(
     path: targetPath,
     sizeBytes: stat.size,
     createdAt: new Date(stat.mtimeMs).toISOString(),
+    integrity,
   };
+}
+
+/** Delete best-effort: a cleanup must never mask the error that triggered it. */
+function removeQuietly(path: string): void {
+  try {
+    unlinkSync(path);
+  } catch {
+    // Already gone, or not ours to remove.
+  }
 }
 
 export function listBackups(
@@ -214,58 +235,137 @@ export interface BackupSet {
 export function createBackupSet(
   sources: readonly BackupSource[],
   backupsDir: string,
-  options: { stamp?: string } = {},
+  options: {
+    stamp?: string;
+    /** Test seam (#116): counts verifications so "once per database" is provable. */
+    verify?: (dbPath: string) => SqliteIntegrityResult;
+  } = {},
 ): BackupSet {
   mkdirSync(backupsDir, { recursive: true });
   const stamp = options.stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
   const files: BackupEntry[] = [];
   const manifestFiles: BackupManifestFile[] = [];
+  const manifestPath = join(backupsDir, `backup-${stamp}.json`);
 
-  for (const source of sources) {
-    if (!existsSync(source.path)) continue;
-    if (source.kind === "sqlite") {
-      const entry = createSqliteBackup(source.path, backupsDir, source.label, { stamp });
-      files.push(entry);
+  try {
+    for (const source of sources) {
+      if (!existsSync(source.path)) continue;
+      if (source.kind === "sqlite") {
+        const entry = createSqliteBackup(source.path, backupsDir, source.label, {
+          stamp,
+          ...(options.verify === undefined ? {} : { verify: options.verify }),
+        });
+        files.push(entry);
+        manifestFiles.push({
+          label: source.label,
+          name: entry.name,
+          kind: source.kind,
+          sizeBytes: entry.sizeBytes,
+          // `createSqliteBackup()` already verified this copy. Verifying it again here is what the
+          // issue counted as a duplicate `integrity_check` (#116): one check per database.
+          integrity: entry.integrity,
+        });
+        continue;
+      }
+      const safeLabel = source.label.replace(/[^a-zA-Z0-9_-]/g, "") || "file";
+      const name = `${safeLabel}-${stamp}${source.path.endsWith(".json") ? ".json" : ""}`;
+      const targetPath = join(backupsDir, name);
+      copyFileSync(source.path, targetPath);
+      const stat = statSync(targetPath);
+      files.push({
+        name,
+        path: targetPath,
+        sizeBytes: stat.size,
+        createdAt: new Date(stat.mtimeMs).toISOString(),
+      });
       manifestFiles.push({
         label: source.label,
-        name: entry.name,
+        name,
         kind: source.kind,
-        sizeBytes: entry.sizeBytes,
-        integrity: checkSqliteIntegrity(entry.path),
+        sizeBytes: stat.size,
       });
-      continue;
     }
-    const safeLabel = source.label.replace(/[^a-zA-Z0-9_-]/g, "") || "file";
-    const name = `${safeLabel}-${stamp}${source.path.endsWith(".json") ? ".json" : ""}`;
-    const targetPath = join(backupsDir, name);
-    copyFileSync(source.path, targetPath);
-    const stat = statSync(targetPath);
-    files.push({
-      name,
-      path: targetPath,
-      sizeBytes: stat.size,
-      createdAt: new Date(stat.mtimeMs).toISOString(),
-    });
-    manifestFiles.push({
-      label: source.label,
-      name,
-      kind: source.kind,
-      sizeBytes: stat.size,
-    });
+
+    if (files.length === 0) {
+      throw new Error("No backup sources existed; refusing to record an empty backup set.");
+    }
+
+    // Atomic manifest: a reader must never see a truncated `backup-<stamp>.json` for a set whose
+    // files are already on disk (#116).
+    const tempPath = `${manifestPath}.tmp-${String(process.pid)}`;
+    writeFileSync(
+      tempPath,
+      `${JSON.stringify({ stamp, createdAt: new Date().toISOString(), files: manifestFiles }, null, 2)}\n`,
+      "utf8",
+    );
+    renameSync(tempPath, manifestPath);
+  } catch (error) {
+    // A partial set is worse than no set: it would restore as if the missing members never existed,
+    // and pruning works by stamp, so orphans would outlive their set (#116).
+    for (const file of files) removeQuietly(file.path);
+    removeQuietly(manifestPath);
+    throw error;
   }
 
-  if (files.length === 0) {
-    throw new Error("No backup sources existed; refusing to record an empty backup set.");
-  }
-
-  const manifestPath = join(backupsDir, `backup-${stamp}.json`);
-  writeFileSync(
-    manifestPath,
-    `${JSON.stringify({ stamp, createdAt: new Date().toISOString(), files: manifestFiles }, null, 2)}\n`,
-    "utf8",
-  );
   return { stamp, files, manifestPath, createdAt: new Date().toISOString() };
 }
+
+/** What a background backup run produced, and whether it ran on a worker thread. */
+export interface BackupSetRun {
+  set: BackupSet;
+  pruned: string[];
+  /** `worker` when the copy ran off the event loop, `inline` when a worker was unavailable. */
+  mode: "worker" | "inline";
+}
+
+/**
+ * Snapshot a group of sources **off the event loop** (#116).
+ *
+ * `createBackupSet()` copies every database synchronously: `VACUUM INTO` plus `PRAGMA
+ * integrity_check` on a 43 MB `agent.sqlite` blocks the agent's timers, heartbeats and HTTP
+ * handlers for hundreds of milliseconds. This runs the exact same function in a worker thread, so
+ * the semantics (#57/#85: one stamp per set, manifest, one integrity check per copy, corrupt copy
+ * deleted, retention by set) are identical by construction, and the main thread only sees file
+ * renames.
+ */
+export async function createBackupSetAsync(
+  sources: readonly BackupSource[],
+  backupsDir: string,
+  options: { stamp?: string; retainCount?: number } = {},
+): Promise<BackupSetRun> {
+  const worker = new Worker(new URL("./backup-worker.ts", import.meta.url), {
+    workerData: {
+      sources: sources.map((source) => ({ ...source })),
+      backupsDir,
+      stamp: options.stamp,
+      retainCount: options.retainCount,
+    },
+  });
+
+  return await new Promise<BackupSetRun>((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      void worker.terminate().catch(() => undefined);
+      fn();
+    };
+    worker.once("message", (message: BackupWorkerMessage) => {
+      finish(() => {
+        if (message.ok) resolve({ ...message.result, mode: "worker" });
+        else reject(new Error(message.error));
+      });
+    });
+    worker.once("error", (error) => finish(() => reject(error)));
+    worker.once("exit", (code) => {
+      finish(() => reject(new Error(`Backup worker exited with code ${String(code)}.`)));
+    });
+  });
+}
+
+export type BackupWorkerMessage =
+  | { ok: true; result: { set: BackupSet; pruned: string[] } }
+  | { ok: false; error: string };
 
 /** Backup sets, newest first, grouped by the stamp embedded in each filename. */
 export function listBackupSets(backupsDir: string): BackupSet[] {
@@ -321,10 +421,16 @@ export function pruneBackupSets(backupsDir: string, retainCount: number): string
 }
 
 /**
- * Filenames look like `agent-2026-12-01T14-30-00-000Z.sqlite`; the stamp is everything between the
- * label and the extension.
+ * Filenames look like `agent-2026-12-01T14-30-00-000Z.sqlite` or
+ * `pre-pr49-2026-12-01T14-30-00-000Z.sqlite`; the stamp is everything between the label and the
+ * extension. The label may contain `-` and `_` (both are produced by `createSqliteBackup()`'s
+ * sanitizer), so the label is matched lazily: it stops at the first hyphen that starts a stamp.
+ * Before #116 the label class excluded `-`, so a hyphenated label produced a set that
+ * `listBackupSets()` could not see and `pruneBackupSets()` therefore never deleted.
  */
+const BACKUP_NAME_RE = /^[a-zA-Z0-9_-]+?-(\d{4}-\d{2}-\d{2}T[0-9-]+Z)\.(sqlite|json)$/;
+
 function stampOf(name: string): string | undefined {
-  const match = /^[a-zA-Z0-9_]+-(\d{4}-\d{2}-\d{2}T[\d-]+Z)\.(sqlite|json)$/.exec(name);
+  const match = BACKUP_NAME_RE.exec(name);
   return match?.[1];
 }

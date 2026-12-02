@@ -196,22 +196,25 @@ export async function runStagingPreflight(stagingDir: string): Promise<{
   ok: boolean;
   checks: CommandCheckResult[];
 }> {
-  const checks: CommandCheckResult[] = [];
   const isWorkspaceSlot = existsSync(join(stagingDir, "pnpm-workspace.yaml"));
 
-  if (isWorkspaceSlot) {
-    checks.push(await runCheck("tsc (TypeScript 7)", "pnpm", ["-r", "typecheck"], stagingDir));
-    checks.push(await runCheck("oxlint", "pnpm", ["exec", "oxlint", "packages"], stagingDir));
-    checks.push(
-      await runCheck("oxfmt", "pnpm", ["exec", "oxfmt", "--check", "packages"], stagingDir),
-    );
-  } else {
-    checks.push(
-      await runCheck("tsc (TypeScript 7)", "pnpm", ["exec", "tsc", "--noEmit"], stagingDir),
-    );
-    checks.push(await runCheck("oxlint", "pnpm", ["exec", "oxlint", "src"], stagingDir));
-    checks.push(await runCheck("oxfmt", "pnpm", ["exec", "oxfmt", "--check", "src"], stagingDir));
-  }
+  // #117: the three checks are independent processes; running them one after another made a
+  // preflight cost the sum of three toolchain runs instead of the slowest one.
+  const specs: Array<{ name: string; args: string[] }> = isWorkspaceSlot
+    ? [
+        { name: "tsc (TypeScript 7)", args: ["-r", "typecheck"] },
+        { name: "oxlint", args: ["exec", "oxlint", "packages"] },
+        { name: "oxfmt", args: ["exec", "oxfmt", "--check", "packages"] },
+      ]
+    : [
+        { name: "tsc (TypeScript 7)", args: ["exec", "tsc", "--noEmit"] },
+        { name: "oxlint", args: ["exec", "oxlint", "src"] },
+        { name: "oxfmt", args: ["exec", "oxfmt", "--check", "src"] },
+      ];
+
+  const checks = await Promise.all(
+    specs.map((spec) => runCheck(spec.name, "pnpm", spec.args, stagingDir)),
+  );
 
   return {
     ok: checks.every((check) => check.ok),

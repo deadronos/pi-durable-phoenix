@@ -102,17 +102,20 @@ export function isUntrustedCall(
 }
 
 /** Remove the invisible-character tricks: ANSI escapes, zero-width joiners, bidi overrides, NULs. */
+// Compiled once at module load, not on every fenced result (#117). Built from code points so the
+// source carries no literal control characters (and lints clean). `replaceAll` with /g keeps
+// `lastIndex` irrelevant, so sharing one instance is safe.
+const ANSI_ESCAPE = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+const INVISIBLE_CHARS = new RegExp(
+  `[${String.fromCharCode(0x200b)}-${String.fromCharCode(0x200f)}` +
+    `${String.fromCharCode(0x202a)}-${String.fromCharCode(0x202e)}` +
+    `${String.fromCharCode(0x2060)}-${String.fromCharCode(0x2064)}` +
+    `${String.fromCharCode(0xfeff)}${String.fromCharCode(0x0)}]`,
+  "g",
+);
+
 export function sanitizeUntrustedText(text: string): string {
-  // Built from code points so the source carries no literal control characters (and lints clean).
-  const ansi = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
-  const invisibles = new RegExp(
-    `[${String.fromCharCode(0x200b)}-${String.fromCharCode(0x200f)}` +
-      `${String.fromCharCode(0x202a)}-${String.fromCharCode(0x202e)}` +
-      `${String.fromCharCode(0x2060)}-${String.fromCharCode(0x2064)}` +
-      `${String.fromCharCode(0xfeff)}${String.fromCharCode(0x0)}]`,
-    "g",
-  );
-  return text.replaceAll(ansi, "").replaceAll(invisibles, "");
+  return text.replaceAll(ANSI_ESCAPE, "").replaceAll(INVISIBLE_CHARS, "");
 }
 
 /** Already fenced by us: do not fence twice. */

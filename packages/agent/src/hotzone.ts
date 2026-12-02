@@ -1,7 +1,12 @@
-import { existsSync, readdirSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, readdirSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
-import { isExtensionModule, loadExtension, replaceExtension } from "./extension-loader.ts";
+import {
+  fileModuleRevision,
+  isExtensionModule,
+  loadExtension,
+  replaceExtension,
+} from "./extension-loader.ts";
 
 export interface HotZoneStatus {
   dir: string;
@@ -19,7 +24,8 @@ export interface HotZoneOptions {
 interface InstalledHotModule {
   id: string;
   name: string;
-  mtimeMs: number;
+  /** `mtimeMs:size` of the file this version was imported from (#117). */
+  revision: string;
   extension: Extension;
 }
 
@@ -45,6 +51,12 @@ export class HotZone {
   private readonly hotDir: string;
   private installed = new Map<string, InstalledHotModule>();
   private lastStatus: HotZoneStatus;
+  /**
+   * Serialises overlapping `reload()` calls (#117). Two concurrent reloads would stat the same file,
+   * both import it, and `replaceExtension()` the second result over the first — leaking a module
+   * graph and reporting a load that never served a turn.
+   */
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(options: HotZoneOptions) {
     this.registry = options.registry;
@@ -67,12 +79,26 @@ export class HotZone {
    * Re-import files whose mtime changed (or all of them when `force`).
    * Errors are collected, never thrown: a broken hot module must not break the agent.
    */
-  async reload(force = false): Promise<HotZoneStatus> {
+  reload(force = false): Promise<HotZoneStatus> {
+    const run = this.queue.then(
+      () => this.reloadNow(force),
+      () => this.reloadNow(force),
+    );
+    // Keep the chain alive after a failure: one bad reload must not stop the next one.
+    this.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  private async reloadNow(force: boolean): Promise<HotZoneStatus> {
     const reloaded: string[] = [];
     const skipped: string[] = [];
     const errors: string[] = [];
 
     if (!existsSync(this.hotDir)) {
+      // #117: the zone disappearing is a change like any other. Returning early used to leave every
+      // loaded module installed (and keep `status()` reporting the zone as empty, which is why the
+      // gap was invisible), so its tools kept serving from files that no longer exist.
+      this.uninstallAll();
       this.lastStatus = { dir: this.hotDir, installed: [], reloaded, skipped, errors };
       return this.status();
     }
@@ -101,22 +127,22 @@ export class HotZone {
       const filePath = join(this.hotDir, fileName);
       const id = fileName;
 
-      let mtimeMs = 0;
-      try {
-        mtimeMs = statSync(filePath).mtimeMs;
-      } catch {
+      const revision = fileModuleRevision(filePath);
+      if (revision === undefined) {
         errors.push(`Cannot stat ${fileName}`);
         continue;
       }
 
       const current = this.installed.get(id);
-      if (!force && current !== undefined && current.mtimeMs === mtimeMs) {
+      if (!force && current !== undefined && current.revision === revision) {
         skipped.push(fileName);
         continue;
       }
 
       try {
-        const candidate = await loadExtension(filePath);
+        // A file-derived revision means an unchanged file resolves to the module already in the ESM
+        // cache; `force` still imports under a fresh URL.
+        const candidate = await loadExtension(filePath, force ? {} : { revision });
         if (candidate === undefined) {
           errors.push(
             `Hot module "${fileName}" did not export a Pi Durable Extension (missing .name).`,
@@ -125,7 +151,7 @@ export class HotZone {
         }
 
         replaceExtension(this.registry, candidate, current?.extension);
-        this.installed.set(id, { id, name: candidate.name, mtimeMs, extension: candidate });
+        this.installed.set(id, { id, name: candidate.name, revision, extension: candidate });
         reloaded.push(fileName);
       } catch (error) {
         // Keep the previous version serving.

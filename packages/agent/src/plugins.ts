@@ -2,7 +2,12 @@ import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
 import type { PhoenixConfigStore } from "@pi-phoenix/core";
-import { isExtensionModule, loadExtension, replaceExtension } from "./extension-loader.ts";
+import {
+  fileModuleRevision,
+  isExtensionModule,
+  loadExtension,
+  replaceExtension,
+} from "./extension-loader.ts";
 
 export interface PluginLoadResult {
   loaded: string[];
@@ -52,7 +57,8 @@ export class PluginManager {
   private readonly registry: Registry;
   private readonly configStore: PhoenixConfigStore;
   private readonly defaultPluginsDir: string;
-  private readonly installed = new Map<string, Extension>();
+  /** Installed plugins with the module revision they were imported at (#117). */
+  private readonly installed = new Map<string, { extension: Extension; revision: string }>();
   private lastErrors: string[] = [];
 
   constructor(options: PluginManagerOptions) {
@@ -84,17 +90,26 @@ export class PluginManager {
     const errors: string[] = [];
 
     // Uninstall plugins that were removed or disabled
-    for (const [id, ext] of this.installed.entries()) {
+    for (const [id, installed] of this.installed.entries()) {
       if (!discoveredIds.has(id)) {
-        this.registry.uninstall(ext);
+        this.registry.uninstall(installed.extension);
         this.installed.delete(id);
       }
     }
 
-    // Load or hot-reload discovered plugins
+    // Load or hot-reload discovered plugins. An unchanged file is not re-imported at all: before
+    // #117 every `reload()` re-imported every plugin under a fresh URL, so each pass leaked one
+    // module graph per plugin, and `reload()` runs on every config change.
     for (const entry of discovered) {
+      const revision = fileModuleRevision(entry.entryPath);
+      const current = this.installed.get(entry.id);
+      if (revision !== undefined && current?.revision === revision) continue;
+
       try {
-        const candidate = await loadExtension(entry.entryPath);
+        const candidate = await loadExtension(
+          entry.entryPath,
+          revision === undefined ? {} : { revision },
+        );
         if (candidate === undefined) {
           errors.push(
             `Plugin "${entry.id}" did not export a valid Pi Durable Extension (missing .name).`,
@@ -102,8 +117,8 @@ export class PluginManager {
           continue;
         }
 
-        replaceExtension(this.registry, candidate, this.installed.get(entry.id));
-        this.installed.set(entry.id, candidate);
+        replaceExtension(this.registry, candidate, current?.extension);
+        this.installed.set(entry.id, { extension: candidate, revision: revision ?? "unknown" });
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         errors.push(`Plugin "${entry.id}" failed to load: ${msg}`);

@@ -34,6 +34,37 @@ function toolNames(registry: Registry): string[] {
     .toSorted();
 }
 
+/**
+ * A module that records how many *instances* of itself were evaluated. ESM cannot unload a module,
+ * so this counter is the leak: one more unit per fresh import URL (#117).
+ */
+function countingModuleSource(extensionName: string, toolName: string): string {
+  return `import { defineExtension, defineTool } from "@earendil-works/pi-durable";
+import { obj } from "@earendil-works/pi-schema";
+
+const key = "__hotzone_imports_${String(process.pid)}";
+globalThis[key] = (globalThis[key] ?? 0) + 1;
+
+export default defineExtension({
+  name: ${JSON.stringify(extensionName)},
+  tools: [
+    defineTool({
+      name: ${JSON.stringify(toolName)},
+      description: "hot-zone test tool",
+      parameters: obj({}),
+      execute: async () => ({ output: [{ type: "text", text: "ok" }] }),
+    }),
+  ],
+});
+`;
+}
+
+function importCount(): number {
+  const key = `__hotzone_imports_${String(process.pid)}`;
+  const holder = globalThis as unknown as Record<string, number | undefined>;
+  return holder[key] ?? 0;
+}
+
 /** Each test gets a fresh dir *inside the repo* so bare imports resolve. */
 function makeHotDir(): string {
   counter += 1;
@@ -166,6 +197,70 @@ describe("HotZone", () => {
       const forced = await zone.reload(true);
       assert.deepEqual(forced.reloaded, ["same.ts"]);
       assert.deepEqual(toolNames(registry), ["hot_reloaded"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // #117: two writes inside the same millisecond (or a filesystem with coarse timestamps) produced
+  // the same `mtimeMs`, so the zone kept serving the old module forever.
+  it("reloads a file rewritten within the same timestamp, because the revision includes its size", async () => {
+    const dir = makeHotDir();
+    try {
+      const registry = createRegistry();
+      const zone = new HotZone({ registry, hotDir: dir });
+      const file = join(dir, "same-ms.ts");
+      writeFileSync(file, moduleSource("hot-same-ms", "hot_before"));
+      utimesSync(file, 100, 100);
+      await zone.reload();
+      assert.deepEqual(toolNames(registry), ["hot_before"]);
+
+      writeFileSync(file, moduleSource("hot-same-ms", "hot_after_longer_name"));
+      utimesSync(file, 100, 100);
+      const status = await zone.reload();
+      assert.deepEqual(status.reloaded, ["same-ms.ts"], "same mtimeMs, different size");
+      assert.deepEqual(toolNames(registry), ["hot_after_longer_name"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #117: the zone returning early on a missing directory left every loaded module installed, so its
+  // tools kept serving from files that no longer existed (and `status()` reported none installed).
+  it("uninstalls loaded modules when the hot directory disappears", async () => {
+    const dir = makeHotDir();
+    try {
+      const registry = createRegistry();
+      const zone = new HotZone({ registry, hotDir: join(dir, "zone") });
+      mkdirSync(join(dir, "zone"));
+      writeFileSync(join(dir, "zone", "vanish.ts"), moduleSource("hot-vanish", "hot_vanish"));
+      await zone.reload();
+      assert.ok(toolNames(registry).includes("hot_vanish"));
+
+      rmSync(join(dir, "zone"), { recursive: true, force: true });
+      const status = await zone.reload();
+      assert.deepEqual(status.installed, []);
+      assert.deepEqual(toolNames(registry), [], "no tool may outlive its directory");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // #117: overlapping reloads both stat the file, both import it, and the second result replaces the
+  // first — one leaked module graph per overlap, plus a reload that never served a turn.
+  it("serialises overlapping reloads so one file version is imported once", async () => {
+    const dir = makeHotDir();
+    try {
+      const registry = createRegistry();
+      const zone = new HotZone({ registry, hotDir: dir });
+      writeFileSync(join(dir, "once.ts"), countingModuleSource("hot-once", "hot_once"));
+      const before = importCount();
+
+      const [first, second] = await Promise.all([zone.reload(), zone.reload()]);
+      assert.equal(importCount() - before, 1, "imported exactly once");
+      const reloaded = [...first.reloaded, ...second.reloaded];
+      assert.deepEqual(reloaded, ["once.ts"], "the second pass found it unchanged");
+      assert.ok(second.skipped.includes("once.ts"));
+      assert.deepEqual(toolNames(registry), ["hot_once"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

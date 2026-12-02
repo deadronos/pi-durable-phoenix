@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   CompactionTask,
   defineExtension,
@@ -80,11 +80,31 @@ function buildFtsQuery(rawQuery: string): string | null {
   return tokens.map((t) => `"${t.replaceAll('"', '""')}"*`).join(" ");
 }
 
+/**
+ * Literal `%`/`_` in a substring search must not act as wildcards (#116): without this, a query of
+ * `%` matched every row and `a_b` matched `axb`.
+ */
+function escapeLike(value: string): string {
+  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_");
+}
+
 export class MemoryManager {
   readonly memoryDir: string;
   readonly dbPath: string;
   private readonly getLongTermMemoryPath: () => string;
   private readonly db: DatabaseSync;
+  /** Prepared once per connection: re-preparing on every search/poll was measurable (#116). */
+  private readonly statements: {
+    selectMeta: StatementSync;
+    deleteFts: StatementSync;
+    deleteMeta: StatementSync;
+    upsertMeta: StatementSync;
+    insertFts: StatementSync;
+    searchFts: StatementSync;
+    searchLike: StatementSync;
+  };
+  /** `path → mtime_ms` of what the index already holds; loaded from the DB on first sync. */
+  private indexedMtimes: Map<string, number> | undefined;
 
   constructor(options: MemoryManagerOptions) {
     this.memoryDir = resolve(options.memoryDir);
@@ -95,7 +115,14 @@ export class MemoryManager {
     mkdirSync(resolve(options.dataDir), { recursive: true });
 
     this.db = new DatabaseSync(this.dbPath);
+    // WAL + a bounded busy timeout: `memory_search` and the compaction checkpoint write from the
+    // agent while `memory_write` may run in the same tick, and two connections on a rollback journal
+    // serialize with SQLITE_BUSY instead of queueing (#116). The index is derived from the markdown
+    // files, so a NORMAL checkpoint is safe: a lost tail is rebuilt from disk on the next sync.
     this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS memory_files (
         path TEXT PRIMARY KEY,
         mtime_ms REAL NOT NULL
@@ -107,6 +134,22 @@ export class MemoryManager {
         tokenize='porter unicode61'
       );
     `);
+
+    this.statements = {
+      selectMeta: this.db.prepare("SELECT path, mtime_ms FROM memory_files"),
+      deleteFts: this.db.prepare("DELETE FROM memory_fts WHERE path = ?"),
+      deleteMeta: this.db.prepare("DELETE FROM memory_files WHERE path = ?"),
+      upsertMeta: this.db.prepare(
+        "INSERT INTO memory_files (path, mtime_ms) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET mtime_ms = excluded.mtime_ms",
+      ),
+      insertFts: this.db.prepare("INSERT INTO memory_fts (path, heading, body) VALUES (?, ?, ?)"),
+      searchFts: this.db.prepare(
+        "SELECT path, heading, snippet(memory_fts, 2, '[', ']', '...', 24) AS snippet FROM memory_fts WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts) LIMIT ?",
+      ),
+      searchLike: this.db.prepare(
+        "SELECT path, heading, substr(body, 1, 240) AS snippet FROM memory_fts WHERE body LIKE ? ESCAPE '\\' LIMIT ?",
+      ),
+    };
   }
 
   private listSources(): IndexedSource[] {
@@ -137,47 +180,48 @@ export class MemoryManager {
 
   syncIndex(): void {
     const sources = this.listSources();
+    const existingMap = this.indexedMtimes ?? this.loadIndexedMtimes();
     const byRel = new Map(sources.map((s) => [s.relPath, s]));
-    const existingRows = this.db.prepare("SELECT path, mtime_ms FROM memory_files").all() as {
-      path: string;
-      mtime_ms: number;
-    }[];
-    const existingMap = new Map(existingRows.map((r) => [r.path, r.mtime_ms]));
 
-    const deleteFts = this.db.prepare("DELETE FROM memory_fts WHERE path = ?");
-    const deleteMeta = this.db.prepare("DELETE FROM memory_files WHERE path = ?");
-    const upsertMeta = this.db.prepare(
-      "INSERT INTO memory_files (path, mtime_ms) VALUES (?, ?) ON CONFLICT(path) DO UPDATE SET mtime_ms = excluded.mtime_ms",
-    );
-    const insertFts = this.db.prepare(
-      "INSERT INTO memory_fts (path, heading, body) VALUES (?, ?, ?)",
-    );
+    // Diff first, write second: an unchanged workspace did not need a transaction, and `search()`
+    // calls this on every query (#116).
+    const removed = [...existingMap.keys()].filter((oldPath) => !byRel.has(oldPath));
+    const changed = sources.filter((src) => existingMap.get(src.relPath) !== src.mtimeMs);
+    if (removed.length === 0 && changed.length === 0) return;
 
     this.db.exec("BEGIN");
     try {
-      for (const oldPath of existingMap.keys()) {
-        if (!byRel.has(oldPath)) {
-          deleteFts.run(oldPath);
-          deleteMeta.run(oldPath);
-        }
+      for (const oldPath of removed) {
+        this.statements.deleteFts.run(oldPath);
+        this.statements.deleteMeta.run(oldPath);
       }
 
-      for (const src of sources) {
-        const prevMtime = existingMap.get(src.relPath);
-        if (prevMtime === src.mtimeMs) continue;
-
-        deleteFts.run(src.relPath);
+      for (const src of changed) {
+        this.statements.deleteFts.run(src.relPath);
         const content = readFileSync(src.absPath, "utf8");
         for (const chunk of splitMarkdownChunks(content)) {
-          insertFts.run(src.relPath, chunk.heading, chunk.body);
+          this.statements.insertFts.run(src.relPath, chunk.heading, chunk.body);
         }
-        upsertMeta.run(src.relPath, src.mtimeMs);
+        this.statements.upsertMeta.run(src.relPath, src.mtimeMs);
       }
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
       throw error;
     }
+
+    for (const oldPath of removed) existingMap.delete(oldPath);
+    for (const src of changed) existingMap.set(src.relPath, src.mtimeMs);
+  }
+
+  private loadIndexedMtimes(): Map<string, number> {
+    const rows = this.statements.selectMeta.all() as {
+      path: string;
+      mtime_ms: number;
+    }[];
+    const map = new Map(rows.map((r) => [r.path, r.mtime_ms]));
+    this.indexedMtimes = map;
+    return map;
   }
 
   search(query: string, limit = 8): MemorySearchHit[] {
@@ -186,24 +230,22 @@ export class MemoryManager {
     const ftsQuery = buildFtsQuery(query);
     if (ftsQuery !== null) {
       try {
-        const rows = this.db
-          .prepare(
-            "SELECT path, heading, snippet(memory_fts, 2, '[', ']', '...', 24) AS snippet FROM memory_fts WHERE memory_fts MATCH ? ORDER BY bm25(memory_fts) LIMIT ?",
-          )
-          .all(ftsQuery, clampedLimit) as unknown as MemorySearchHit[];
+        const rows = this.statements.searchFts.all(
+          ftsQuery,
+          clampedLimit,
+        ) as unknown as MemorySearchHit[];
         if (rows.length > 0) return rows;
       } catch {
         // Fallback to substring search below
       }
     }
 
-    const needle = `%${query.trim()}%`;
-    if (needle === "%%") return [];
-    const fallback = this.db
-      .prepare(
-        "SELECT path, heading, substr(body, 1, 240) AS snippet FROM memory_fts WHERE body LIKE ? LIMIT ?",
-      )
-      .all(needle, clampedLimit) as unknown as MemorySearchHit[];
+    const trimmed = query.trim();
+    if (trimmed === "") return [];
+    const fallback = this.statements.searchLike.all(
+      `%${escapeLike(trimmed)}%`,
+      clampedLimit,
+    ) as unknown as MemorySearchHit[];
     return fallback;
   }
 
@@ -273,6 +315,22 @@ export class MemoryManager {
       .map((s) => s.relPath)
       .toSorted()
       .toReversed();
+  }
+
+  /**
+   * Connection diagnostics (#116): `journal_mode` and `busy_timeout` are per-connection, so the only
+   * honest way to report them is from the connection that serves the tools. `journalMode` is also
+   * persistent in the file header, which is why a read-only observer sees `wal` too.
+   */
+  info(): { journalMode: string; busyTimeoutMs: number; indexedFiles: number } {
+    const journal = this.db.prepare("PRAGMA journal_mode").get() as { journal_mode: string };
+    const busy = this.db.prepare("PRAGMA busy_timeout").get() as { timeout: number };
+    const count = this.db.prepare("SELECT count(*) AS n FROM memory_files").get() as { n: number };
+    return {
+      journalMode: journal.journal_mode,
+      busyTimeoutMs: busy.timeout,
+      indexedFiles: count.n,
+    };
   }
 
   close(): void {

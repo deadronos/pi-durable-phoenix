@@ -22,6 +22,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import { redactText } from "@pi-phoenix/core";
+import { fileModuleRevision } from "./extension-loader.ts";
 
 export type SkillUsageRecord = {
   useCount: number;
@@ -97,6 +98,11 @@ export interface SkillManagerOptions {
   skillsDir: string;
   minimumDistinctTools?: number;
   now?: () => number;
+  /**
+   * Test seam (#117): every `SKILL.md` read goes through this, so a test can prove `search()` and
+   * `show()` read each file once instead of twice.
+   */
+  readSkillFile?: (path: string) => string;
 }
 
 const ENTRYPOINT_NAMES = ["skill.ts", "skill.mts", "skill.mjs", "skill.js"] as const;
@@ -198,6 +204,7 @@ export class SkillManager {
   private readonly harness: Harness;
   private readonly minimumDistinctTools: number;
   private readonly now: () => number;
+  private readonly readSkillFile: (path: string) => string;
 
   constructor(options: SkillManagerOptions) {
     this.skillsDir = resolve(options.skillsDir);
@@ -205,6 +212,7 @@ export class SkillManager {
     this.harness = options.harness;
     this.minimumDistinctTools = options.minimumDistinctTools ?? DEFAULT_MINIMUM_DISTINCT_TOOLS;
     this.now = options.now ?? Date.now;
+    this.readSkillFile = options.readSkillFile ?? ((path: string) => readFileSync(path, "utf8"));
     mkdirSync(this.skillsDir, { recursive: true });
     mkdirSync(this.draftsDir, { recursive: true });
   }
@@ -235,39 +243,48 @@ export class SkillManager {
       .toSorted();
   }
 
-  async list(context: Context): Promise<SkillSummary[]> {
+  /**
+   * One pass over the skill directory, reading each `SKILL.md` exactly once (#117).
+   *
+   * `search()` and `show()` used to call `list()` (which read every SKILL.md) and then read the
+   * same files again — one extra sync read of every skill body per search, on a hot tool path.
+   */
+  private async scan(context: Context): Promise<{ summary: SkillSummary; content: string }[]> {
     const state = await this.harness.snapshot(SkillsDoc, context);
     return this.discoverNames().map((name) => {
       const skillDir = this.skillPath(name);
-      const content = readFileSync(join(skillDir, "SKILL.md"), "utf8");
+      const content = this.readSkillFile(join(skillDir, "SKILL.md"));
       const parsed = parseMarkdownSkill(content, name);
       const usage = state?.usage[name];
       return {
-        name,
-        title: parsed.title,
-        description: parsed.description,
-        executable: this.entrypointPath(skillDir) !== undefined,
-        useCount: usage?.useCount ?? 0,
-        lastUsedAt: usage?.lastUsedAt ?? null,
-        path: `skills/${name}/SKILL.md`,
+        content,
+        summary: {
+          name,
+          title: parsed.title,
+          description: parsed.description,
+          executable: this.entrypointPath(skillDir) !== undefined,
+          useCount: usage?.useCount ?? 0,
+          lastUsedAt: usage?.lastUsedAt ?? null,
+          path: `skills/${name}/SKILL.md`,
+        },
       };
     });
+  }
+
+  async list(context: Context): Promise<SkillSummary[]> {
+    return (await this.scan(context)).map((entry) => entry.summary);
   }
 
   async search(query: string, limit: number, context: Context): Promise<SkillSummary[]> {
     const needle = query.trim().toLocaleLowerCase();
     if (needle === "") return [];
     const matches: SkillSummary[] = [];
-    for (const summary of await this.list(context)) {
-      const content = readFileSync(
-        join(this.skillPath(summary.name), "SKILL.md"),
-        "utf8",
-      ).toLocaleLowerCase();
+    for (const { summary, content } of await this.scan(context)) {
       if (
         summary.name.includes(needle) ||
         summary.title.toLocaleLowerCase().includes(needle) ||
         summary.description.toLocaleLowerCase().includes(needle) ||
-        content.includes(needle)
+        content.toLocaleLowerCase().includes(needle)
       ) {
         matches.push(summary);
       }
@@ -278,12 +295,11 @@ export class SkillManager {
 
   async show(name: string, context: Context): Promise<SkillDetails> {
     const safeName = validateSkillName(name);
-    const skillDir = this.skillPath(safeName);
-    const skillPath = join(skillDir, "SKILL.md");
+    const skillPath = join(this.skillPath(safeName), "SKILL.md");
     if (!existsSync(skillPath)) throw new Error(`Skill "${safeName}" not found.`);
-    const summary = (await this.list(context)).find((skill) => skill.name === safeName);
-    if (summary === undefined) throw new Error(`Skill "${safeName}" not found.`);
-    return { ...summary, content: readFileSync(skillPath, "utf8") };
+    const found = (await this.scan(context)).find((entry) => entry.summary.name === safeName);
+    if (found === undefined) throw new Error(`Skill "${safeName}" not found.`);
+    return { ...found.summary, content: found.content };
   }
 
   private async recordUse(name: string, context: Context): Promise<void> {
@@ -317,8 +333,11 @@ export class SkillManager {
       );
       invocation = { mode: "prose", text: rendered };
     } else {
+      // #117: keyed by the module's own revision instead of `Date.now()`. A fresh URL per call meant
+      // every invocation of an unchanged skill allocated another module graph that ESM can never
+      // unload; `mtimeMs:size` gives a new URL exactly when the file changed.
       const moduleUrl = pathToFileURL(entrypointPath);
-      moduleUrl.searchParams.set("skillRevision", `${Date.now()}`);
+      moduleUrl.searchParams.set("v", fileModuleRevision(entrypointPath) ?? String(Date.now()));
       const loaded = (await import(moduleUrl.href)) as {
         default?: unknown;
         skill?: unknown;

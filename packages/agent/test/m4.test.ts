@@ -213,15 +213,16 @@ describe("M4: Approval Gates, Live Progress, Usage & SQLite Backups", () => {
 
       await runtime.prompt("Hello before backup", { requestId: "bk-1" });
 
-      const b1 = runtime.createBackup();
+      const b1 = await runtime.createBackup();
       assert.ok(existsSync(b1.path));
       assert.ok(b1.sizeBytes > 0);
 
-      // Create two more with tiny delay so timestamps differ
+      // Create two more with tiny delay so timestamps differ. `createBackup()` is async since
+      // #116 (worker-thread copy); the delay is what makes the *stamps* differ, not the await.
       await new Promise((r) => setTimeout(r, 15));
-      runtime.createBackup();
+      await runtime.createBackup();
       await new Promise((r) => setTimeout(r, 15));
-      const b3 = runtime.createBackup();
+      const b3 = await runtime.createBackup();
 
       assert.ok(existsSync(b3.path));
       // A backup is now a *set* (#57): agent + memory + telegram sqlite files and the config, all
