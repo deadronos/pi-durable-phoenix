@@ -1,6 +1,8 @@
 import {
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -137,15 +139,22 @@ export function oppositeSlot(slot: SlotName): SlotName {
  *
  * The temp name carries a `randomUUID()` and the file is opened with `{ flag: "wx" }`
  * (`O_CREAT | O_EXCL`). A pid+timestamp name could collide for two writes inside the same
- * millisecond, and a plain `writeFileSync` on an existing temp path would truncate the other
- * writer's bytes mid-flight; with `wx` the second writer fails loudly instead (#123).
+ * millisecond, and a plain write on an existing temp path would truncate the other writer's bytes
+ * mid-flight; exclusive open makes the second writer fail loudly instead (#123).
  */
 export function writeFileAtomic(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const fd = openSync(tmpPath, "wx");
   try {
-    writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx" });
+    writeFileSync(fd, content, { encoding: "utf8" });
+    closeSync(fd);
   } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+      // The write or close already failed; clean up the temp file we exclusively created.
+    }
     rmSync(tmpPath, { force: true });
     throw error;
   }

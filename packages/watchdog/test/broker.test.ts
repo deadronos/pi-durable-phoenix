@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   acquireDeployLock,
+  writeJsonAtomic,
   type BrokerCommandRunner,
   type BrokerRebuildRequest,
   composeFilesFromEnv,
@@ -38,6 +39,21 @@ function writeRequest(dir: string, changes: Partial<BrokerRebuildRequest> = {}) 
 }
 
 describe("Host Deploy Broker", () => {
+  it("cleans up its temp file when an atomic JSON rename fails", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-atomic-"));
+    try {
+      const target = join(dir, "state.json");
+      mkdirSync(target);
+      assert.throws(() => writeJsonAtomic(target, { state: "new" }));
+      assert.deepEqual(
+        readdirSync(dir).filter((name) => name.endsWith(".tmp")),
+        [],
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("leaves requests pending until the host approves the exact ID and content", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-broker-authorization-"));
     try {

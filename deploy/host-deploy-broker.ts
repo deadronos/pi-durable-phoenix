@@ -90,11 +90,28 @@ function isValidRef(ref: string): boolean {
   return true;
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+export function writeJsonAtomic(filePath: string, data: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmp = `${filePath}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
-  renameSync(tmp, filePath);
+  const tmp = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  const fd = openSync(tmp, "wx");
+  try {
+    writeFileSync(fd, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf8" });
+    closeSync(fd);
+  } catch (error) {
+    try {
+      closeSync(fd);
+    } catch {
+      // The write or close already failed; clean up the temp file we exclusively created.
+    }
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+  try {
+    renameSync(tmp, filePath);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 // Query from inside the container so this also works with no published port.
