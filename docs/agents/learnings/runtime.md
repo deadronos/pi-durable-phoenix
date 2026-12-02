@@ -12,11 +12,11 @@ The session key parser's 48-character suffix bound applies to a slug, while the 
 2026-12-01T09:00Z [sessions, SSE]
 A single valid transcript page can exceed the HTTP writable high-water mark. A false write result means backpressure. Keep the stream open and coalesce later frames until the connection drains.
 
-2026-12-01T09:00Z [sessions, Unix sockets]
-libuv can truncate a filesystem socket name. Validate the full path in UTF-8 bytes before binding or probing for stale sockets.
-
 2026-12-01T09:00Z [sessions, live output]
 An incomplete model fragment or an already-truncated tool tail can omit delimiters needed for secret redaction. Stream activity metadata and display finalized output after redacting the committed entry.
 
 2026-12-01T09:10Z [sessions, role scope]
 A separate Telegram conversation could invoke model tools backed by the global delegation registry. Require the owner role for shared session tools and use the existing Telegram user-to-conversation map to reject calls from separate user conversations.
+
+2026-12-02T06:05Z [credentials, boot hydration, opencode]
+Symptom: every turn failed with `Provider is not configured: opencode-go` from a restart onward, while `pi auth check` answered `ready` and the dashboard still showed the model selected. Cause: `~/.local/share/opencode/auth.json` had been emptied (3-byte `{}` + newline, i.e. the dashboard's `clearOpenCodeAuth`), but the running agent had already hydrated the old key into `process.env` at boot, so it kept working for about an hour and the outage only appeared on the **next** restart. The pi CLI store (`~/.pi/agent/auth.json`) still held a valid key, which is why two "configured" answers disagreed. Fix: re-save via `POST /api/auth/opencode` (it restarts the slot). Lesson: credential files are read once at boot — check the file and the running generation before trusting either a "configured" label or a stale-looking agent.
