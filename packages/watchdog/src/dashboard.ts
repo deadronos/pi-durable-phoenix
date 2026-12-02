@@ -520,19 +520,30 @@ export function createDashboardServer(
       const modelId = typeof body.modelId === "string" ? body.modelId : undefined;
       const restart = body.restart === true;
 
-      const status = saveOpenCodeAuth({
-        dataDir: supervisor.paths.dataDir,
-        apiKey,
-        provider,
-        modelId,
-        // #142: the live store is only writable by a caller that says so explicitly, so a probe
-        // that resolves the real paths cannot empty it by accident.
-        allowRealStore: true,
-        // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
-        // has to say whether that restart was requested.
-        restartRequested: restart,
-        where: supervisor.deployState(),
-      });
+      let status: ReturnType<typeof saveOpenCodeAuth>;
+      try {
+        status = saveOpenCodeAuth({
+          dataDir: supervisor.paths.dataDir,
+          apiKey,
+          provider,
+          modelId,
+          // #142: the live store is only writable by a caller that says so explicitly, so a probe
+          // that resolves the real paths cannot empty it by accident.
+          allowRealStore: true,
+          // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
+          // has to say whether that restart was requested.
+          restartRequested: restart,
+          where: supervisor.deployState(),
+        });
+      } catch (error) {
+        // #142: the write guard refused. Say why instead of letting it surface as an opaque 500 —
+        // this is the one message an operator needs, and it names the path that was protected.
+        sendJson(res, 409, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
 
       supervisor.appendExternalLog(
         `[watchdog] Updated OpenCode Go auth / model config (provider=${status.modelConfig?.provider ?? "unchanged"}, model=${status.modelConfig?.modelId ?? "unchanged"}, source=${status.source ?? "none"}, key=${status.fingerprint ?? "none"}${restart ? ", restarting to apply" : ""}).`,
@@ -554,12 +565,22 @@ export function createDashboardServer(
       // state no process was in.
       const body = await readJsonBody(req);
       const restart = body.restart === true;
-      const status = clearOpenCodeAuth(supervisor.paths.dataDir, process.env, {
-        restartRequested: restart,
-        // #142: explicit, because emptying the live store is exactly what a probe did by accident.
-        allowRealStore: true,
-        where: supervisor.deployState(),
-      });
+      let status: ReturnType<typeof clearOpenCodeAuth>;
+      try {
+        status = clearOpenCodeAuth(supervisor.paths.dataDir, process.env, {
+          restartRequested: restart,
+          // #142: explicit, because emptying the live store is exactly what a probe did by accident.
+          allowRealStore: true,
+          where: supervisor.deployState(),
+        });
+      } catch (error) {
+        // #142: see the save path — a refusal is a 409 that names the protected path, not a 500.
+        sendJson(res, 409, {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return;
+      }
       const removed = (status.removedEntries ?? []).map((entry) => entry.entryKey);
       supervisor.appendExternalLog(
         `[watchdog] Cleared OpenCode credentials from ${status.authFilePath} ` +

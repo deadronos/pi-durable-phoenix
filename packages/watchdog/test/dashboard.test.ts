@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer, type IncomingHttpHeaders, request, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
@@ -691,16 +699,77 @@ describe("Watchdog dashboard hardening (#107)", () => {
       assert.equal(del.status, 415);
       await del.text();
 
-      const delJson = await fetch(`http://${host}:${port}/api/auth/opencode`, {
-        method: "DELETE",
-        headers: { authorization: "Bearer ct-token", "content-type": "application/json" },
-      });
-      assert.equal(delJson.status, 200);
-      await delJson.text();
+      // #142: the clear handler resolves the credential store from `process.env`, so this request
+      // used to write `{}` to the **live** store — 3 bytes, byte-identical to the file the issue
+      // reports, and indistinguishable from an operator clearing the key. Sandbox the store for the
+      // duration of the request; the guard refuses the real one from a test process either way.
+      const savedHome = process.env.HOME;
+      const savedXdg = process.env.XDG_DATA_HOME;
+      process.env.HOME = runtimeDir;
+      process.env.XDG_DATA_HOME = join(runtimeDir, "xdg");
+      try {
+        const delJson = await fetch(`http://${host}:${port}/api/auth/opencode`, {
+          method: "DELETE",
+          headers: { authorization: "Bearer ct-token", "content-type": "application/json" },
+        });
+        assert.equal(delJson.status, 200);
+        await delJson.text();
+        // Nothing was written anywhere real: the temp store had no key to remove.
+        assert.equal(existsSync(join(runtimeDir, "xdg", "opencode", "auth.json")), false);
+      } finally {
+        if (savedHome === undefined) delete process.env.HOME;
+        else process.env.HOME = savedHome;
+        if (savedXdg === undefined) delete process.env.XDG_DATA_HOME;
+        else process.env.XDG_DATA_HOME = savedXdg;
+      }
     } finally {
       await dashboard.stop();
       await supervisor.stop();
       rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to clear a credential store outside the sandbox, and leaves it untouched (#142)", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-guard-"));
+    // A scratch store outside os.tmpdir(): the shape of the live path, without being it.
+    const scratch = mkdtempSync(join("/var/tmp", "phoenix-142-dash-"));
+    const scratchStore = join(scratch, "auth.json");
+    writeFileSync(
+      scratchStore,
+      `${JSON.stringify({ "opencode-go": { type: "api", key: "oc_test" } }, null, 2)}\n`,
+    );
+    const bytesBefore = readFileSync(scratchStore, "utf8");
+    const mtimeBefore = statSync(scratchStore).mtimeMs;
+    const savedPath = process.env.PHOENIX_OPENCODE_AUTH_PATH;
+    process.env.PHOENIX_OPENCODE_AUTH_PATH = scratchStore;
+
+    const supervisor = new WatchdogSupervisor({ runtimeDir, silent: true });
+    const dashboard = createDashboardServer(supervisor, {
+      host: "127.0.0.1",
+      port: 0,
+      authToken: "guard-token",
+    });
+    try {
+      const { host, port } = await dashboard.start();
+      const res = await fetch(`http://${host}:${port}/api/auth/opencode`, {
+        method: "DELETE",
+        headers: { authorization: "Bearer guard-token", "content-type": "application/json" },
+      });
+      // 409 + the reason, not 200 + an emptied store, and not an opaque 500.
+      assert.equal(res.status, 409);
+      const body = (await res.json()) as { error?: string };
+      assert.match(body.error ?? "", /from a test process/);
+      assert.match(body.error ?? "", /auth\.json/);
+
+      assert.equal(readFileSync(scratchStore, "utf8"), bytesBefore);
+      assert.equal(statSync(scratchStore).mtimeMs, mtimeBefore);
+    } finally {
+      if (savedPath === undefined) delete process.env.PHOENIX_OPENCODE_AUTH_PATH;
+      else process.env.PHOENIX_OPENCODE_AUTH_PATH = savedPath;
+      await dashboard.stop();
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+      rmSync(scratch, { recursive: true, force: true });
     }
   });
 });

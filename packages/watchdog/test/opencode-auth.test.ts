@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -428,12 +436,16 @@ describe("#142: a probe cannot empty the live credential store", () => {
   it("warns and audits a non-clear write that leaves no provider keys", () => {
     const warnings: string[] = [];
 
-    writeAuthFileAtomic(getOpenCodeAuthPath(env), {}, {
-      env,
-      dataDir,
-      reason: "set",
-      warn: (message) => warnings.push(message),
-    });
+    writeAuthFileAtomic(
+      getOpenCodeAuthPath(env),
+      {},
+      {
+        env,
+        dataDir,
+        reason: "set",
+        warn: (message) => warnings.push(message),
+      },
+    );
 
     assert.equal(warnings.length, 1);
     assert.match(warnings[0] ?? "", /no provider credential entries/);
@@ -456,7 +468,10 @@ describe("#142: a probe cannot empty the live credential store", () => {
 
     assert.match(warnings[0] ?? "", /deliberate clear/);
     const events = auditLines(dataDir);
-    assert.equal(events.filter((event) => event.action === "set" && event.actor === "probe").length, 0);
+    assert.equal(
+      events.filter((event) => event.action === "set" && event.actor === "probe").length,
+      0,
+    );
     assert.equal(events.filter((event) => event.action === "clear").length, 1);
   });
 });
