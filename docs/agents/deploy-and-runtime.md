@@ -37,6 +37,7 @@ Check the reported slot and generation against the activation output. Watchdog c
 
 - The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in `hostStateDir` (the host Git metadata directory, `phoenix-broker/`) and is never written to the bind-mounted queue, so nothing inside the container can rewrite it.
 - **Compose overlays are preserved.** Every `docker compose` call gets the files from `COMPOSE_FILE` as `-f` (or `composeFiles` when called as a library), in the order compose parses them. Recreating `phoenix` with only the base file would drop the Tailscale sidecar and publish host ports again (#110). Set the same `COMPOSE_FILE` for the broker process as you use manually.
+- The stable `deploy-report.ts` facade re-exports `deploy/tree.ts` (bounded scans and tree diffs), `deploy/git.ts` (Git comparison), `deploy/report.ts` (report composition), and `deploy/format.ts` (rendering); its public API is unchanged.
 - **The deploy report never hides a warning (#121).** `formatDeployReport()` renders every
   `report.warnings` entry, not only the ones that happen to coincide with drift, and a tree scan
   that stops at the 4,000-file cap is reported as `⚠️ tree scan capped at 4000 files`. Timestamps are

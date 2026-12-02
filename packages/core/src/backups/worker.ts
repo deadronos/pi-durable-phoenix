@@ -12,7 +12,7 @@ import {
   pruneBackupSets,
   type BackupSource,
   type BackupWorkerMessage,
-} from "./backups.ts";
+} from "./index.ts";
 
 interface BackupWorkerData {
   sources: readonly BackupSource[];
