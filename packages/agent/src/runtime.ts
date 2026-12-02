@@ -110,7 +110,7 @@ import {
   type SessionContinueResult,
   SessionManager,
 } from "./sessions.ts";
-import type { PhoenixSessionsApi } from "./tools/lifecycle.ts";
+import type { PhoenixSessionsApi } from "./tools/sessions.ts";
 import { McpManager, type McpServerStatus } from "./mcp.ts";
 import { type PluginLoadResult, PluginManager } from "./plugins.ts";
 import {
