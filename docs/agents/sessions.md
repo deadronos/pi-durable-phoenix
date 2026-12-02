@@ -380,6 +380,11 @@ cannot use `harness.commit`, so this path takes an injected `SessionIo` built fr
 pruning, so **every message body is retained forever**, including bodies relayed from fenced untrusted
 content. Bounded by the 4 000-char cap and the 20-message budget per session, not by time.
 
+There is no chain id, so hop counting is per session rather than per conversation: a sender that has
+received three hop-3 messages cannot send again until the chain resets by spawning. That is the
+conservative direction (it bounds loops), and the per-minute limit keeps it from being a cheap way to
+silence someone.
+
 ## Not yet
 
 - Cross-agent/cross-container session sync (deliberately out of scope).
