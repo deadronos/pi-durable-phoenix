@@ -13,6 +13,12 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   `sessions/{maintenance,budget,lease,reports,tools,types}.ts` the smaller pieces; every method's
   logic moved verbatim and `test/sessions-surface.test.ts` pins the pre-split export/prototype
   surface (#122).
+  `src/runtime.ts` is being split the same way (#122 criterion 3): `runtime/status.ts` renders the
+  live progress line (`formatLiveStatus`, thinking and the running-output tail), `runtime/usage.ts`
+  aggregates token/cost totals, `runtime/entry-text.ts` reads assistant-entry text, and
+  `runtime/agent-change.ts` builds the per-turn agent change; `runtime.ts` keeps the composition
+  root, and `test/runtime-surface.test.ts` pins the pre-split export list, every runtime member with
+  its arity, and the helper output for fixed inputs.
   `src/tools/lifecycle.ts` is the composition root only (options, prompt sections, the tool gate, registration array); the tools themselves live in `tools/deploy.ts` (`phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), `tools/sessions.ts` (`phoenix_sessions`, `subagent_*`), and `tools/messaging.ts` (`session_send`, `session_inbox`) — a split that a fixture test pins against the pre-#122 surface.
 - `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. The watchdog must boot and serve the dashboard while agent code is broken, so its imports are **node builtins and its own files only**; the two exceptions are `packages/core/src/backups.ts` and `control-ui.ts`, and both are held to the same rule in turn: `node:*` plus relative imports, no bare specifier anywhere in their value-import graph. `control-ui.ts` pulls `@earendil-works/pi-durable` at import time only through `defineDoc`, so `ControlUiPromptDoc` lives in `control-ui-prompt-doc.ts` and only the agent imports that file (#139 review) — a value import of the SDK from `control-ui.ts` would make the supervisor fail to boot exactly when it is needed. `packages/watchdog/test/builtin-imports.test.ts` enforces all of it: a new cross-package import, or an SDK value import reachable from an allowlisted module, fails the suite. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
 
@@ -230,7 +236,7 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 
 ## Live Progress & Output Redaction
 
-- `formatLiveStatus()` (`packages/agent/src/runtime.ts`) turns `pi.live` into the Telegram progress line: run/compaction/approval/retry state plus the **tail of the running tool's retained output** (last 8 lines, 160 chars each, `droppedLines` summarised as `(+N earlier lines)`).
+- `formatLiveStatus()` (`packages/agent/src/runtime/status.ts`) turns `pi.live` into the Telegram progress line: run/compaction/approval/retry state plus the **tail of the running tool's retained output** (last 8 lines, 160 chars each, `droppedLines` summarised as `(+N earlier lines)`).
 - Thinking levels are resolved against the selected model (`resolveThinkingLevel`, `/status` shows the effective level and the supported set).
 - `Telegram` progress edits are clamped to 3 500 chars; on failure or abort the live message is **finalised** (`⏹ Failed: …`) instead of being deleted, so a turn never leaves a stale "thinking" bubble.
 - Everything user-visible is redacted first (`redactText`/`redactAndClamp`) and only then split/truncated — redacting after a split can leave a secret fragment no pattern matches.

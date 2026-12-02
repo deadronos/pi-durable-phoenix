@@ -1,5 +1,5 @@
 node_modules/
-runtime/
+/runtime/
 .phoenix-broker/
 .env
 *.sqlite

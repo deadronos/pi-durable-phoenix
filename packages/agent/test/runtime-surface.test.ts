@@ -15,6 +15,9 @@ import {
   normalizeShowThinking,
   type PhoenixRuntime,
 } from "../src/runtime.ts";
+import { buildConversationAgentChange } from "../src/runtime/agent-change.ts";
+import { formatToolOutputTail } from "../src/runtime/status.ts";
+import { summarizeUsage } from "../src/runtime/usage.ts";
 
 /**
  * `runtime.ts` was split into `runtime/*.ts` (#122 criterion 3). This fixture was captured from the
@@ -55,6 +58,16 @@ const fixture = JSON.parse(
   usageActiveTasks: number;
   liveStatus: { label: string; output: string | null }[];
   thinkingValues: { input: string | null; output: string }[];
+  tailCases: { label: string; output: string[] }[];
+  usageCases: {
+    label: string;
+    totals: Record<string, number>;
+    models: unknown;
+    tools: unknown;
+    activeTasks: number;
+    updatedAtIsIso: boolean;
+  }[];
+  agentChangeCases: { label: string; output: unknown }[];
 };
 
 type Exact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
@@ -298,6 +311,87 @@ describe("runtime.ts surface (#122)", () => {
         output: normalizeShowThinking(value),
       })),
       fixture.thinkingValues,
+    );
+  });
+
+  it("keeps the helpers that moved out of runtime.ts", () => {
+    // `formatToolOutputTail`: the running-output tail shown under a long tool call.
+    assert.deepEqual(
+      [
+        { label: "empty", output: undefined, dropped: undefined },
+        { label: "blank", output: "  \n ", dropped: 0 },
+        {
+          label: "long tail",
+          output: Array.from({ length: 12 }, (_, i) => `${String(i + 1)}-${"x".repeat(200)}`).join(
+            "\n",
+          ),
+          dropped: 3,
+        },
+      ].map(({ label, output, dropped }) => ({
+        label,
+        output: formatToolOutputTail(output, dropped),
+      })),
+      fixture.tailCases,
+    );
+
+    // `summarizeUsage`: bucket totals, and that `updatedAt` is a real timestamp.
+    const usageState = {
+      models: {
+        m1: {
+          input: 1,
+          output: 2,
+          cacheRead: 3,
+          cacheWrite: 4,
+          totalTokens: 10,
+          cost: { total: 0.5 },
+        },
+        m2: { input: 5, output: 0, totalTokens: 5 },
+      },
+      tools: { t1: { totalTokens: 7, cost: { total: 0.25 } } },
+    };
+    const usageCases = [
+      { label: "empty buckets", usage: { models: {}, tools: {} }, activeTasks: 0 },
+      { label: "two models one tool", usage: usageState, activeTasks: 2 },
+    ].map(({ label, usage, activeTasks }) => {
+      const result = summarizeUsage(usage as never, activeTasks);
+      return {
+        label,
+        totals: result.totals,
+        models: result.models,
+        tools: result.tools,
+        activeTasks: result.activeTasks,
+        updatedAtIsIso: !Number.isNaN(Date.parse(result.updatedAt)),
+      };
+    });
+    assert.deepEqual(usageCases, fixture.usageCases);
+
+    // `buildConversationAgentChange`: the maxTurns precedence chain (user rule > config > role).
+    const behavior = {
+      model: { provider: "p", modelId: "m", thinkingLevel: "medium" },
+      harness: { maxTurns: 7 },
+    };
+    assert.deepEqual(
+      [
+        { label: "owner default", role: "owner", userMaxTurns: undefined },
+        { label: "guest default", role: "guest", userMaxTurns: undefined },
+        { label: "user override", role: "guest", userMaxTurns: 3 },
+        { label: "no harness maxTurns", role: "owner", userMaxTurns: undefined, noMax: true },
+        {
+          label: "no harness maxTurns guest",
+          role: "guest",
+          userMaxTurns: undefined,
+          noMax: true,
+        },
+      ].map(({ label, role, userMaxTurns, noMax }) => ({
+        label,
+        output: buildConversationAgentChange(
+          (noMax ? { ...behavior, harness: {} } : behavior) as never,
+          "/tmp/cwd",
+          role as never,
+          userMaxTurns,
+        ),
+      })),
+      fixture.agentChangeCases,
     );
   });
 });

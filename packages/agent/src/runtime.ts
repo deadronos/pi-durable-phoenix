@@ -6,11 +6,9 @@ import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
-  type AgentChange,
   AssistantEntry,
   defineExtension,
   type Conversation,
-  type EntryId,
   type ConversationId,
   type Extension,
   Harness,
@@ -21,7 +19,6 @@ import {
   type Storage,
   type TaskId,
   ToolTask,
-  type UsageState,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -77,8 +74,6 @@ import {
   type SessionRecord,
   type SessionSupervisorConfig,
   SessionsDoc,
-  textOf,
-  thinkingOf,
   type UserRole,
   type WakeupNotice,
   writeJsonAtomic,
@@ -139,22 +134,6 @@ let cachedBuiltinModels: Models | undefined;
 function defaultModels(): Models {
   cachedBuiltinModels ??= builtinModels();
   return cachedBuiltinModels;
-}
-
-export interface UsageSnapshot {
-  updatedAt: string;
-  totals: {
-    input: number;
-    output: number;
-    cacheRead: number;
-    cacheWrite: number;
-    totalTokens: number;
-    costUsd: number;
-  };
-  models: UsageState["models"];
-  tools: UsageState["tools"];
-  activeTasks: number;
-  decisionModel?: string;
 }
 
 export interface PhoenixRuntimeOptions {
@@ -342,173 +321,15 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   close(): Promise<void>;
 }
 
-function extractTextFromEntry(entry: { model?: readonly unknown[] } | undefined): string {
-  const message = entry?.model?.[0] as { content?: readonly unknown[] } | undefined;
-  return textOf(message);
-}
+import { buildConversationAgentChange } from "./runtime/agent-change.ts";
+import { extractTextFromEntry, readConversationEntryText } from "./runtime/entry-text.ts";
+import { extractThinking, formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
+import { summarizeUsage, type UsageSnapshot } from "./runtime/usage.ts";
 
-const LIVE_OUTPUT_TAIL_LINES = 8;
-const LIVE_OUTPUT_LINE_CHARS = 160;
-
-/** Last lines of a tool's retained running output, newest last, with a drop marker. */
-function formatToolOutputTail(
-  output: string | undefined,
-  droppedLines: number | undefined,
-): string[] {
-  if (output === undefined || output.trim() === "") return [];
-  const lines = output.split(/\r?\n/).filter((line) => line.trim() !== "");
-  const tail = lines
-    .slice(-LIVE_OUTPUT_TAIL_LINES)
-    .map((line) =>
-      line.length > LIVE_OUTPUT_LINE_CHARS ? `${line.slice(0, LIVE_OUTPUT_LINE_CHARS)}…` : line,
-    );
-  const dropped = (droppedLines ?? 0) + Math.max(0, lines.length - tail.length);
-  const prefixed = tail.map((line) => `  │ ${line}`);
-  if (dropped > 0) prefixed.unshift(`  │ (+${String(dropped)} earlier lines)`);
-  return prefixed;
-}
-
-export async function readConversationEntryText(
-  harness: Harness,
-  conversationId: ConversationId,
-  entryId: EntryId,
-): Promise<string> {
-  const conversation = await harness.conversation(conversationId, BACKGROUND_CONTEXT);
-  if (conversation === undefined) return "";
-  const entry = await conversation.commit(
-    (tx) => tx.entry(AssistantEntry, entryId),
-    BACKGROUND_CONTEXT,
-  );
-  return extractTextFromEntry(entry);
-}
-
-export type ShowThinking = "off" | "live" | "final";
-
-export function normalizeShowThinking(raw: string | undefined): ShowThinking {
-  const value = raw?.trim().toLowerCase();
-  return value === "live" || value === "final" ? value : "off";
-}
-
-/** Reasoning parts of an assistant message (the core helper skips redacted payloads). */
-function extractThinking(message: { content?: readonly unknown[] } | undefined): string {
-  return thinkingOf(message);
-}
-
-function thinkingTail(text: string, maxChars = 400): string {
-  const collapsed = text.replaceAll(/\s+/g, " ").trim();
-  if (collapsed.length <= maxChars) return collapsed;
-  return `…${collapsed.slice(-maxChars)}`;
-}
-
-/** `· 5m 12s`, so a long turn is visibly long rather than apparently wedged. */
-function elapsedSuffix(startedAt: number | undefined, now: number): string {
-  if (startedAt === undefined || startedAt <= 0) return "";
-  const seconds = Math.max(0, Math.round((now - startedAt) / 1000));
-  if (seconds < 10) return "";
-  const minutes = Math.floor(seconds / 60);
-  return minutes >= 1
-    ? ` · ${String(minutes)}m ${String(seconds % 60)}s`
-    : ` · ${String(seconds)}s`;
-}
-
-export function formatLiveStatus(
-  live: LiveState | undefined,
-  options: { showThinking?: ShowThinking; startedAt?: number; now?: number } = {},
-): string | undefined {
-  if (!live?.run) {
-    return undefined;
-  }
-  const turn = live.run.turns + 1;
-  const elapsed = elapsedSuffix(options.startedAt, options.now ?? Date.now());
-  if (live.compactions && live.compactions.length > 0) {
-    return `⏳ Compacting conversation context (turn ${turn}${elapsed})...`;
-  }
-  if (live.tools && live.tools.length > 0) {
-    const sleeping = live.tools.find((t) => t.status === "sleeping");
-    if (sleeping) {
-      return `🔐 Waiting for approval on ${sleeping.name} (turn ${turn}${elapsed})...`;
-    }
-    const running = live.tools.filter((t) => t.status === "running" || t.status === "waiting");
-    if (running.length > 0) {
-      const names = running.map((t) => t.name).join(", ");
-      const header = `⏳ Running ${names} (turn ${turn}${elapsed})...`;
-      // Surface the running tool's retained output tail so the wait is legible.
-      const withOutput = running.find((t) => t.output !== undefined && t.output.trim() !== "");
-      if (withOutput === undefined) return header;
-      const tail = formatToolOutputTail(withOutput.output, withOutput.droppedLines);
-      return `${header}\n  └ ${withOutput.name}\n${tail.join("\n")}`;
-    }
-  }
-  if (live.generation?.retry) {
-    return `⏳ Retrying model request (attempt ${live.generation.attempt}, turn ${turn}${elapsed})...`;
-  }
-
-  const base = `⏳ Thinking (turn ${turn}${elapsed})...`;
-  if (options.showThinking !== "live") return base;
-  const thinking = extractThinking(live.generation?.message as { content?: readonly unknown[] });
-  if (thinking === "") return base;
-  // Reasoning is redacted at the Telegram choke point; only a tail is shown.
-  return `${base}\n  🧠 ${thinkingTail(thinking)}`;
-}
-
-function summarizeUsage(usage: UsageState, activeTasks: number): UsageSnapshot {
-  let input = 0;
-  let output = 0;
-  let cacheRead = 0;
-  let cacheWrite = 0;
-  let totalTokens = 0;
-  let costUsd = 0;
-
-  const accumulate = (
-    bucket: Record<
-      string,
-      {
-        input?: number;
-        output?: number;
-        cacheRead?: number;
-        cacheWrite?: number;
-        totalTokens?: number;
-        cost?: { total?: number };
-      }
-    >,
-  ) => {
-    for (const entry of Object.values(bucket)) {
-      input += entry.input ?? 0;
-      output += entry.output ?? 0;
-      cacheRead += entry.cacheRead ?? 0;
-      cacheWrite += entry.cacheWrite ?? 0;
-      totalTokens += entry.totalTokens ?? 0;
-      costUsd += entry.cost?.total ?? 0;
-    }
-  };
-  accumulate(usage.models);
-  accumulate(usage.tools);
-
-  return {
-    updatedAt: new Date().toISOString(),
-    totals: { input, output, cacheRead, cacheWrite, totalTokens, costUsd },
-    models: usage.models,
-    tools: usage.tools,
-    activeTasks,
-  };
-}
-
-function buildConversationAgentChange(
-  behavior: PhoenixBehaviorConfig,
-  cwd: string,
-  role: UserRole,
-  userMaxTurns?: number,
-): AgentChange {
-  const effectiveMaxTurns =
-    userMaxTurns ?? behavior.harness.maxTurns ?? (role === "guest" ? 5 : null);
-
-  return {
-    model: { provider: behavior.model.provider, modelId: behavior.model.modelId },
-    thinkingLevel: behavior.model.thinkingLevel ?? null,
-    cwd,
-    maxTurns: effectiveMaxTurns,
-  };
-}
+export { readConversationEntryText } from "./runtime/entry-text.ts";
+export { formatLiveStatus, normalizeShowThinking } from "./runtime/status.ts";
+export type { ShowThinking } from "./runtime/status.ts";
+export type { UsageSnapshot } from "./runtime/usage.ts";
 
 export async function createPhoenixRuntime(
   options: PhoenixRuntimeOptions,

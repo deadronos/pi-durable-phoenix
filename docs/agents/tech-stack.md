@@ -7,6 +7,12 @@
 - **Linting & Formatting:**
   - `oxlint` (`.oxlintrc.json`) — plugins `typescript`, `unicorn`, `oxc`, `import`; `correctness: error`, `suspicious: warn`. `pnpm lint` passes `--deny-warnings`, so a new warning fails CI exactly like an error; fix the code, do not add a disable comment.
   - `oxfmt` (`.oxfmtrc.json`) — double quotes, semicolons, `printWidth: 100`.
+  - `.gitignore`, `.oxlintrc.json` and `.oxfmtrc.json` ignore the container's root-level `runtime/`
+    data directory with **root-anchored** patterns (`/runtime/`, `/runtime/**`). The unanchored
+    forms matched every nested directory of that name: during the #122 runtime split `.gitignore`'s
+    `runtime/` silently kept `packages/agent/src/runtime/` out of the commit **and** out of oxlint's
+    walk (it honours `.gitignore`), so `pnpm check` never saw those files while the slot preflight
+    did. Anchor every ignore entry that names a root data directory.
   - Both configs **must** keep recursive ignores (`**/node_modules/**`, `**/dist/**`, `**/.git/**`) so workspace-layout slots do not lint/format nested package `node_modules`.
 - **Testing:** Built-in `node:test` + `node:assert/strict` (`node --test packages/*/test/*.test.ts`).
 - **Core Libraries:**
