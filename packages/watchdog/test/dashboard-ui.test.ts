@@ -396,11 +396,15 @@ function snapshotRuntimeClient(): {
   els: Record<RuntimeElementName, FakeElement>;
 } {
   const client = renderDashboardClient();
+  const logStart = client.indexOf("      let logLines = [];");
+  const logEnd = client.indexOf("      if (els.logsFilter) {", logStart);
   const start = client.indexOf("      function setKv(");
-  const end = client.indexOf("      function openConfirm(", start);
+  const end = client.indexOf("      async function bootstrap() {", start);
+  assert.notEqual(logStart, -1);
+  assert.notEqual(logEnd, -1);
   assert.notEqual(start, -1);
   assert.notEqual(end, -1);
-  const functions = client.slice(start, end);
+  const functions = client.slice(logStart, logEnd) + client.slice(start, end);
   const els = Object.fromEntries(
     runtimeElementNames.map((name) => [name, new FakeElement()]),
   ) as Record<RuntimeElementName, FakeElement>;
@@ -417,11 +421,7 @@ function snapshotRuntimeClient(): {
     "els",
     "document",
     "renderAsyncState",
-    `let logLines = [];
-     let renderedLogLines = [];
-     let logRenderPending = false;
-     let lastValidSnapshot = null;
-     ${functions}
+    `${functions}
      return { renderSnapshot, renderLiveSnapshot, handleLiveLogEvent, getLogLines: () => logLines };`,
   );
   return {
@@ -1427,8 +1427,12 @@ describe("Control UI Shell Contract", () => {
   });
 
   it("ignores malformed SSE log frames without changing the connection state", () => {
-    const functions = clientFunctions(
+    const logFunctions = clientFunctions(
       "      function appendLiveLogLine(",
+      "      function scheduleLogRender() {",
+    );
+    const handlerFunction = clientFunctions(
+      "      function handleLiveLogEvent(",
       "      function renderSnapshot(",
     );
     const state = {
@@ -1442,7 +1446,8 @@ describe("Control UI Shell Contract", () => {
       "state",
       `let logLines = state.logLines;
        function scheduleLogRender() { state.renders += 1; }
-       ${functions}
+       ${logFunctions}
+       ${handlerFunction}
        return function handle(data) {
          handleLiveLogEvent(data);
          state.logLines = logLines;
