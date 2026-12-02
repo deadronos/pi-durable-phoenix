@@ -1,11 +1,11 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { pipeline } from "node:stream";
+import { gzipSync } from "node:zlib";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
-import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
   createWatchdogSqliteBackup,
   listWatchdogBackups,
@@ -13,12 +13,14 @@ import {
   resolveBackupDownloadPath,
 } from "./audit-backups.ts";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
+import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
 import {
   clearOpenCodeAuth,
   getOpenCodeAuthStatus,
   saveOpenCodeAuth,
   startOpenCodeAuthCli,
 } from "./opencode-auth.ts";
+import { createSseWriter } from "./sse-writer.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 
@@ -214,6 +216,29 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
+/** `if-none-match` may carry a list and weak validators; we issue a strong one. */
+function etagMatches(header: string | undefined, etag: string): boolean {
+  if (header === undefined) return false;
+  return header
+    .split(",")
+    .map((value) => value.trim().replace(/^W\//, ""))
+    .includes(etag);
+}
+
+/** Parses `accept-encoding` for gzip; q=0 means "not acceptable". */
+function acceptsGzip(header: string | undefined): boolean {
+  if (header === undefined) return false;
+  for (const part of header.split(",")) {
+    const [coding, ...params] = part.trim().toLowerCase().split(";");
+    if (coding !== "gzip" && coding !== "x-gzip") continue;
+    const q = params.map((param) => param.trim()).find((param) => param.startsWith("q="));
+    if (q === undefined) return true;
+    const value = Number.parseFloat(q.slice(2));
+    return Number.isFinite(value) ? value > 0 : true;
+  }
+  return false;
+}
+
 function validateDashboardConfigPayload(cfg: unknown): string | undefined {
   if (!isPlainObject(cfg)) return "Config must be a JSON object.";
   if (cfg.version !== 1) return "Config version must be 1.";
@@ -256,6 +281,11 @@ export function createDashboardServer(
     [];
   const maxSseClients = options.maxSseClients ?? 25;
   const html = renderDashboardHtml();
+  // The shell is ~115 KB of mostly unchanged markup and script; it is identical for a given process,
+  // so it gets a strong ETag and, for browsers that ask, one gzip copy computed lazily (#118).
+  const htmlBody = Buffer.from(html, "utf8");
+  const htmlEtag = `"${createHash("sha256").update(htmlBody).digest("base64url").slice(0, 27)}"`;
+  let htmlGzip: Buffer | undefined;
   const sseClients = new Set<ServerResponse>();
   const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
   // noVNC on the dashboard (#89): the desktop is raw RFB, which no browser can open directly.
@@ -315,11 +345,32 @@ export function createDashboardServer(
     }
 
     if (method === "GET" && url.pathname === "/") {
-      res.writeHead(200, {
+      // `no-cache` (must revalidate, may store) instead of `no-store`: an ETag cannot work if the
+      // browser is forbidden from keeping the bytes at all. Revalidation is one conditional request
+      // and a 304, which is the cheap path this route is meant to have.
+      const headers: Record<string, string> = {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-      });
-      res.end(html);
+        "cache-control": "no-cache",
+        vary: "Accept-Encoding",
+        etag: htmlEtag,
+      };
+      if (etagMatches(req.headers["if-none-match"], htmlEtag)) {
+        res.writeHead(304, headers);
+        res.end();
+        return;
+      }
+      if (acceptsGzip(req.headers["accept-encoding"])) {
+        htmlGzip ??= gzipSync(htmlBody);
+        res.writeHead(200, {
+          ...headers,
+          "content-encoding": "gzip",
+          "content-length": String(htmlGzip.length),
+        });
+        res.end(htmlGzip);
+        return;
+      }
+      res.writeHead(200, { ...headers, "content-length": String(htmlBody.length) });
+      res.end(htmlBody);
       return;
     }
 
@@ -375,26 +426,20 @@ export function createDashboardServer(
       res.flushHeaders?.();
       sseClients.add(res);
 
-      const writeEvent = (eventName: string, data: unknown) => {
-        if (!res.writableEnded) {
-          res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
-        }
-      };
-
-      writeEvent("status", supervisor.getSnapshot());
+      // #118: bounded and backpressure-aware instead of `res.write()` with no return value checked.
+      const writer = createSseWriter(res, { maxQueuedEvents: 200 });
+      writer.event("status", supervisor.getSnapshot());
 
       const unsubscribe = supervisor.subscribe((event: WatchdogEvent) => {
         if (event.type === "status") {
-          writeEvent("status", event.snapshot);
+          writer.event("status", event.snapshot);
         } else {
-          writeEvent("log", { line: event.line, ts: event.ts });
+          writer.event("log", { line: event.line, ts: event.ts });
         }
       });
 
       const keepalive = setInterval(() => {
-        if (!res.writableEnded) {
-          res.write(": keepalive\n\n");
-        }
+        writer.comment("keepalive");
       }, 15_000);
       keepalive.unref();
 

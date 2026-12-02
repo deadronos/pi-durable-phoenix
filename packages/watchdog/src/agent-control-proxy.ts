@@ -11,6 +11,14 @@ import {
 const PREFIX = "/api/control";
 const UNAVAILABLE = "Agent control adapter unavailable";
 const BODY_LIMIT = 64 * 1024;
+/**
+ * The agent's Control UI SSE adapter sends a heartbeat every 15 s (`EVENT_HEARTBEAT_MS` in
+ * `packages/agent/src/control-ui-adapter.ts`). An inactivity timeout only has to catch a *dead*
+ * upstream, so it sits at eight heartbeats: a stream that is alive but late (a busy event loop, a
+ * few lost heartbeats) must not be cut, which is what a 45 s value risked (#118).
+ */
+const AGENT_HEARTBEAT_MS = 15_000;
+const STREAM_INACTIVITY_TIMEOUT_MS = AGENT_HEARTBEAT_MS * 8;
 
 function canonicalKey(segment: string): string | undefined {
   let key: string;
@@ -103,7 +111,7 @@ export function createAgentControlProxy(
       body === undefined
         ? undefined
         : { "content-type": "application/json", "content-length": String(body.length) };
-    const timeout = isStream ? 45_000 : method === "POST" ? 60_000 : 10_000;
+    const timeout = method === "POST" ? 60_000 : 10_000;
     const upstream = request(
       { socketPath, path: target, method, agent: false, headers },
       (incoming) => {
@@ -115,7 +123,7 @@ export function createAgentControlProxy(
           sendJson(res, 503, { error: UNAVAILABLE });
           return;
         }
-        upstream.setTimeout(streaming ? 45_000 : timeout);
+        upstream.setTimeout(streaming ? STREAM_INACTIVITY_TIMEOUT_MS : timeout);
         res.writeHead(status, {
           "content-type": `${type}; charset=utf-8`,
           "cache-control": "no-store, no-transform",
