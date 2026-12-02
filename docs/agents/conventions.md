@@ -15,11 +15,22 @@
 - **Atomic writes:** Use temp-file + `renameSync` (see `writeJsonAtomic` in `packages/core/src/ipc.ts` and `packages/watchdog/src/state.ts`) for all IPC flags, deploy state, and broker requests/results.
 - **Atomic slot seeding:** `seedSlot()` stages in a `.tmp-*` sibling directory and swaps atomically so interrupted installs never corrupt a live or staging slot.
 
+## Watchdog Dashboard Sources
+
+- `packages/watchdog/src/dashboard-ui*.ts` build the dashboard as **template literals**, so a single
+  backslash escape such as `split("\n")` is evaluated at render time and shipped as a raw newline,
+  which makes the whole inline script fail to parse (the page renders but never polls or connects).
+  Write `\\n` there, and keep the `renderDashboardHtml()` parse test in
+  `packages/watchdog/test/dashboard-ui.test.ts` green.
+
 ## Testing
 
 - Place tests in `packages/<pkg>/test/*.test.ts` (or `scripts/*.test.ts` if added to the test glob).
 - Use `node:test` and `node:assert/strict`, isolating filesystem state in `mkdtempSync(join(tmpdir(), "phoenix-..."))` with `try/finally` cleanup.
 - Avoid network calls in unit tests; use `--prefer-offline` for pnpm workspace tests and local bare/init repos for git tests.
+- Retention tests: `planSessionPrune().protected` lists active, system-owned or explicitly kept
+  sessions — a _recent_ session can be ineligible for pruning without appearing in that list, so
+  assert on the action, not on membership of `protected`.
 
 ## Git, PRs & Doc Lockstep
 

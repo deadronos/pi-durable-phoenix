@@ -253,6 +253,20 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
         });
         assert.equal(putCfg.status, 200);
 
+        // #146 review P2-1: the write path must reject what the agent's schema rejects, or the
+        // editor stores a config the agent then discards wholesale on the next read.
+        for (const bad of [
+          { telegram: { showThinking: "sometimes" } },
+          { tools: { loopGuard: { softAfter: 6, hardAfter: 4 } } },
+        ]) {
+          const rejected = await fetch(`${baseUrl}/api/config`, {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ config: { ...cfgPayload, ...bad } }),
+          });
+          assert.equal(rejected.status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+        }
+
         const getCfg = await fetch(`${baseUrl}/api/config`);
         assert.equal(getCfg.status, 200);
         const cfgResp = (await getCfg.json()) as {

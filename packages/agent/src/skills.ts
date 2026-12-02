@@ -1,13 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Context } from "@earendil-works/chord/context";
@@ -21,7 +13,7 @@ import {
   type Harness,
 } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { redactText } from "@pi-phoenix/core";
+import { redactText, writeFileAtomic } from "@pi-phoenix/core";
 import { fileModuleRevision } from "./extension-loader.ts";
 
 export type SkillUsageRecord = {
@@ -181,12 +173,6 @@ function parseMarkdownSkill(
 function formatInvocationResult(value: unknown): string {
   if (typeof value === "string") return value;
   return JSON.stringify(value, null, 2) ?? "undefined";
-}
-
-function writeFileAtomic(path: string, content: string): void {
-  const tempPath = `${path}.tmp-${process.pid}-${Date.now().toString(36)}`;
-  writeFileSync(tempPath, content, "utf8");
-  renameSync(tempPath, path);
 }
 
 function parseParameters(raw: string | undefined): Record<string, unknown> {

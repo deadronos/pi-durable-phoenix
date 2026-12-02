@@ -45,6 +45,12 @@ function record(key: string): SessionRecord {
   };
 }
 
+// Hoisted out of `describe("retention plan")`: it captures nothing, and defining it per describe
+// made oxlint's `unicorn/consistent-function-scoping` warn (§#123 criterion 1).
+function session(key: string, over: Partial<SessionRecord> = {}): SessionRecord {
+  return { ...record(key), ...over };
+}
+
 describe("session keys", () => {
   it("parses the openclaw-style agent:<agent>:<session> shape", () => {
     assert.deepEqual(parseSessionKey("agent:main:main"), { agent: "main", session: "main" });
@@ -123,10 +129,6 @@ describe("staging lease", () => {
 describe("retention plan", () => {
   const day = 86_400_000;
   const now = 1_000 * day;
-
-  function session(key: string, over: Partial<SessionRecord> = {}): SessionRecord {
-    return { ...record(key), ...over };
-  }
 
   it("archives by age, deletes archived by age, and never touches protected sessions", () => {
     const sessions: Record<string, SessionRecord> = {

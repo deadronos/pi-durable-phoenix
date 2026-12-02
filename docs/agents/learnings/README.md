@@ -27,3 +27,32 @@ When `pnpm docs:check` warns that a topic file has **≥ 8 entries**, total lear
 1. Offer to consolidate with the user.
 2. Promote durable rules/gotchas into the canonical `docs/agents/*.md` files (`tech-stack.md`, `architecture.md`, `conventions.md`, or `deploy-and-runtime.md`).
 3. Remove promoted entries from the topic file (keep only still-raw or recent situational notes).
+
+A learning edit also counts as a doc update for the drift check — but only for the rule its topic
+covers (`learningsTopics` in `scripts/check-agent-docs.ts`): `toolchain.md` → toolchain/config,
+`deploy.md` → deploy/runtime, `runtime.md` → package architecture. An edit in an unrelated topic is a
+warning, not an excuse.
+
+## Consolidation log
+
+### 2026-12-02 — all 14 open entries promoted (#123)
+
+| Entry (topic)                                           | Promoted into                              |
+| ------------------------------------------------------- | ------------------------------------------ |
+| Slot seeding: root `package.json`, `NODE_ENV` (#16/#18) | `tech-stack.md`, `deploy-and-runtime.md`   |
+| Dashboard template-literal backslash escaping           | `conventions.md`                           |
+| Desktop input: drag unreliable, chromium flags (#78)    | `deploy-and-runtime.md`                    |
+| Config section defaults / `sessions.retention` (#57)    | `deploy-and-runtime.md`, `architecture.md` |
+| `findGitRoot()` probes one level down (#17)             | `deploy-and-runtime.md`                    |
+| `AGENTS.md` + `scripts/` copied into image/slots (#22)  | `architecture.md`, `deploy-and-runtime.md` |
+| macOS port 5900 + `chown` before `useradd` (#78)        | `deploy-and-runtime.md`                    |
+| Retention `protected` vs "recent" in tests              | `conventions.md`                           |
+| Phase/lease: `state: running` is not progress (#50)     | `sessions.md`                              |
+| Session-key suffix bound vs stored keys                 | `sessions.md`                              |
+| SSE write backpressure / coalescing                     | `architecture.md`                          |
+| Live output: redact committed entries, not fragments    | `sessions.md`                              |
+| Owner role required for shared session tools            | `sessions.md`                              |
+| Credential stores and the audit trail (#131/#132)       | `deploy-and-runtime.md`                    |
+
+The incident narratives (timestamps, symptom → cause → fix) remain in git history at the commits
+that emptied the topic files; the durable rules now live in the canonical docs above.

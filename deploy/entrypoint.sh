@@ -15,9 +15,11 @@ if [ "$(id -u)" -eq 0 ]; then
   if [ -n "$REPO_URL" ] && [ ! -d "$REPO_DIR/.git" ]; then
     echo "[entrypoint] Pre-cloning $REPO_URL into $REPO_DIR..."
     if [ -n "$REPO_BRANCH" ]; then
+      # shellcheck disable=SC2016 # deliberate: "$1".. must expand inside the su shell, not here
       su -s /bin/bash phoenix -c 'git clone --branch "$1" "$2" "$3"' -- _ "$REPO_BRANCH" "$REPO_URL" "$REPO_DIR" \
         || echo "[entrypoint] Warning: failed to clone $REPO_URL, continuing boot."
     else
+      # shellcheck disable=SC2016 # deliberate: "$1".. must expand inside the su shell, not here
       su -s /bin/bash phoenix -c 'git clone "$1" "$2"' -- _ "$REPO_URL" "$REPO_DIR" \
         || echo "[entrypoint] Warning: failed to clone $REPO_URL, continuing boot."
     fi

@@ -39,7 +39,10 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
     assert.equal(result.ok, true, JSON.stringify(result.errors));
     assert.ok(result.stats.agentsMdLines <= MAX_AGENTS_MD_LINES);
     assert.ok(result.stats.topicFiles >= 3);
-    assert.ok(result.stats.totalLearnings >= 3);
+    // No floor on entries: consolidation empties a topic file once its rules are promoted (#123,
+    // 14 -> 0 on 2026-12-02). Counting is covered by the fixture tests below.
+    assert.ok(result.stats.totalLearnings >= 0);
+    assert.deepEqual(result.warnings, []);
   });
 
   it("rejects malformed timestamps, missing bodies, broken links, and oversized AGENTS.md", () => {
@@ -111,6 +114,49 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
       });
       assert.equal(synced.ok, true);
       assert.equal(synced.warnings.length, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("scopes learning-file suppression to the rule that learning covers (#123)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-agent-docs-scope-"));
+    try {
+      createMinimalFixture(dir);
+      const run = (changedFiles: string[]) =>
+        checkAgentDocs({
+          repoRoot: dir,
+          nowMs: Date.parse("2026-11-30T18:00Z"),
+          changedFiles,
+        });
+
+      // An unrelated learning edit must not mask deploy drift.
+      const unrelated = run(["Dockerfile", "docs/agents/learnings/toolchain.md"]);
+      assert.ok(
+        unrelated.warnings.some((w) => w.includes("Doc-drift check (deploy / runtime)")),
+        "toolchain learnings touched, deploy drift still reported",
+      );
+      // The learning topic that covers the rule does count as its doc update.
+      const covering = run(["Dockerfile", "docs/agents/learnings/deploy.md"]);
+      assert.equal(
+        covering.warnings.filter((w) => w.includes("Doc-drift check (deploy / runtime)")).length,
+        0,
+      );
+      // Two rules drift, one covering learning file: only that rule is satisfied.
+      const both = run([
+        "Dockerfile",
+        "packages/core/src/ipc.ts",
+        "docs/agents/learnings/deploy.md",
+      ]);
+      assert.equal(
+        both.warnings.filter((w) => w.includes("Doc-drift check (deploy / runtime)")).length,
+        0,
+      );
+      assert.equal(
+        both.warnings.filter((w) => w.includes("Doc-drift check (package architecture)")).length,
+        1,
+        "runtime learnings were not touched, so architecture drift is still reported",
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

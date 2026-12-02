@@ -77,8 +77,10 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
 }
 
 /**
- * Defensive resolution: `phoenix.config.json` gets no per-section default merge (#57), so every
- * field is optional here and invalid values fall back rather than throwing at boot.
+ * Defensive resolution. `phoenix.config.json` *is* merged with the documented section defaults at
+ * load (#57, `mergeSectionDefaults`), but this helper is also called with a raw, hand-built
+ * `desktop` block (tests, older configs), so every field stays optional and invalid values fall back
+ * instead of throwing at boot.
  */
 export function resolveDesktopConfig(value?: unknown): DesktopConfig {
   const raw = asRecord(value);

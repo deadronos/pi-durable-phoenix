@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -5,6 +6,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -96,10 +98,22 @@ export function oppositeSlot(slot: SlotName): SlotName {
   return slot === "blue" ? "green" : "blue";
 }
 
+/**
+ * Duplicated from `@pi-phoenix/core` on purpose: the watchdog may import node builtins only
+ * (`builtin-imports.test.ts`), because it has to boot when the workspace packages are broken.
+ *
+ * The temp name carries a `randomUUID()` and the file is opened with `{ flag: "wx" }` so two
+ * writes in the same millisecond cannot share a temp path or truncate each other (#123).
+ */
 export function writeJsonAtomic(filePath: string, value: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
   renameSync(tmpPath, filePath);
 }
 

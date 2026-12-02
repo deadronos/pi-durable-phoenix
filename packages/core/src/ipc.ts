@@ -3,10 +3,11 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 
 export type SlotName = "blue" | "green";
@@ -131,11 +132,35 @@ export function oppositeSlot(slot: SlotName): SlotName {
   return slot === "blue" ? "green" : "blue";
 }
 
-export function writeJsonAtomic(filePath: string, value: unknown): void {
+/**
+ * Write `content` to `filePath` atomically: unique temp file in the same directory, then rename.
+ *
+ * The temp name carries a `randomUUID()` and the file is opened with `{ flag: "wx" }`
+ * (`O_CREAT | O_EXCL`). A pid+timestamp name could collide for two writes inside the same
+ * millisecond, and a plain `writeFileSync` on an existing temp path would truncate the other
+ * writer's bytes mid-flight; with `wx` the second writer fails loudly instead (#123).
+ */
+export function writeFileAtomic(filePath: string, content: string): void {
   mkdirSync(dirname(filePath), { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  renameSync(tmpPath, filePath);
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmpPath, content, { encoding: "utf8", flag: "wx" });
+  } catch (error) {
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+  try {
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    // #146 review P2-2: a failed rename used to leave the temp file behind (in the target's
+    // directory, so it accumulated next to the live file rather than in /tmp).
+    rmSync(tmpPath, { force: true });
+    throw error;
+  }
+}
+
+export function writeJsonAtomic(filePath: string, value: unknown): void {
+  writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
 }
 
 export interface RebuildRequestInput {

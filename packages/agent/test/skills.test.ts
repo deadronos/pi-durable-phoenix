@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
@@ -221,5 +222,15 @@ describe("Phoenix skills", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("reuses core's atomic writer instead of keeping a second one (#123)", () => {
+    const source = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), "../src/skills.ts"),
+      "utf8",
+    );
+    assert.match(source, /import \{[^}]*\bwriteFileAtomic\b[^}]*\} from "@pi-phoenix\/core";/);
+    // A local writer would drift from the randomUUID + "wx" guarantee core now enforces.
+    assert.doesNotMatch(source, /function writeFileAtomic/);
   });
 });
