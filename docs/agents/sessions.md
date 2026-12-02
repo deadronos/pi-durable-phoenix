@@ -182,6 +182,13 @@ results". Phoenix now uses that: the settle sets `continuable: true` on the row 
 summary reads `Stopped at N turns — resumable: subagent_continue <key>`, `lastError` stays `null` (so
 the dashboard does not render it as a Failure), and the report line says `paused (resumable)`.
 
+A refused resume changes nothing (#144 review). The warm-worker accounting reset is applied to a
+_view_ for the budget gate and only **written** once the budget, lease and concurrency gates have
+passed: a `harness.commit` callback persists whatever it returns, so mutating the row before the
+refusals let a denied resume zero the accounting of the row it refused to touch. `close()` likewise
+retries once around read → abort → commit, and if the row keeps moving it reports the state it
+actually observed rather than the one it assumed.
+
 A steer or a fresh input on a paused row starts a run, and **clears `continuable`** at the same time
 (`steerSession`): while the flag lingered on a `running` row, `continueSession()` would start a second
 run on a session that was already executing (#143 review).

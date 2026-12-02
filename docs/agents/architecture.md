@@ -140,7 +140,9 @@ fields shown here and does not forward the dashboard token or upstream response 
 | `/api/control/v1/events`                          | `/v1/events`                          | `session`             |
 
 A session row carries `continuable` (#141) alongside `wedged`: `true` means a `failed` row stopped at
-its tool-round cap and `subagent_continue` can start a fresh run on the same context. It is an
+its tool-round cap and `subagent_continue` can start a fresh run on the same context. A refused
+resume writes nothing (the worker accounting reset is gated on the budget, lease and concurrency
+checks), and `close()` retries once when a resume moves the row under it. It is an
 additive field on purpose — a new `state` value would be rejected by the validators baked into the
 dashboard image. See [sessions.md](sessions.md#durable-execution-p2).
 
