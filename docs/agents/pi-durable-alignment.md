@@ -137,3 +137,23 @@ Pi Durable already journals tool intent and commits the result when the tool tas
 without an explicit safe replay policy is never re-executed after its intent was committed. Phoenix
 records the harness interruption diagnostic on the recovered session for the operator. Mark a tool
 replay-safe only when repeating its effects is safe.
+
+## Periodic usage accounting (#129)
+
+Pi Durable's `UsageDoc` is cumulative per conversation and retains only the latest revision.
+It includes conversation responses, compactions, and nested tool usage. It has no timestamped
+billing ledger. The budget extension samples these counters hourly and schedules a sample at the
+configured reset. Spend before the first baseline and any interval that straddles the reset
+cannot be attributed. Status labels the window partial when necessary. Hard stops use only
+confirmed USD deltas within the active window.
+
+The budget task commits the new sample, claimed thresholds, and pending notification IDs together.
+It then delivers using stable IDs and removes each pending notice after delivery is accepted.
+A recovery between commit and delivery retries the same ID. The audit writer checks for the ID
+before appending, and Telegram deduplicates the enqueue in its existing outbox. No extra durable
+commit is added to model or tool execution.
+
+A local benchmark using 56 populated conversations in a disposable SQLite store measured the
+combined global and per-session usage reads plus window and delta calculation at 0.28 ms median
+and 0.40 ms p95 over 30 warmed samples on Node 26. The timing excludes the durable commit and
+notification transport.

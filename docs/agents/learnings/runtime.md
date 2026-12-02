@@ -14,3 +14,8 @@ A SIGKILL after an unsafe tool writes a side effect can leave no result even tho
 occurred. Pi Durable's persisted execution intent suppresses replay by default and emits the
 interrupted diagnostic. Use that result for recovery reporting. Mark only genuinely replay-safe
 tools as safe. #147.
+
+2026-12-02T15:29Z [durable]
+The harness usage document keeps the latest cumulative counters, so a period total cannot be
+recovered by reading older document revisions. Budget snapshots need a persisted baseline and
+must mark unattributable time at startup and rollover as partial. #129.

@@ -7,6 +7,8 @@ import {
   int,
   lit,
   map,
+  nullable,
+  num,
   obj,
   oneOf,
   opt,
@@ -126,6 +128,19 @@ export const PhoenixConfigSchema = obj({
           endHour: int({ minimum: 0, maximum: 23 }),
         }),
       ),
+    }),
+  ),
+  budget: opt(
+    obj({
+      enabled: bool(),
+      monthlyUsd: num({ exclusiveMinimum: 0 }),
+      monthlyTokens: opt(int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })),
+      period: opt(oneOf(["calendar-month", "monthly-reset"])),
+      resetDay: opt(int({ minimum: 1, maximum: 28 })),
+      timezone: opt(str({ minLength: 1 })),
+      thresholds: opt(arr(num({ exclusiveMinimum: 0, maximum: 1 }), { minItems: 1, maxItems: 20 })),
+      notify: opt(oneOf(["telegram", "audit", "both"])),
+      hardStopUsd: opt(nullable(num({ exclusiveMinimum: 0 }))),
     }),
   ),
   plugins: opt(
@@ -476,6 +491,16 @@ function coerceCaseInsensitiveEnums(raw: unknown): unknown {
  */
 function crossFieldErrorsOf(cfg: PhoenixBehaviorConfig): string[] {
   const errors: string[] = [];
+  if (cfg.budget?.timezone !== undefined) {
+    try {
+      Intl.DateTimeFormat("en", { timeZone: cfg.budget.timezone });
+    } catch {
+      errors.push("budget.timezone: expected a valid IANA timezone");
+    }
+  }
+  if (cfg.budget?.period === "monthly-reset" && cfg.budget.resetDay === undefined) {
+    errors.push("budget.resetDay: required when budget.period is monthly-reset");
+  }
   const softAfter = cfg.tools?.loopGuard?.softAfter;
   const hardAfter = cfg.tools?.loopGuard?.hardAfter;
   if (softAfter !== undefined && hardAfter !== undefined && hardAfter < softAfter) {

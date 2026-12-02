@@ -625,3 +625,42 @@ execution.
 Deploy the Control UI reader that tolerates unknown session states before a runtime emitting
 `interrupted`. An older watchdog drops a snapshot containing a state it does not recognize. Once
 the reader is deployed, later state additions can ship with an agent slot swap.
+
+## Budget guard (#129)
+
+The agent registers an opt-in Pi Durable extension. Add a `budget` section to
+`phoenix.config.json` after deploying the agent code. The running agent reloads settings and
+starts the task within the next heartbeat maintenance tick.
+
+```json
+{
+  "budget": {
+    "enabled": true,
+    "monthlyUsd": 100,
+    "monthlyTokens": 10000000000,
+    "period": "calendar-month",
+    "timezone": "Europe/Berlin",
+    "thresholds": [0.5, 0.8, 0.95],
+    "notify": "both",
+    "hardStopUsd": null
+  }
+}
+```
+
+Set `period` to `monthly-reset` and specify `resetDay` from 1 to 28 for another monthly
+reset. Both windows use local midnight in the configured timezone. The timezone defaults to UTC.
+Choose a token allowance that fits your usage. A sample with tokens and no price in any model or
+tool bucket switches warnings to tokens, keeps the known USD subtotal visible, and issues a
+pricing notice. Without `monthlyTokens`, the pricing notice still appears and token thresholds
+are inactive. Mixed paid and unpriced calls inside the same cumulative bucket can only be detected
+when a sampled delta has tokens and zero price.
+
+Use the owner-only `budget_status` tool for the assumed window, coverage start, pace, cost and
+token breakdowns, and top tracked Phoenix sessions. The global total also includes durable usage
+from conversations outside the Phoenix session index. Notices can go to `telegram`, `audit`, or
+`both`. Telegram delivery uses the existing persistent outbox.
+
+`hardStopUsd` is optional and applies to new owner Telegram and Control UI prompts. It uses
+confirmed USD spend, including the latest committed usage. Requests already admitted and steers
+to active runs can still proceed. Raise or clear the setting in the config to open admission
+again. The guard uses monthly windows and does not enforce provider quota.

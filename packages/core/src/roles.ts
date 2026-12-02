@@ -231,6 +231,7 @@ const OWNER_ONLY_FAMILY_NAMES: ReadonlySet<string> = new Set(["skill_invoke", "s
  */
 const OWNER_ONLY_BUILTINS: ReadonlySet<string> = new Set([
   "powershell",
+  "budget_status",
   "pi.codemode.models.classify",
   "pi.codemode.models.generateImages",
 ]);
