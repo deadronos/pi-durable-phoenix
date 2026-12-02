@@ -5,5 +5,31 @@
     "correctness": "error",
     "suspicious": "warn"
   },
-  "ignorePatterns": ["runtime/**", "**/node_modules/**", "**/dist/**", "**/.git/**"]
+  "ignorePatterns": ["runtime/**", "**/node_modules/**", "**/dist/**", "**/.git/**"],
+  "overrides": [
+    {
+      // #122: the Control UI client is a set of plain scripts that are concatenated into one inline
+      // <script> (see packages/watchdog/src/dashboard-ui-client.ts). That shape needs four rules
+      // relaxed; every relaxation is compensated by real coverage elsewhere:
+      //
+      // - `no-unused-vars`: per file, `apiFetch` (transport.js) looks unused to `runtime.js` and
+      //   vice versa, because each file is linted alone while the browser sees one global scope.
+      //   `tsconfig.ui.json` sets `noUnusedLocals` and typechecks all parts as one program, so the
+      //   dead-code check is *stronger* there, not absent.
+      // - `no-control-regex`: `safeServerDetail()` deliberately strips control characters out of
+      //   server-supplied detail before rendering it.
+      // - `consistent-function-scoping`: `byId`/`element`/`label`/validators must stay *inside* each
+      //   view factory. The view tests evaluate one factory in isolation from the served text, so a
+      //   shared top-level helper would be an unresolved identifier there (see #122 discussion).
+      // - `prefer-add-event-listener`: the SSE clients assign `onopen`/`onerror` on an `EventSource`
+      //   they own and replace. The reconnect logic and the view tests depend on that exact shape.
+      "files": ["packages/watchdog/src/ui/client/**/*.js"],
+      "rules": {
+        "no-unused-vars": "off",
+        "no-control-regex": "off",
+        "unicorn/consistent-function-scoping": "off",
+        "unicorn/prefer-add-event-listener": "off"
+      }
+    }
+  ]
 }
