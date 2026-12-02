@@ -698,6 +698,15 @@ unsure instead of using a low-confidence label; on `kev-latest`, unambiguous com
 with the rest of the behavior config. The owner sees provider health and process-local decision
 counts in Telegram `/status` and in the Control UI Overview usage card.
 
+Three layers, each proving something the others cannot. `decision-model-kev.test.ts` hand-writes
+HTTP bodies to prove every fallback path (unreachable, non-2xx, deadline, garbage, out-of-enum,
+low confidence, redaction). `decision-model-kev-recorded.test.ts` replays **verbatim recordings** from
+the live classifier (`packages/agent/test/fixtures/kev/`) through the real adapter, so the wire shape
+— `answers.<question>`, `probabilities`, `latency_ms`, the question key and its ordered criteria — is
+covered in CI with no model and no network. The live matrix below covers what neither can: whether
+the model's _judgement_ is still right. Do not mock that one; a fake built to answer "deny" only
+proves the fake agrees with itself.
+
 The approval matrix is a **live** evaluation and therefore opt-in: `pnpm eval:decision`
 (`KEV_EVAL=1`) runs it against the classifier and prints choice, confidence and latency per case;
 a plain `pnpm test` skips it, and so does a run where a call gets no answer within the budget —
