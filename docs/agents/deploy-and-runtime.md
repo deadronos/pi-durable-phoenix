@@ -413,18 +413,33 @@ store, even when the pi store was updated more recently. So `pi auth login` alon
 and complete a turn, while the dashboard stays the canonical place to change the key.
 
 Two stores holding **different** keys is a real state, not an error to repair. Boot logs one warning
-with both fingerprints (`sha256:<8 hex> len:<n>`, never a value), appends a `disagree` event to the
-auth audit trail, and uses Phoenix's key.
+naming **both paths** and both fingerprints (`sha256:<8 hex> len:<n>`, never a value), appends a
+`disagree` event to the auth audit trail, and uses Phoenix's key. `/status` prints that warning even
+when the provider is configured — it is the only state where two surfaces disagree.
 
 A **missing** key does not stop boot: the agent still starts (so `/status` and the dashboard can
 explain the failure) and says so loudly — a `warn` log line naming every store it checked and what
 it held, a `OpenCode auth: ⚠️ NOT CONFIGURED (checked …)` line in `/status`, and the same three
 fields (`configured`, `source`, `fingerprint`, plus `warnings`) under `auth` in `GET /api/status`.
 `GET /api/auth/opencode` reports the Phoenix-side answer in full: `configured`, `source`, the
-`maskedKey`, the `fingerprint`, every store it consulted and the `warnings`. A wrong answer there
-used to be indistinguishable from a wrong answer in `pi auth check`.
+`fingerprint`, `storeConfigured` (does **our** store hold a key, whatever wins precedence), every
+store it consulted and the `warnings`. A wrong answer there used to be indistinguishable from a wrong
+answer in `pi auth check`.
 
-**Hydration is boot-scoped.** `loadAgentConfig()` calls `hydrateOpenCodeKey()`, which copies the
+There is deliberately **no masked key** on that wire. It used to ship the first and last four
+characters of the live key to a dashboard that has no auth unless `PHOENIX_DASHBOARD_TOKEN` is set,
+and the fingerprint answers the same question ("which key is loaded?") without carrying any of it.
+
+`DELETE /api/auth/opencode` (the dashboard's **Disconnect**) removes **every** entry the resolver
+honours — `opencode-go` _and_ the older `opencode` name the `opencode` CLI writes — and, like the
+save path, accepts `restart: true` so the running agent actually stops using the key. Its response
+carries `removedEntries` (entry names plus fingerprints) and `storeConfigured`. Entries for other
+providers in the shared `auth.json` are left alone.
+
+**Hydration is boot-scoped.** `loadAgentConfig()` calls `hydrateOpenCodeKey()` and writes **nothing**
+to disk; the boot `resolve`/`disagree` audit events come from `recordBootCredentialAudit(config)`,
+called once at the boot site (`packages/agent/src/index.ts`). Keeping them apart matters because a
+config load that also wrote a file would follow `PHOENIX_DATA_DIR` defaults it merely derived., which copies the
 winning key into `process.env.OPENCODE_API_KEY` once. A key removed from `auth.json` therefore does
 _not_ break the running process — it keeps using the value it already has — and the failure appears
 at the **next restart**, an hour or a day later. Re-saving through the dashboard is enough because
@@ -467,10 +482,19 @@ One JSON object per line, `0600`, append-only, rotated to `auth-audit.jsonl.1` o
   (dashboard).
 - `actor`: `agent-boot` or `dashboard` — the two processes that can change the answer.
 - `fingerprint` / `previousFingerprint`: `sha256:<8 hex> len:<n>`. There is no field that can hold a
-  key, and `openCodeAuthWarnings()` is fingerprint-only for the same reason.
+  key, and `openCodeAuthWarnings()` is fingerprint-only for the same reason. On `set`/`clear`/`model`
+  both describe **the dashboard store**, so they are comparable — that pair answers "which key is on
+  disk?". On `resolve`/`disagree` `fingerprint` is the winner's.
+- `effectiveFingerprint` / `effectiveSource`: present only when the key **in force** is not the one in
+  the dashboard store (an `OPENCODE_API_KEY` that shadows it, a pi-store fallback, a clear that
+  leaves another store winning). Without them a save under a shadowing env var recorded the env key's
+  fingerprint as if it were the value just written.
+- `entriesRemoved`: on a `clear`, which entry names were deleted (`opencode-go` and/or `opencode`).
 - `result`: the state after the action (`configured` / `unconfigured`), so a clear is readable as
-  "provider is now unconfigured" without inferring it from the file contents.
+  "provider is now configured/unconfigured" without inferring it from the file contents.
 - `restartRequested`: whether the caller asked for the restart that makes a save effective.
+- `slot` / `generation`: on dashboard events too, so a change can be tied to the slot that will
+  ignore it until restarted.
 
 A failed audit write is swallowed on purpose: losing a line must never break auth. `kill -9` right
 after a clear still leaves the record, because the append is synchronous.

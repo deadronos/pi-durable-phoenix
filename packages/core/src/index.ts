@@ -120,7 +120,7 @@ export {
   parseCronField,
   validateScheduleExpression,
 } from "./cron-schedule.ts";
-export { type AgentConfig, loadAgentConfig } from "./config.ts";
+export { type AgentConfig, loadAgentConfig, recordBootCredentialAudit } from "./config.ts";
 export {
   AUTH_AUDIT_FILE,
   AUTH_AUDIT_MAX_BYTES,
@@ -132,21 +132,27 @@ export {
 export {
   describeCheckedStores,
   describeOpenCodeAuth,
+  describeStoreLocation,
   extractOpenCodeKeyFromFile,
   fingerprintOpenCodeKey,
   getOpenCodeAuthPath,
   getPiAuthPath,
   hydrateOpenCodeKey,
   OPENCODE_KEY_ENV_VAR,
+  openCodeAuthWarningDetails,
   openCodeAuthWarnings,
   readKeyFromStore,
+  removeKeyEntries,
   resolveOpenCodeKey,
   summarizeOpenCodeKey,
   type OpenCodeAuthSummary,
+  type OpenCodeAuthWarning,
+  type OpenCodeAuthWarningCode,
   type OpenCodeKeyResolution,
   type OpenCodeKeySource,
   type OpenCodeStoreCheck,
   type OpenCodeStoreNote,
+  type OpenCodeStoreRemoval,
 } from "./opencode-credentials.ts";
 export {
   buildDeployReport,

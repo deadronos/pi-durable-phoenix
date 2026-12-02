@@ -1280,16 +1280,22 @@ export function renderDashboardClient(): string {
       document.getElementById("btn-oc-disconnect").addEventListener("click", () => {
         openConfirm(
           "Disconnect OpenCode Go?",
-          "This removes the stored OpenCode credentials (auth.json). The agent keeps running with whatever model is configured until the next restart.",
+          "This removes the stored OpenCode credentials from auth.json (the opencode-go and older opencode entries) and restarts the active slot so the agent stops using the key. A key that comes from OPENCODE_API_KEY or the pi CLI store is not affected.",
           "/api/auth/opencode",
           true,
           {
             action: "OpenCode disconnect",
             method: "DELETE",
-            body: {},
+            // #140 P2-4: a clear can request the restart the save path always had; without it the
+            // agent keeps its boot-time key and "removed" only describes the file.
+            body: { restart: true },
             onDone: async (res) => {
               if (res.ok) {
-                renderAsyncState(els.ocFeedback, "ready", "OpenCode credentials removed.");
+                renderAsyncState(
+                  els.ocFeedback,
+                  "ready",
+                  "Removed from auth.json. Restarting the active slot...",
+                );
               } else {
                 await renderResponseFailure(els.ocFeedback, res, "Failed to disconnect OpenCode Go.");
               }

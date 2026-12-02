@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -90,6 +98,23 @@ describe("auth audit trail (#132)", () => {
     writeFileSync(path, filler.repeat(fillerCount));
     appendAuthAuditEvent(dataDir, event());
     assert.ok(statSync(`${path}.1`).size >= AUTH_AUDIT_MAX_BYTES);
+  });
+
+  // #140 P2-2: the rename carried the live file's mode to `.1`, so a file created before this
+  // module set 0600 kept 0644 for a whole generation.
+  it("gives the rotated generation 0600 too (#140 P2-2)", () => {
+    if (process.platform === "win32") return;
+    const path = getAuthAuditPath(dataDir);
+    const filler = `${JSON.stringify(event({ action: "resolve" }))}\n`;
+    const fillerCount = Math.ceil((AUTH_AUDIT_MAX_BYTES + 1024) / filler.length);
+    writeFileSync(path, filler.repeat(fillerCount), { mode: 0o644 });
+    chmodSync(path, 0o644);
+    assert.equal(statSync(path).mode & 0o777, 0o644, "precondition: a loose inherited mode");
+
+    appendAuthAuditEvent(dataDir, event());
+
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+    assert.equal(statSync(`${path}.1`).mode & 0o777, 0o600);
   });
 
   it("never throws when the audit path cannot be written", () => {

@@ -171,6 +171,15 @@ export class WatchdogSupervisor {
     );
   }
 
+  /**
+   * The active slot and generation, cheaply — `/api/actions/*` and the auth endpoints stamp them on
+   * the events they record, which `getSnapshot()` would answer by reading the heartbeat and crash log
+   * (#140 P2-4).
+   */
+  deployState(): { slot: SlotName; generation: number } {
+    return { slot: this.state.activeSlot, generation: this.state.generation };
+  }
+
   getSnapshot(): WatchdogSnapshot {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
     const now = Date.now();

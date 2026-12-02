@@ -83,6 +83,9 @@ function rotateIfNeeded(auditPath: string): void {
     if (!existsSync(auditPath)) return;
     if (statSync(auditPath).size < AUTH_AUDIT_MAX_BYTES) return;
     renameSync(auditPath, `${auditPath}.1`);
+    // A rename carries the *live* file's mode to `.1`, so a file created before this module set
+    // 0600 would keep 0644 for another generation (#140 P2-2).
+    chmodSync(`${auditPath}.1`, 0o600);
   } catch {
     // A failing rotation must not stop the event from being appended.
   }

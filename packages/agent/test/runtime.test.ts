@@ -18,6 +18,7 @@ import {
   getIpcPaths,
   loadAgentConfig,
   readJsonIfExists,
+  recordBootCredentialAudit,
   type RestartFlagPayload,
   type RollbackNotice,
   type WakeupNotice,
@@ -493,7 +494,10 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
       assert.equal(cfg.openCodeAuth?.configured, false);
       assert.equal(cfg.openCodeAuth?.source, null);
       assert.match(cfg.openCodeAuth?.warnings[0] ?? "", /No OpenCode credential is configured/);
+      // #140 P2-6: loading a config writes nothing — the boot site records the audit explicitly.
+      assert.equal(existsSync(join(dataDir, "auth-audit.jsonl")), false);
 
+      recordBootCredentialAudit(cfg);
       const audit = readFileSync(join(dataDir, "auth-audit.jsonl"), "utf8")
         .trimEnd()
         .split("\n")
@@ -535,6 +539,7 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
       assert.equal(cfg.openCodeAuth?.source, "opencode-auth-json");
       assert.equal(cfg.openCodeAuth?.disagreement !== null, true);
 
+      recordBootCredentialAudit(cfg);
       const text = readFileSync(join(dataDir, "auth-audit.jsonl"), "utf8");
       assert.equal(text.includes("oc-ours-key-000000"), false);
       assert.equal(text.includes("oc-theirs-key-999999"), false);

@@ -17,6 +17,7 @@ import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.t
 import {
   clearOpenCodeAuth,
   getOpenCodeAuthStatus,
+  type OpenCodeAuthStatus,
   saveOpenCodeAuth,
   startOpenCodeAuthCli,
 } from "./opencode-auth.ts";
@@ -191,6 +192,20 @@ function failRequest(res: ServerResponse, error: unknown): void {
   }
   // 400/413 messages are our own constants, never user input.
   sendJson(res, status, { error: message });
+}
+
+/**
+ * What a clear actually achieved, for the watchdog log (#140 P2-4). The old line said "provider is
+ * now unconfigured" for a store-only change, which the running agent does not honour until restart.
+ */
+function describeClearOutcome(status: OpenCodeAuthStatus): string {
+  const store = status.storeConfigured
+    ? "dashboard store still configured"
+    : "dashboard store empty";
+  const effective = status.configured
+    ? `${status.source ?? "unknown store"} ${status.fingerprint ?? "no fingerprint"}`
+    : "no store holds a key";
+  return `${store}; in force now: ${effective}`;
 }
 
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
@@ -513,6 +528,7 @@ export function createDashboardServer(
         // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
         // has to say whether that restart was requested.
         restartRequested: restart,
+        where: supervisor.deployState(),
       });
 
       supervisor.appendExternalLog(
@@ -530,14 +546,30 @@ export function createDashboardServer(
     }
 
     if (method === "DELETE" && url.pathname === "/api/auth/opencode") {
-      const status = clearOpenCodeAuth(supervisor.paths.dataDir);
+      // #140 P2-4: a clear takes the same `restart` flag the save path has always had. Without it the
+      // store was emptied while the running agent kept its boot-time key, and the log line claimed a
+      // state no process was in.
+      const body = await readJsonBody(req);
+      const restart = body.restart === true;
+      const status = clearOpenCodeAuth(supervisor.paths.dataDir, process.env, {
+        restartRequested: restart,
+        where: supervisor.deployState(),
+      });
+      const removed = (status.removedEntries ?? []).map((entry) => entry.entryKey);
       supervisor.appendExternalLog(
-        `[watchdog] Cleared opencode-go key from auth.json — provider is now ${status.configured ? `configured via ${status.source ?? "an unknown store"}` : "unconfigured"}.`,
+        `[watchdog] Cleared OpenCode credentials from ${status.authFilePath} ` +
+          `(${removed.length === 0 ? "no entry to remove" : `removed ${removed.join(", ")}`}; ${describeClearOutcome(status)})` +
+          (restart
+            ? "; restarting the active slot to apply it."
+            : "; the running agent keeps its boot-time key until the next restart."),
       );
       for (const warning of status.warnings) {
         supervisor.appendExternalLog(`[watchdog] OpenCode auth: ${warning}`);
       }
-      sendJson(res, 200, { ok: true, status });
+      if (restart) {
+        supervisor.triggerManualRestart();
+      }
+      sendJson(res, 200, { ok: true, status, restarted: restart });
       return;
     }
 

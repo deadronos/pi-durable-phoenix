@@ -58,8 +58,10 @@ that run on a timer stay bounded (#118):
   fallback) is the one implementation both processes use; the supervisor imports it because that
   module is node-builtin-only. Every credential change appends one line to `<dataDir>/auth-audit.jsonl`
   — `type: "auth"`, `action: resolve|disagree|set|clear|model`, `actor`, `fingerprint`/
-  `previousFingerprint` (`sha256:<8 hex> len:<n>`, never a key), `result.state` and
-  `restartRequested`. The file is `0600`, append-only, and rotates to `.1` at 128 KiB, so it is bounded
+  `previousFingerprint` (`sha256:<8 hex> len:<n>`, never a key; both describe the dashboard store on
+  a dashboard event), `effectiveFingerprint`/`effectiveSource` when another store wins precedence,
+  `entriesRemoved` on a clear, `result.state` and `restartRequested`. Loading a config writes nothing:
+  the boot events come from `recordBootCredentialAudit()` at the boot site. The file is `0600`, append-only, and rotates to `.1` at 128 KiB, so it is bounded
   without rewriting a file the agent process also appends to.
 - **`/api/audit`** — a 256 KiB tail read of `deploy-history.jsonl` (the partial first line is dropped
   before it is parsed). The file is **never rewritten**: the agent appends to the same file, so a

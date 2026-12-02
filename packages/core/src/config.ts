@@ -5,7 +5,6 @@ import { readJsonIfExists, type SlotName } from "./ipc.ts";
 import {
   hydrateOpenCodeKey,
   type OpenCodeAuthSummary,
-  type OpenCodeKeyResolution,
   summarizeOpenCodeKey,
 } from "./opencode-credentials.ts";
 
@@ -26,6 +25,8 @@ export interface AgentConfig {
   /**
    * Boot-time `opencode-go` credential resolution (#131): which store won, plus a fingerprint and
    * the warnings. Non-secret, so `/status` can show it. Absent on hand-built test configs.
+   * Populated without touching disk — the matching audit event is written by
+   * {@link recordBootCredentialAudit}, which boot calls explicitly.
    */
   openCodeAuth?: OpenCodeAuthSummary;
 }
@@ -46,26 +47,33 @@ interface ModelConfigOverride {
 }
 
 /**
- * Boot-time credential resolution (#131). Hydrating into `process.env` is what pi-ai reads, and it
- * happens once per process — which is why the dashboard's save path restarts the slot (`restart:
- * true`) and why the audit record says so. A key that appears in a store later does not reach the
- * running process until then.
+ * The boot-time credential line: the winning store and its fingerprint, or the loud warning. Never
+ * the key (#131: a missing key must not be silent).
  */
-function reportOpenCodeAuth(
-  resolution: OpenCodeKeyResolution,
-  summary: OpenCodeAuthSummary,
-  dataDir: string,
-  where: { slot: SlotName; generation: number },
-): void {
-  const warnings = summary.warnings;
-  if (warnings.length > 0) {
-    for (const warning of warnings) console.warn(`[pi-phoenix] OpenCode auth: ${warning}`);
-  } else {
-    console.log(
-      `[pi-phoenix] OpenCode auth: ${summary.source ?? "unknown"} (${summary.fingerprint ?? "no fingerprint"})`,
-    );
+function logOpenCodeAuth(summary: OpenCodeAuthSummary): void {
+  if (summary.warnings.length > 0) {
+    for (const warning of summary.warnings) console.warn(`[pi-phoenix] OpenCode auth: ${warning}`);
+    return;
   }
+  console.log(
+    `[pi-phoenix] OpenCode auth: ${summary.source ?? "unknown"} (${summary.fingerprint ?? "no fingerprint"})`,
+  );
+}
 
+/**
+ * Appends the boot resolution — and a `disagree` event when two stores differ — to
+ * `<dataDir>/auth-audit.jsonl` (#132). Fingerprints and paths only.
+ *
+ * This is **not** part of {@link loadAgentConfig}. It used to be, which made a config *load* write a
+ * file and `mkdirSync` a data directory: a caller that forgot `PHOENIX_DATA_DIR` wrote to
+ * `resolve(cwd, "../../runtime/data")`, outside the workspace for the repo layout (#140 P2-6). Boot
+ * calls it explicitly (`agent/src/index.ts`).
+ */
+export function recordBootCredentialAudit(
+  config: Pick<AgentConfig, "dataDir" | "slot" | "generation" | "openCodeAuth">,
+): string | null {
+  const summary = config.openCodeAuth;
+  if (summary === undefined) return null;
   const base = {
     type: "auth" as const,
     actor: "agent-boot",
@@ -77,25 +85,30 @@ function reportOpenCodeAuth(
       configured: summary.configured,
       state: summary.configured ? ("configured" as const) : ("unconfigured" as const),
     },
-    slot: where.slot,
-    generation: where.generation,
+    slot: config.slot,
+    generation: config.generation,
     pid: process.pid,
   };
-  appendAuthAuditEvent(dataDir, {
+  const path = appendAuthAuditEvent(config.dataDir, {
     ...base,
     timestamp: summary.resolvedAt,
     action: "resolve",
   });
-  if (resolution.disagreement !== null) {
-    appendAuthAuditEvent(dataDir, {
+  if (summary.disagreement !== null) {
+    appendAuthAuditEvent(config.dataDir, {
       ...base,
       timestamp: summary.resolvedAt,
       action: "disagree",
-      disagreement: resolution.disagreement,
+      disagreement: summary.disagreement,
     });
   }
+  return path;
 }
 
+/**
+ * Reads the environment, hydrates the OpenCode key into it, and returns the config. It writes
+ * nothing: the boot audit record is {@link recordBootCredentialAudit}, called at the boot site.
+ */
 export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
   const envFile = resolve(process.cwd(), ".env");
   const rootEnvFile = resolve(process.cwd(), "../../.env");
@@ -136,10 +149,11 @@ export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConf
   const generation = parsePositiveInt(env.PHOENIX_GENERATION, 1);
 
   // #131: one resolver, three stores, env first. A missing key must not stop the boot — the
-  // agent has to come up so `/status` and the dashboard can say why turns will fail.
-  const resolution = hydrateOpenCodeKey(env);
-  const openCodeAuth = summarizeOpenCodeKey(resolution, env);
-  reportOpenCodeAuth(resolution, openCodeAuth, dataDir, { slot, generation });
+  // agent has to come up so `/status` and the dashboard can say why turns will fail. Hydrating into
+  // `process.env` is what pi-ai reads, and it happens once per process — which is why the dashboard's
+  // save path restarts the slot (`restart: true`) and why the audit record says so.
+  const openCodeAuth = summarizeOpenCodeKey(hydrateOpenCodeKey(env), env);
+  logOpenCodeAuth(openCodeAuth);
 
   return {
     telegramBotToken,

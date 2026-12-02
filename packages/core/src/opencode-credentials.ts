@@ -63,6 +63,8 @@ export interface OpenCodeAuthSummary {
   /** Human labels of the consulted stores, in precedence order. */
   checked: string[];
   warnings: string[];
+  /** The same warnings with a stable `code`, for callers that must not repeat one verbatim. */
+  warningDetails: OpenCodeAuthWarning[];
   disagreement: { ours: string; pi: string } | null;
   /** When the process resolved (hydrated) this key — boot time for the agent. */
   resolvedAt: string;
@@ -266,6 +268,17 @@ function abbreviateHome(path: string, env: NodeJS.ProcessEnv): string {
   return path.startsWith(home) ? `~${path.slice(home.length)}` : path;
 }
 
+/** Where one store lives, home-shortened: the disagreement warning names both paths (#140 P2-3). */
+export function describeStoreLocation(
+  resolution: OpenCodeKeyResolution,
+  store: OpenCodeKeySource,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const check = resolution.checkedStores.find((candidate) => candidate.store === store);
+  if (check === undefined) return store;
+  return check.store === "env" ? check.location : abbreviateHome(check.location, env);
+}
+
 /** Store labels for the boot log, the audit trail and `/status`. */
 export function describeCheckedStores(
   resolution: OpenCodeKeyResolution,
@@ -279,50 +292,69 @@ export function describeCheckedStores(
 }
 
 /**
- * Everything an operator needs when something is wrong, in prose. Empty array = healthy.
+ * Everything an operator needs when something is wrong, with a stable code per warning so a surface
+ * can print the ones it has not already said (#140 P2-3). Empty array = healthy.
  * This is the "loud, visible notice" from #131: a missing key must not be silent.
  */
-export function openCodeAuthWarnings(
+export function openCodeAuthWarningDetails(
   resolution: OpenCodeKeyResolution,
   env: NodeJS.ProcessEnv = process.env,
-): string[] {
-  const warnings: string[] = [];
+): OpenCodeAuthWarning[] {
+  const warnings: OpenCodeAuthWarning[] = [];
   if (resolution.source === null) {
-    warnings.push(
-      `No OpenCode credential is configured — checked ${describeCheckedStores(resolution, env).join(", ")}. Model requests will fail with "Provider is not configured".`,
-    );
+    warnings.push({
+      code: "unconfigured",
+      message: `No OpenCode credential is configured — checked ${describeCheckedStores(resolution, env).join(", ")}. Model requests will fail with "Provider is not configured".`,
+    });
   }
   if (resolution.source === "pi-auth-json") {
-    warnings.push(
-      "The key comes from the pi CLI store (~/.pi/agent/auth.json), used as a fallback. The dashboard cannot see or change it; save a key in the dashboard to switch to Phoenix's own store.",
-    );
+    warnings.push({
+      code: "pi-fallback",
+      message:
+        "The key comes from the pi CLI store (~/.pi/agent/auth.json), used as a fallback. The dashboard cannot see or change it; save a key in the dashboard to switch to Phoenix's own store.",
+    });
   }
   if (resolution.disagreement !== null) {
-    warnings.push(
-      `Two credential stores hold different keys (dashboard store ${resolution.disagreement.ours}, pi store ${resolution.disagreement.pi}). The dashboard store wins; the pi store is left untouched.`,
-    );
+    const ours = describeStoreLocation(resolution, "opencode-auth-json", env);
+    const pi = describeStoreLocation(resolution, "pi-auth-json", env);
+    warnings.push({
+      code: "disagreement",
+      message: `Two credential stores hold different keys: ${ours} has ${resolution.disagreement.ours}, ${pi} has ${resolution.disagreement.pi}. ${ours} wins; the pi store is left untouched.`,
+    });
   }
   const fileStoreFound = resolution.checkedStores.some(
     (store) => store.store !== "env" && store.found,
   );
   if (resolution.source === "env" && fileStoreFound) {
-    warnings.push(
-      "OPENCODE_API_KEY is set in the environment and takes precedence over the stored key; re-saving through the dashboard has no effect until that variable is unset.",
-    );
+    warnings.push({
+      code: "env-precedence",
+      message:
+        "OPENCODE_API_KEY is set in the environment and takes precedence over the stored key; re-saving through the dashboard has no effect until that variable is unset.",
+    });
   }
   return warnings;
+}
+
+/** The warning messages alone, in order — the shape every log line and status body already uses. */
+export function openCodeAuthWarnings(
+  resolution: OpenCodeKeyResolution,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  return openCodeAuthWarningDetails(resolution, env).map((warning) => warning.message);
 }
 
 export function summarizeOpenCodeKey(
   resolution: OpenCodeKeyResolution,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenCodeAuthSummary {
+  const warningDetails = openCodeAuthWarningDetails(resolution, env);
   return {
     configured: resolution.key !== null,
     source: resolution.source,
     fingerprint: resolution.fingerprint,
     checked: describeCheckedStores(resolution, env),
-    warnings: openCodeAuthWarnings(resolution, env),
+    warnings: warningDetails.map((warning) => warning.message),
+    warningDetails,
     disagreement: resolution.disagreement,
     resolvedAt: new Date().toISOString(),
   };

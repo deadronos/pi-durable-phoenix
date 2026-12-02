@@ -229,7 +229,7 @@ export interface PhoenixChannelRuntime {
     errors: string[];
   };
   /** Boot-time OpenCode credential resolution (#131) — fingerprints only, never the key. */
-  openCodeAuthSummary?(): OpenCodeAuthSummary;
+  openCodeAuthSummary?(): OpenCodeAuthSummary | undefined;
   sessions?(): Promise<SessionSummaryPayload[]>;
   /** The supervisor policy in force (#126), so `/agents` renders the configured thresholds. */
   supervisorConfig?(): SessionSupervisorConfig;
@@ -469,8 +469,12 @@ export function formatStatusLines(input: StatusSnapshot): string[] {
   // or say plainly that there is none, and list what was checked.
   if (input.providerAuth !== undefined) {
     lines.push(describeOpenCodeAuth(input.providerAuth));
-    for (const warning of input.providerAuth.warnings) {
-      if (!input.providerAuth.configured) lines.push(`  ⚠️ ${warning}`);
+    // #140 P2-3: the disagreement and env-precedence warnings were printed only when nothing was
+    // configured — i.e. never in the one state where two surfaces disagree. The two the line above
+    // already states (no key, pi fallback) are skipped so nothing appears twice (#140 P2-7).
+    for (const warning of input.providerAuth.warningDetails) {
+      if (warning.code === "unconfigured" || warning.code === "pi-fallback") continue;
+      lines.push(`  ⚠️ ${warning.message}`);
     }
   }
   // The cap that decides when context is summarised is worth seeing (#104).

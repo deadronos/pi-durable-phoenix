@@ -6,10 +6,12 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
   describeCheckedStores,
   describeOpenCodeAuth,
+  describeStoreLocation,
   fingerprintOpenCodeKey,
   getOpenCodeAuthPath,
   getPiAuthPath,
   hydrateOpenCodeKey,
+  openCodeAuthWarningDetails,
   openCodeAuthWarnings,
   resolveOpenCodeKey,
   summarizeOpenCodeKey,
@@ -174,5 +176,42 @@ describe("OpenCode credential resolution (#131)", () => {
 
     const warnings = openCodeAuthWarnings(resolveOpenCodeKey(env), env);
     assert.match(warnings.join(" "), /takes precedence over the stored key/);
+  });
+
+  // #140 P2-3: the disagreement warning named "dashboard store" and "pi store" but never the two
+  // paths, which is the only actionable part of it.
+  it("names both paths in the disagreement warning (#140 P2-3)", () => {
+    writeStore(getOpenCodeAuthPath(env), STORE_KEY);
+    writeStore(getPiAuthPath(env), PI_KEY);
+
+    const resolution = resolveOpenCodeKey(env);
+    const [warning] = openCodeAuthWarningDetails(resolution, env).filter(
+      (candidate) => candidate.code === "disagreement",
+    );
+    assert.ok(warning !== undefined, "a disagreement produces exactly one warning");
+    assert.equal(
+      warning.message.includes(describeStoreLocation(resolution, "opencode-auth-json", env)),
+      true,
+    );
+    assert.equal(warning.message.includes("~/.pi/agent/auth.json"), true);
+    assert.match(warning.message, /sha256:/);
+    assert.equal(warning.message.includes(STORE_KEY), false);
+  });
+
+  it("codes every warning so a status line can avoid repeating one (#140 P2-3)", () => {
+    writeStore(getOpenCodeAuthPath(env), STORE_KEY);
+    writeStore(getPiAuthPath(env), PI_KEY);
+    env.OPENCODE_API_KEY = ENV_KEY;
+
+    const summary = summarizeOpenCodeKey(resolveOpenCodeKey(env), env);
+    assert.deepEqual(
+      summary.warningDetails.map((warning) => warning.code),
+      ["disagreement", "env-precedence"],
+    );
+    assert.deepEqual(
+      summary.warnings,
+      summary.warningDetails.map((warning) => warning.message),
+      "the string list stays the same content as the coded one",
+    );
   });
 });
