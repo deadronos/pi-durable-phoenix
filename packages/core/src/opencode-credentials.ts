@@ -18,6 +18,13 @@
  *
  * Nothing here returns, logs or stores a key value. Everything that leaves the module carries a
  * fingerprint: `sha256:<8 hex> len:<n>`.
+ *
+ * **Every function here takes `env`** (`NodeJS.ProcessEnv`, default `process.env`), and that is the
+ * only sandbox a caller needs: point `HOME` / `XDG_DATA_HOME` / `PHOENIX_OPENCODE_AUTH_PATH` (and
+ * `PHOENIX_PI_AUTH_PATH` for the fallback store) at a temp directory and nothing real is touched.
+ * The watchdog's writer enforces this rather than trusting it — a write outside `os.tmpdir()` from a
+ * probe is refused (#142), because a caller that forgot `env` once emptied the live store.
+ * See `docs/agents/deploy-and-runtime.md` → "Sandboxing credential code".
  */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -179,6 +186,18 @@ export function removeKeyEntries(store: Record<string, unknown> | null | undefin
     delete next[entryKey];
   }
   return { store: next, removed };
+}
+
+/**
+ * True when the store still holds an entry {@link readKeyFromStore} would look at. A write that
+ * leaves this `false` has emptied the store — either a deliberate clear (which has its own audit
+ * event) or the accident that prompted #142, and the two used to be indistinguishable.
+ *
+ * Deliberately lives here rather than in the watchdog: the entry names are this module's business
+ * (#140 P1-1 was a clear that guessed one name), so a caller must not re-derive them.
+ */
+export function storeHasProviderKeys(store: Record<string, unknown> | null | undefined): boolean {
+  return PROVIDER_ENTRY_KEYS.some((entryKey) => Object.hasOwn(store ?? {}, entryKey));
 }
 
 /** Back-compat wrapper: the key from one store, or `null`. Kept as the single parser. */

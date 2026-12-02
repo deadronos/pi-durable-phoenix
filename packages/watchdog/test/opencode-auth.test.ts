@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -14,6 +22,7 @@ import {
   getOpenCodeAuthStatus,
   getOpenCodeAuthPath,
   saveOpenCodeAuth,
+  writeAuthFileAtomic,
 } from "../src/opencode-auth.ts";
 
 const KEY_ONE = "oc_dash_0123456789abcdefghij";
@@ -315,5 +324,154 @@ describe("#140 security review round (P1)", () => {
 
     assert.equal(readKeyFromStore(getOpenCodeAuthPath(env)).key, KEY_TWO);
     assert.equal(auditText(dataDir).includes(KEY_TWO), false);
+  });
+});
+
+/**
+ * #142: a verification probe emptied the **live** store to `{}`, which is indistinguishable from a
+ * deliberate clear. Two guards, and the tests below prove both, including the property that matters
+ * most: the writer itself refuses, so a future caller cannot sidestep the check.
+ *
+ * The scratch root is created under `/var/tmp` on purpose: it is outside `os.tmpdir()`, so these
+ * tests exercise the same "real path" shape that caused the incident without touching the real
+ * stores (`$HOME/.local/share/opencode/auth.json`, `$HOME/.pi/agent/auth.json`).
+ */
+describe("#142: a probe cannot empty the live credential store", () => {
+  let root: string;
+  let dataDir: string;
+  let env: NodeJS.ProcessEnv;
+  let realRoot: string;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "phoenix-142-sandbox-"));
+    dataDir = join(root, "data");
+    mkdirSync(dataDir, { recursive: true });
+    env = {
+      HOME: join(root, "home"),
+      XDG_DATA_HOME: join(root, "xdg"),
+    } as NodeJS.ProcessEnv;
+    mkdirSync(join(root, "home"), { recursive: true });
+    realRoot = mkdtempSync(join("/var/tmp", "phoenix-142-real-"));
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(realRoot, { recursive: true, force: true });
+  });
+
+  /** An `env` whose store lives outside `os.tmpdir()` — the incident's shape, in our own scratch. */
+  function realEnv(): NodeJS.ProcessEnv {
+    return {
+      HOME: join(realRoot, "home"),
+      XDG_DATA_HOME: join(realRoot, "xdg"),
+    } as NodeJS.ProcessEnv;
+  }
+
+  function seedRealStore(key: string): { authPath: string; bytes: string; mtimeMs: number } {
+    const authPath = getOpenCodeAuthPath(realEnv());
+    mkdirSync(dirname(authPath), { recursive: true });
+    const bytes = `${JSON.stringify({ "opencode-go": { type: "api", key } }, null, 2)}\n`;
+    writeFileSync(authPath, bytes);
+    return { authPath, bytes, mtimeMs: statSync(authPath).mtimeMs };
+  }
+
+  it("refuses a save from a test process and leaves the store byte-identical", () => {
+    const seeded = seedRealStore(KEY_ONE);
+
+    assert.throws(
+      () => saveOpenCodeAuth({ dataDir, env: realEnv(), apiKey: KEY_TWO }),
+      /Refusing to write the OpenCode credential store .*from a test process/,
+    );
+
+    assert.equal(readFileSync(seeded.authPath, "utf8"), seeded.bytes);
+    assert.equal(statSync(seeded.authPath).mtimeMs, seeded.mtimeMs);
+  });
+
+  it("refuses a clear from a test process and leaves the key in place", () => {
+    const seeded = seedRealStore(KEY_ONE);
+
+    assert.throws(
+      () => clearOpenCodeAuth(dataDir, realEnv()),
+      /Refusing to write the OpenCode credential store .*from a test process/,
+    );
+
+    assert.equal(readKeyFromStore(seeded.authPath).key, KEY_ONE);
+    assert.equal(readFileSync(seeded.authPath, "utf8"), seeded.bytes);
+    assert.equal(statSync(seeded.authPath).mtimeMs, seeded.mtimeMs);
+  });
+
+  it("is not bypassed by calling writeAuthFileAtomic directly", () => {
+    const authPath = getOpenCodeAuthPath(realEnv());
+
+    assert.throws(
+      () => writeAuthFileAtomic(authPath, {}),
+      /Refusing to write the OpenCode credential store/,
+    );
+
+    // The bug this closes: the writer created the directory and the `{}` file before anyone looked.
+    assert.equal(existsSync(authPath), false);
+  });
+
+  it("refuses an undeclared real-store write with no test marker, and allows the dashboard's", () => {
+    const saved = process.env.NODE_TEST_CONTEXT;
+    // Simulates a plain `node -e` probe: verified on Node 24 that `node:test` sets this variable in
+    // test files but a bare `node -e` has none, so the marker alone could not have caught the
+    // incident. `allowRealStore` is what closes that gap.
+    delete process.env.NODE_TEST_CONTEXT;
+    try {
+      assert.throws(
+        () => saveOpenCodeAuth({ dataDir, env: realEnv(), apiKey: KEY_ONE }),
+        /no caller declared it/,
+      );
+
+      // The dashboard handler passes `allowRealStore: true`; the same call then works.
+      saveOpenCodeAuth({ dataDir, env: realEnv(), apiKey: KEY_ONE, allowRealStore: true });
+      assert.equal(readKeyFromStore(getOpenCodeAuthPath(realEnv())).key, KEY_ONE);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_TEST_CONTEXT;
+      else process.env.NODE_TEST_CONTEXT = saved;
+    }
+  });
+
+  it("warns and audits a non-clear write that leaves no provider keys", () => {
+    const warnings: string[] = [];
+
+    writeAuthFileAtomic(
+      getOpenCodeAuthPath(env),
+      {},
+      {
+        env,
+        dataDir,
+        reason: "set",
+        warn: (message) => warnings.push(message),
+      },
+    );
+
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0] ?? "", /no provider credential entries/);
+    assert.match(warnings[0] ?? "", /unexpected/);
+
+    const emptied = auditLines(dataDir).filter((event) => event.action === "set");
+    assert.equal(emptied.length, 1);
+    assert.equal(emptied[0]?.fingerprint, null);
+    assert.equal(emptied[0]?.source, null);
+    // Not "dashboard": the dashboard did not do this, and saying it did is how #140 P1-2 misled.
+    assert.equal(emptied[0]?.actor, "probe");
+    assert.deepEqual(emptied[0]?.result, { configured: false, state: "unconfigured" });
+  });
+
+  it("does not double-report a deliberate clear as a probe write", () => {
+    saveOpenCodeAuth({ dataDir, env, apiKey: KEY_ONE });
+    const warnings: string[] = [];
+
+    clearOpenCodeAuth(dataDir, env, { warn: (message) => warnings.push(message) });
+
+    assert.match(warnings[0] ?? "", /deliberate clear/);
+    const events = auditLines(dataDir);
+    assert.equal(
+      events.filter((event) => event.action === "set" && event.actor === "probe").length,
+      0,
+    );
+    assert.equal(events.filter((event) => event.action === "clear").length, 1);
   });
 });

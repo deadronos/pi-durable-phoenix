@@ -63,6 +63,16 @@ that run on a timer stay bounded (#118):
   `entriesRemoved` on a clear, `result.state` and `restartRequested`. Loading a config writes nothing:
   the boot events come from `recordBootCredentialAudit()` at the boot site. The file is `0600`, append-only, and rotates to `.1` at 128 KiB, so it is bounded
   without rewriting a file the agent process also appends to.
+- **The credential store has one guarded writer (#142).** `writeAuthFileAtomic()` in
+  `watchdog/src/opencode-auth.ts` is the only code that writes `auth.json`, and it refuses two things
+  before touching the disk: a write from a test process (`NODE_TEST_CONTEXT`, which `node:test` sets)
+  to any path outside `os.tmpdir()`, and any write outside `os.tmpdir()` from a caller that did not
+  pass `allowRealStore` — which only the dashboard routes do. The second rule exists because a bare
+  `node -e` probe carries no test marker: a probe that resolved the live paths emptied the store to
+  `{}`, which is byte-identical to a deliberate clear. A write that leaves no provider entries now
+  warns, and a non-clear one records `action: "set"`, `actor: "probe"`, `fingerprint: null`, so an
+  emptied store cannot pass for an operator action. A refusal on the HTTP surface answers `409` with
+  the protected path, not an opaque `500`.
 - **`/api/audit`** — a 256 KiB tail read of `deploy-history.jsonl` (the partial first line is dropped
   before it is parsed). The file is **never rewritten**: the agent appends to the same file, so a
   compaction pass would race it and can lose an audit event (#139 review). A reader is bounded by

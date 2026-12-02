@@ -480,7 +480,8 @@ One JSON object per line, `0600`, append-only, rotated to `auth-audit.jsonl.1` o
 
 - `action`: `resolve` (boot), `disagree` (boot, two stores differ), `set` / `clear` / `model`
   (dashboard).
-- `actor`: `agent-boot` or `dashboard` — the two processes that can change the answer.
+- `actor`: `agent-boot`, `dashboard`, or `probe` — `probe` is a write that emptied the store without
+  a clear being requested (#142), i.e. the accident shape.
 - `fingerprint` / `previousFingerprint`: `sha256:<8 hex> len:<n>`. There is no field that can hold a
   key, and `openCodeAuthWarnings()` is fingerprint-only for the same reason. On `set`/`clear`/`model`
   both describe **the dashboard store**, so they are comparable — that pair answers "which key is on
@@ -498,6 +499,35 @@ One JSON object per line, `0600`, append-only, rotated to `auth-audit.jsonl.1` o
 
 A failed audit write is swallowed on purpose: losing a line must never break auth. `kill -9` right
 after a clear still leaves the record, because the append is synchronous.
+
+### Sandboxing credential code, and why a probe cannot empty the store (#142)
+
+On 2026-12-02 the live store was replaced with `{}` — 3 bytes, `0600`, same mode and shape as a
+deliberate clear, so the audit trail said "operator cleared it" and nothing failed until the pi
+fallback was also gone. The writer was fine; the **caller** resolved the real paths.
+
+Every credential function takes `env`, and that is the sandbox. Nothing else is needed for a probe:
+
+```ts
+const root = mkdtempSync(join(tmpdir(), "probe-"));
+const env = { HOME: join(root, "home"), XDG_DATA_HOME: join(root, "xdg") }; // or PHOENIX_OPENCODE_AUTH_PATH
+saveOpenCodeAuth({ dataDir: join(root, "data"), env, apiKey: "sk-test-..." });
+```
+
+Omitting `env` is now **refused**, not merely inadvisable, and the refusal names the path it would
+have written (`assertWritableStorePath()` in `packages/watchdog/src/opencode-auth.ts`, enforced
+inside the one writer so no caller can route around it):
+
+- From a test process (`node:test` sets `NODE_TEST_CONTEXT`), any store outside `os.tmpdir()` throws.
+  The committed tests already build a temp `env`; this catches the next one that forgets.
+- Any write outside `os.tmpdir()` needs `allowRealStore: true`, which **only the dashboard handler**
+  passes. This is the rule that matters: a bare `node -e` probe has no `NODE_TEST_CONTEXT` at all
+  (verified on Node 24 — `undefined` under `-e`, `child-v8` inside a test file), so the marker alone
+  could not have prevented the incident.
+
+A write that leaves no provider entries still warns, and when it is not a deliberate clear it also
+appends `action: "set"`, `actor: "probe"`, `fingerprint: null`, `result.state: "unconfigured"` to
+`auth-audit.jsonl` — an emptied store can no longer pass for a clear.
 
 ## Key Runtime Gotchas
 
