@@ -87,6 +87,10 @@ export type SessionRecord = {
    * this is above zero: a 900 s `pnpm test` is work, not a hang. Read via `sessionInFlightTools()`.
    */
   inFlightTools?: number;
+  /** Nudges the supervisor has delivered to this session since it started (#126). */
+  nudges?: number;
+  /** When the last nudge went out — one nudge per idle window, so this gates the next one. */
+  lastNudgedAt?: number | null;
 };
 
 /** `lastActivityAt`, falling back to `updatedAt` for rows written before #126. */

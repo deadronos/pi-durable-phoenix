@@ -17,8 +17,15 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import {
+  appendAuditEvent,
   DEFAULT_SESSION_RETENTION,
   decideLease,
+  decideSupervisorAction,
+  formatIdleDuration,
+  nudgeText,
+  resolveSessionSupervisorConfig,
+  type SessionSupervisorConfig,
+  type SessionSupervisorConfigInput,
   normalizeSessionPhase,
   normalizeSessionPhases,
   planSessionPrune,
@@ -69,6 +76,10 @@ export interface SessionManagerOptions {
   stagingDir: string;
   /** Injectable clock (tests use a fake one); defaults to `Date.now`. */
   now?: () => number;
+  /** Reads `sessions.supervisor` from the hot-reloaded config (#126). */
+  supervisor?: () => SessionSupervisorConfigInput | undefined;
+  /** Append nudge/reclaim events here (defaults to the deploy history next to the data dir). */
+  auditPath?: string;
 }
 
 /** A browser-owned chat: its own conversation, but no durable task and no submission. */
@@ -447,6 +458,8 @@ export class SessionManager {
   private readonly retention: () => SessionRetentionConfig;
   private readonly compactionThresholdTokens: number;
   private readonly clock: () => number;
+  private readonly supervisorConfig: () => SessionSupervisorConfigInput | undefined;
+  private readonly auditPath: string | undefined;
 
   constructor(options: SessionManagerOptions) {
     this.harness = options.harness;
@@ -460,6 +473,13 @@ export class SessionManager {
     this.retention = options.retention ?? (() => DEFAULT_SESSION_RETENTION);
     this.compactionThresholdTokens = options.compactionThresholdTokens ?? 20_000;
     this.clock = options.now ?? (() => Date.now());
+    this.supervisorConfig = options.supervisor ?? (() => undefined);
+    this.auditPath = options.auditPath;
+  }
+
+  /** Current supervisor policy, defaults filled in — hot-reloaded on every tick. */
+  supervisorSettings(): SessionSupervisorConfig {
+    return resolveSessionSupervisorConfig(this.supervisorConfig());
   }
 
   /**
@@ -542,6 +562,168 @@ export class SessionManager {
       );
     }
     return repaired;
+  }
+
+  /** Audit one supervisor decision (nudge/reclaim/lease alarm); best effort, never fatal. */
+  private auditSession(action: string, summary: string, details: Record<string, unknown>): void {
+    if (this.auditPath === undefined) return;
+    try {
+      appendAuditEvent(this.auditPath, {
+        timestamp: new Date(this.clock()).toISOString(),
+        type: "session",
+        summary,
+        details: { action, ...details },
+      });
+    } catch {
+      // The audit trail is a diagnostic; losing one line must not stop the supervisor.
+    }
+  }
+
+  /**
+   * One supervisor pass (#126): nudge sessions that went idle, reclaim the ones that stayed idle
+   * after their nudges. Cheap by construction — a map scan plus a decision per row; it writes only
+   * when it acts, which is why the timer that drives it cannot busy-loop on the store.
+   */
+  async supervisorTick(
+    nowMs: number = this.clock(),
+  ): Promise<{ nudged: string[]; reclaimed: string[] }> {
+    const config = this.supervisorSettings();
+    if (!config.enabled) return { nudged: [], reclaimed: [] };
+    const sessions = await this.readAll();
+    const nudged: string[] = [];
+    const reclaimed: string[] = [];
+    for (const record of Object.values(sessions)) {
+      const action = decideSupervisorAction(record, nowMs, config);
+      if (action.kind === "nudge") {
+        if (await this.nudgeSession(record.key, nowMs, action.idleMs)) nudged.push(record.key);
+      } else if (action.kind === "reclaim") {
+        if (await this.reclaimSession(record.key, nowMs, action.reason)) {
+          reclaimed.push(record.key);
+        }
+      }
+    }
+    await this.alarmOnExpiredLease(sessions, nowMs);
+    return { nudged, reclaimed };
+  }
+
+  /**
+   * A lease that expired *while its holder has a tool in flight* is the shape of the bug the
+   * renewal in `noteActivity` fixes: two writers in the staging slot at once. Surface it instead of
+   * letting `decideLease` treat the lease as free and silent.
+   */
+  private async alarmOnExpiredLease(
+    sessions: Record<string, SessionRecord>,
+    nowMs: number,
+  ): Promise<void> {
+    const lease = await this.leaseStatus();
+    if (lease.holder === null || lease.expiresAt > nowMs) return;
+    const holder = sessions[lease.holder];
+    if (holder === undefined || (holder.inFlightTools ?? 0) === 0) return;
+    const summary = `Staging lease of ${lease.holder} expired while ${String(holder.inFlightTools)} tool call(s) were in flight`;
+    console.warn(`[pi-phoenix] ${summary}`);
+    this.auditSession("lease-stale", summary, {
+      key: lease.holder,
+      inFlightTools: holder.inFlightTools,
+      expiresAt: lease.expiresAt,
+    });
+  }
+
+  /**
+   * Ask an idle-but-running session what it is doing. Delivered as a durable admission (a stable
+   * request id per attempt, so a replay cannot duplicate it) rather than a steer: the session looks
+   * idle precisely because no turn is in flight.
+   */
+  async nudgeSession(key: string, nowMs: number, idleMs: number): Promise<boolean> {
+    const record = await this.get(key);
+    if (record === undefined || record.state !== "running") return false;
+    const conversation = await this.harness.conversation(record.conversationId, BACKGROUND_CONTEXT);
+    if (conversation === undefined) return false;
+    const attempt = (record.nudges ?? 0) + 1;
+    try {
+      await conversation.submit(
+        {
+          type: "input",
+          content: nudgeText(idleMs),
+          requestId: `nudge:${key}:${String(attempt)}`,
+          whenBusy: "followUp",
+        },
+        BACKGROUND_CONTEXT,
+      );
+    } catch (error) {
+      console.warn(
+        `[pi-phoenix] Nudge of ${key} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
+    await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[key];
+      if (current === undefined) return;
+      current.nudges = (current.nudges ?? 0) + 1;
+      current.lastNudgedAt = nowMs;
+    }, BACKGROUND_CONTEXT);
+    this.auditSession("nudge", `Nudged ${key}: idle ${formatIdleDuration(idleMs)}`, {
+      key,
+      attempt,
+      idleMs,
+    });
+    return true;
+  }
+
+  /**
+   * Reclaim a wedged session (#126). The state becomes `failed` **and the report goes out in the
+   * same commit**: a session has no way to speak once its run is gone, so a reclaim that only flips
+   * the row turns a silent hang into a silent kill (finding a).
+   */
+  async reclaimSession(key: string, nowMs: number, reason: string): Promise<boolean> {
+    const main = await this.harness.conversation(ROOT_CONVERSATION_ID, BACKGROUND_CONTEXT);
+    const record = await this.get(key);
+    if (record === undefined || record.state !== "running") return false;
+    const taskId = record.taskId;
+    const reclaimed = await this.harness.commit(async (tx) => {
+      const doc = await tx.doc(SessionsDoc);
+      const current = doc.sessions[key];
+      // Re-read inside the commit: the session may have settled while this pass was running.
+      if (current === undefined || current.state !== "running") return false;
+      if (current.taskId !== null) {
+        await admitReport(
+          tx,
+          main,
+          {
+            id: `${key}:task:${current.taskId}:reclaim`,
+            key,
+            status: "failed",
+            summary: `Stopped: ${reason}`,
+            createdAt: nowMs,
+            deliveredAt: null,
+          },
+          nowMs,
+        );
+      }
+      current.state = "failed";
+      current.lastError = reason;
+      current.inFlightTools = 0;
+      current.updatedAt = nowMs;
+      normalizeSessionPhase(current);
+      releaseLease(await tx.doc(SessionLeaseDoc), key);
+      return true;
+    }, BACKGROUND_CONTEXT);
+    if (!reclaimed) return false;
+    // A task that would otherwise sleep on a settlement that never comes; its abort handler sees the
+    // row is no longer active and only releases the lease.
+    if (taskId !== null) {
+      await this.harness
+        .abortTask(Number(taskId) as TaskId, BACKGROUND_CONTEXT)
+        .catch(() => undefined);
+    }
+    this.auditSession("reclaim", `Reclaimed ${key}: ${reason}`, {
+      key,
+      reason,
+      turns: record.turns,
+      usedTokens: record.usedTokens,
+      costUsd: record.costUsd,
+    });
+    return true;
   }
 
   /**

@@ -10,6 +10,7 @@ import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
   MAIN_SESSION_KEY,
+  readAuditEvents,
   type SessionRecord,
   SessionLeaseDoc,
   SessionsDoc,
@@ -168,6 +169,139 @@ describe("Session boot sweep (#126)", () => {
       } finally {
         await reopened.close();
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Session supervisor tick (#126)", () => {
+  it("nudges an idle session and reclaims a wedged one with a report that says why", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-supervisor-tick-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = makeModels();
+      faux.setResponses([
+        fauxAssistantMessage("supervisor: I am still here"),
+        fauxAssistantMessage("ack"),
+      ]);
+      const runtime = await open(config, models);
+      const now = Date.now();
+      const minute = 60_000;
+      const nudgedKey = "agent:main:subagent-quiet-for-six-minutes";
+      const wedgedKey = "agent:main:subagent-batch1-security";
+      await seedRecord(runtime, nudgedKey, {
+        state: "running",
+        phase: "awaiting-run",
+        taskId: "41",
+        lastActivityAt: now - 6 * minute,
+        inFlightTools: 0,
+        nudges: 0,
+        lastNudgedAt: null,
+      });
+      await seedRecord(runtime, wedgedKey, {
+        state: "running",
+        phase: "awaiting-run",
+        taskId: "42",
+        turns: 1,
+        usedTokens: 19_200_000,
+        costUsd: 0.14,
+        lastSummary: "pushed the branch, then went quiet",
+        lastActivityAt: now - 20 * minute,
+        inFlightTools: 0,
+        nudges: 2,
+        lastNudgedAt: now - 10 * minute,
+      });
+
+      const result = await runtime.supervisorTick(now);
+      assert.deepEqual(result.nudged, [nudgedKey]);
+      assert.deepEqual(result.reclaimed, [wedgedKey]);
+
+      const nudged = await recordOf(runtime, nudgedKey);
+      assert.equal(nudged?.state, "running", "a nudge is not a decision");
+      assert.equal(nudged?.nudges, 1);
+      assert.equal(nudged?.lastNudgedAt, now);
+      const conversation = await runtime.harness.conversation(
+        nudged?.conversationId ?? 0,
+        BACKGROUND_CONTEXT,
+      );
+      const page = await conversation?.entries({}, 10, undefined, BACKGROUND_CONTEXT);
+      assert.ok(
+        page?.items.some((item) => JSON.stringify(item).includes("session supervisor")),
+        "the nudge must be delivered into the session's conversation",
+      );
+
+      const wedged = await recordOf(runtime, wedgedKey);
+      assert.equal(wedged?.state, "failed");
+      assert.equal(wedged?.lastError, "wedged: idle 20m, no in-flight tool, no state change");
+      assert.equal(wedged?.phase, null);
+      assert.equal(wedged?.turns, 1, "reclaiming does not erase what the session did");
+      assert.equal(wedged?.usedTokens, 19_200_000);
+      assert.equal(wedged?.costUsd, 0.14);
+      assert.equal(wedged?.lastSummary, "pushed the branch, then went quiet");
+
+      // A reclaim is never silent: the report is admitted, not merely stored.
+      await runtime.harness.commit(async (tx) => {
+        const reports = await tx.doc(SubagentReportsDoc);
+        const report = reports.reports[`${wedgedKey}:task:42:reclaim`];
+        assert.ok(report, "the reclaim must queue a report");
+        assert.equal(report.status, "failed");
+        assert.equal(
+          report.summary,
+          "Stopped: wedged: idle 20m, no in-flight tool, no state change",
+        );
+        assert.ok(report.deliveredAt);
+        const submission = await tx.submissionByRequest(
+          ROOT_CONVERSATION_ID,
+          `report:${report.id}`,
+        );
+        assert.ok(submission, "the parent conversation must receive the reclaim report");
+      }, BACKGROUND_CONTEXT);
+
+      // Both decisions are audited.
+      const audit = readAuditEvents(join(config.dataDir, "deploy-history.jsonl"), 10).filter(
+        (event) => event.type === "session",
+      );
+      assert.deepEqual(
+        audit.map((event) => (event.details as { action?: string } | undefined)?.action),
+        ["reclaim", "nudge"],
+      );
+
+      // Idempotent: the next pass over the same clock finds nothing to do for the reclaimed row.
+      const again = await runtime.supervisorTick(now);
+      assert.deepEqual(again.reclaimed, []);
+      assert.deepEqual(again.nudged, []);
+
+      await runtime.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never nudges a session with a tool in flight, however long the idle", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-supervisor-inflight-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { models } = makeModels();
+      const runtime = await open(config, models);
+      const now = Date.now();
+      const busyKey = "agent:main:subagent-running-a-two-hour-test";
+      await seedRecord(runtime, busyKey, {
+        state: "running",
+        phase: "awaiting-run",
+        taskId: "43",
+        lastActivityAt: now - 120 * 60_000,
+        inFlightTools: 1,
+        nudges: 0,
+      });
+
+      const result = await runtime.supervisorTick(now);
+      assert.deepEqual(result.nudged, []);
+      const busy = await recordOf(runtime, busyKey);
+      assert.equal(busy?.state, "running", "work in flight is not a wedge");
+      assert.equal(busy?.nudges, 0);
+
+      await runtime.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

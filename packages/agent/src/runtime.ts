@@ -225,6 +225,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
     options?: { reason?: string },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
+  /** Run one supervisor pass with an explicit clock (#126); used by tests and the timer. */
+  supervisorTick(nowMs?: number): Promise<{ nudged: string[]; reclaimed: string[] }>;
   /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
   sweepOrphanedSessions(): Promise<{ swept: string[]; reports: number }>;
   /** Activity bookkeeping for the session owning a conversation (#126). */
@@ -734,6 +736,8 @@ export async function createPhoenixRuntime(
     },
     stagingDir: config.stagingDir,
     ...(options.now === undefined ? {} : { now: options.now }),
+    supervisor: () => configStore.get().sessions?.supervisor,
+    auditPath: join(config.dataDir, "deploy-history.jsonl"),
     retention: () => {
       const retention = configStore.get().sessions?.retention;
       if (retention === undefined) return DEFAULT_SESSION_RETENTION;
@@ -804,6 +808,7 @@ export async function createPhoenixRuntime(
 
   let heartbeatTimer: NodeJS.Timeout | undefined;
   let backupTimer: NodeJS.Timeout | undefined;
+  let supervisorTimer: NodeJS.Timeout | undefined;
 
   const getUsage = async (): Promise<UsageSnapshot> => {
     const [usage, inspection] = await Promise.all([
@@ -904,6 +909,10 @@ export async function createPhoenixRuntime(
     if (backupTimer !== undefined) {
       clearInterval(backupTimer);
       backupTimer = undefined;
+    }
+    if (supervisorTimer !== undefined) {
+      clearInterval(supervisorTimer);
+      supervisorTimer = undefined;
     }
   };
 
@@ -1230,6 +1239,10 @@ export async function createPhoenixRuntime(
       return sessionManager.pruneSessions(pruneOptions);
     },
 
+    supervisorTick(nowMs) {
+      return sessionManager.supervisorTick(nowMs);
+    },
+
     sweepOrphanedSessions() {
       return sessionManager.sweepOrphanedSessions();
     },
@@ -1424,6 +1437,18 @@ export async function createPhoenixRuntime(
         void flushToolUsage().catch(() => undefined);
       }, 60_000);
       backupTimer.unref();
+      // #126: a map scan per interval that writes only when it acts. The interval is read at boot
+      // (the thresholds T1/T2 are hot-reloaded on every tick); the loop is deliberately not a durable
+      // task because a task phase cannot commit, and every supervisor action is a commit.
+      const supervisor = sessionManager.supervisorSettings();
+      if (supervisor.enabled) {
+        supervisorTimer = setInterval(() => {
+          void sessionManager.supervisorTick().catch((error: unknown) => {
+            console.error("[pi-phoenix] Session supervisor tick failed:", error);
+          });
+        }, supervisor.intervalMs);
+        supervisorTimer.unref();
+      }
     },
 
     stopHeartbeat,

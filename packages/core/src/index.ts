@@ -1,5 +1,17 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  decideSupervisorAction,
+  DEFAULT_SESSION_SUPERVISOR,
+  describeWedge,
+  formatIdleDuration,
+  nudgeText,
+  resolveSessionSupervisorConfig,
+  type SessionSupervisorConfig,
+  type SessionSupervisorConfigInput,
+  type SupervisorAction,
+  type SupervisorInaction,
+} from "./session-supervisor.ts";
+export {
   DEFAULT_UNTRUSTED_POLICY,
   isMarkedUntrusted,
   isUntrustedCall,
@@ -164,6 +176,8 @@ export {
   normalizeSessionPhase,
   normalizeSessionPhases,
   planSessionPrune,
+  sessionActivityAt,
+  sessionInFlightTools,
   type SessionPrunePlan,
   type SessionRetentionConfig,
   type LeaseResult,

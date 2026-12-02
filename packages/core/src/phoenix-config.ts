@@ -195,6 +195,20 @@ export const PhoenixConfigSchema = obj({
   ),
   sessions: opt(
     obj({
+      /**
+       * Session supervisor (#126). Every key is optional and resolved with
+       * `resolveSessionSupervisorConfig`, because `sessions` is excluded from section-default
+       * merging: a partial block must not silently disable the supervisor.
+       */
+      supervisor: opt(
+        obj({
+          enabled: opt(bool()),
+          intervalMs: opt(int({ minimum: 1_000, maximum: 3_600_000 })),
+          idleNudgeMs: opt(int({ minimum: 1_000, maximum: 86_400_000 })),
+          idleReclaimMs: opt(int({ minimum: 1_000, maximum: 86_400_000 })),
+          minNudges: opt(int({ minimum: 1, maximum: 10 })),
+        }),
+      ),
       retention: opt(
         obj({
           archiveAfterDays: int({ minimum: 0, maximum: 3650 }),
