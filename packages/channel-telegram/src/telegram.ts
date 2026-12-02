@@ -49,6 +49,10 @@ export interface SessionSummaryPayload {
   usedTokens?: number;
   costUsd?: number;
   readOnly?: boolean;
+  /** Liveness (#126): last observable activity, in-flight tools and supervisor nudges. */
+  lastActivityAt?: number;
+  inFlightTools?: number;
+  nudges?: number;
 }
 
 /**
@@ -74,15 +78,55 @@ export function formatSessionBlocks(
       work.push(`$${session.costUsd.toFixed(3)}`);
     }
     const kind = session.readOnly === true ? `${session.kind} · read-only` : session.kind;
+    const liveness = describeLiveness(session, now);
     return [
       `• ${session.key}`,
       `  ${describeSessionPosition(session)} · ${kind} · ${model} · ${String(age)}m ago`,
       work.length > 0 ? `  ${work.join(" · ")}` : null,
+      liveness === null ? null : `  ${liveness}`,
       detail === null ? null : `  ${detail.slice(0, 140)}`,
     ]
       .filter((line): line is string => line !== null)
       .join("\n");
   });
+}
+
+/**
+ * Liveness line for `/agents` (#126): the activity signal the supervisor decides on, so a wedged
+ * session is visible before the supervisor reclaims it — `last activity 12m ago`, `nudge 1/2`, and
+ * an explicit `wedged` marker once a reclaim is imminent.
+ */
+function describeLiveness(session: SessionSummaryPayload, now: number): string | null {
+  const lastActivityAt = session.lastActivityAt;
+  const idleMs = lastActivityAt === undefined ? 0 : Math.max(0, now - lastActivityAt);
+  const parts: string[] = [];
+  if (lastActivityAt !== undefined) parts.push(`last activity ${formatIdleAgo(idleMs)} ago`);
+  if ((session.inFlightTools ?? 0) > 0) {
+    parts.push(`${String(session.inFlightTools)} tool(s) in flight`);
+  }
+  if ((session.nudges ?? 0) > 0) {
+    parts.push(`nudge ${String(session.nudges)}/2`);
+  }
+  if (session.state === "running" && lastActivityAt !== undefined && isWedged(session, idleMs)) {
+    parts.push("⚠️ wedged");
+  }
+  return parts.length === 0 ? null : parts.join(" · ");
+}
+
+/** Idle long enough that the supervisor is about to reclaim: 15 min is `DEFAULT_SESSION_SUPERVISOR`. */
+const WEDGED_IDLE_MS = 15 * 60_000;
+
+function isWedged(session: SessionSummaryPayload, idleMs: number): boolean {
+  if ((session.inFlightTools ?? 0) > 0) return false;
+  return idleMs >= WEDGED_IDLE_MS;
+}
+
+function formatIdleAgo(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 60) return `${String(minutes)}m`;
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return rest === 0 ? `${String(hours)}h` : `${String(hours)}h ${String(rest)}m`;
 }
 
 /** GrammY throws non-Error values; log a redacted message rather than a raw object dump. */

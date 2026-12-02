@@ -708,6 +708,23 @@ export function renderDashboardClient(): string {
         }
       }
 
+      // #126: wedged sessions arrive with the session snapshot, not with /api/status, so the
+      // Attention summary is rendered from both and re-applied when either updates.
+      let wedgedSessions = 0;
+      let lastStatusView = null;
+
+      function applyAttention() {
+        if (!lastStatusView) return;
+        const wedged =
+          wedgedSessions > 0
+            ? " " +
+              wedgedSessions +
+              (wedgedSessions === 1 ? " wedged session" : " wedged sessions") +
+              " (idle, no tool in flight)."
+            : "";
+        els.attentionSummary.textContent = lastStatusView.attention + wedged;
+      }
+
       function fmtMs(ms) {
         if (ms < 1000) return ms + "ms";
         const sec = Math.floor(ms / 1000);
@@ -862,7 +879,8 @@ export function renderDashboardClient(): string {
         setKv(els.kvBlue, view.blueRows);
         setKv(els.kvGreen, view.greenRows);
         setKv(els.kvRuntime, view.runtimeRows);
-        els.attentionSummary.textContent = view.attention;
+        lastStatusView = view;
+        applyAttention();
         logLines = mergeReconnectLogLines(logLines, view.recentLogs);
         renderLogs();
         if (view.lastCrashLog) {
@@ -1788,7 +1806,17 @@ export function renderDashboardClient(): string {
         return { setActive, refresh };
       }
 
-${renderDashboardSessionsClient()}      const sessionsView = createSessionsView({ apiFetch, withTokenQuery, renderAsyncState, setKv });
+${renderDashboardSessionsClient()}      const sessionsView = createSessionsView({
+        apiFetch,
+        withTokenQuery,
+        renderAsyncState,
+        setKv,
+        // #126: a wedged session belongs in the operator's Attention list, not only in the store.
+        onWedged: (count) => {
+          wedgedSessions = count;
+          applyAttention();
+        },
+      });
       const chatView = createChatView({
         apiFetch,
         withTokenQuery,

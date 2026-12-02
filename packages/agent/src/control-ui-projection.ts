@@ -73,6 +73,9 @@ export function findPublicSession(
   return records.find((record) => publicSessionKey(record.key) === key);
 }
 
+/** The reclaim window (`DEFAULT_SESSION_SUPERVISOR.idleReclaimMs`): idle this long is "wedged". */
+const WEDGED_AFTER_MS = 15 * 60_000;
+
 export function projectControlUiSessions(records: readonly SessionRecord[]): ControlUiSession[] {
   return records.map((record) => ({
     key: publicSessionKey(record.key),
@@ -100,6 +103,13 @@ export function projectControlUiSessions(records: readonly SessionRecord[]): Con
     budgetTokens: record.budgetTokens,
     usdBudget: record.usdBudget,
     maxTurns: record.maxTurns,
+    lastActivityAt: record.lastActivityAt ?? record.updatedAt,
+    inFlightTools: record.inFlightTools ?? 0,
+    nudges: record.nudges ?? 0,
+    wedged:
+      record.state === "running" &&
+      (record.inFlightTools ?? 0) === 0 &&
+      Math.max(0, Date.now() - (record.lastActivityAt ?? record.updatedAt)) >= WEDGED_AFTER_MS,
   }));
 }
 

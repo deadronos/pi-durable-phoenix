@@ -220,6 +220,32 @@ reports stored by the earlier worker, and normalises session rows so no `phase` 
 transition that settled a session (`state` is authoritative; see the invariant in sessions.md).
 See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and retention policy.
 
+## Session liveness (#126)
+
+`state` is a claim, not evidence: it moves only on lifecycle transitions, so a run that never settles
+is frozen at `running` and looks exactly like healthy long work. `SessionRecord.lastActivityAt` and
+`inFlightTools` are the evidence layer — written by the `phoenix-session-activity` extension from
+`ToolTask` `beforeTool`/`afterTool` (the latter runs for error, blocked, interrupted and aborted
+results too, so a counter cannot leak a call) and from `GenerationTask` `beforeRequest`/`afterResponse`
+(a long model stream is activity, not silence). `SessionManager.noteActivity()` stamps them and renews
+the staging write lease, which used to be written once with a 120 s TTL and never renewed.
+
+Three consumers, one policy (`decideSupervisorAction`, pure, in `core/src/session-supervisor.ts`):
+
+- **Boot sweep** — anything still `running`/`waiting` at boot belonged to a process that is gone. It
+  is marked `failed`, keeps its accounting, releases its lease and admits the report a settle would
+  have delivered. Idempotent by state, so a second sweep writes nothing.
+- **Supervisor tick** — a `setInterval` started next to the backup pass (not a durable task: a task
+  phase cannot commit, and every supervisor action is a commit). Idle past T1 with no tool in flight
+  → nudge; still idle past T2 with `minNudges` delivered → reclaim, which admits a `failed` report in
+  the same commit as the state change. A tool in flight suppresses both, however long it runs.
+- **Surfaces** — `/agents` and the Control UI session projection show `last activity`, `nudge n/2` and
+  a `wedged` marker; nudge/reclaim/lease-stale/refused-message events go to `deploy-history.jsonl`
+  with `type: "session"`.
+
+Config lives in `sessions.supervisor` (every key optional, resolved by `resolveSessionSupervisorConfig`
+because `sessions` is excluded from section-default merging).
+
 ## Tool surface & exposure policy
 
 The registry is built once at boot from `CodingTools` (read/write/edit/bash), the Phoenix lifecycle
@@ -387,6 +413,19 @@ measured context ran at 343k per call (peak 572k) and cost 3.2× more than a sma
 `resolveCompactionSettings()` in core widens `reserveTokens` so the trigger lands at the cap, never
 lowering an explicitly larger reserve. The effective trigger is printed at boot and in `/status`
 (`Compaction: 400k of 1M (reserve 600k)`), because a wrong cap should be visible rather than assumed.
+
+## Inter-session messaging (#128)
+
+`session_send` / `session_inbox` let a session talk to its parent, a sibling or `main` while it is
+still running. Delivery is a durable admission into the target conversation (`requestId:
+msg:<from>:<seq>`, so a replay delivers once) with the origin stamped by the admit path
+(`{ source: "subagent", sessionKey }`) — a child-authored message can therefore never render as an
+owner turn. `replyWithinMs` is capped at 60 s and a timeout is a normal result, so no cross-session
+deadlock is representable. Guardrails (hop limit 3, 20 messages and 20k estimated tokens per sender,
+4000 chars per message) live in one pure function (`checkMessageGate`) and refusals are audited.
+
+A tool runs inside its own call's task and may not call `harness.commit`, so these paths take an
+injected `SessionIo` built from the tool's `api.commit`/`api.snapshot`.
 
 ## Orchestration surfaces (#101)
 

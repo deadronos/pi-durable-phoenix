@@ -57,3 +57,54 @@ describe("/agents view (#101)", () => {
     assert.equal(detail.trim().length, 140);
   });
 });
+
+describe("/agents liveness (#126)", () => {
+  it("shows last activity and how many nudges went out", () => {
+    const now = 10_000_000;
+    const [block] = formatSessionBlocks(
+      [
+        session({
+          state: "running",
+          phase: "awaiting-run",
+          lastActivityAt: now - 6 * 60_000,
+          inFlightTools: 0,
+          nudges: 1,
+        }),
+      ],
+      now,
+    );
+    assert.ok(block !== undefined);
+    assert.match(block, /last activity 6m ago/);
+    assert.match(block, /nudge 1\/2/);
+    assert.doesNotMatch(block, /wedged/, "6 minutes idle is a nudge, not a wedge");
+  });
+
+  it("marks a session the supervisor is about to reclaim", () => {
+    const now = 10_000_000;
+    const [block] = formatSessionBlocks(
+      [session({ state: "running", lastActivityAt: now - 18 * 60_000, nudges: 2 })],
+      now,
+    );
+    assert.ok(block !== undefined);
+    assert.match(block, /last activity 18m ago/);
+    assert.match(block, /nudge 2\/2/);
+    assert.match(block, /wedged/);
+  });
+
+  it("never calls a long tool call wedged", () => {
+    const now = 10_000_000;
+    const [block] = formatSessionBlocks(
+      [
+        session({
+          state: "running",
+          lastActivityAt: now - 90 * 60_000,
+          inFlightTools: 1,
+        }),
+      ],
+      now,
+    );
+    assert.ok(block !== undefined);
+    assert.match(block, /1 tool\(s\) in flight/);
+    assert.doesNotMatch(block, /wedged/);
+  });
+});

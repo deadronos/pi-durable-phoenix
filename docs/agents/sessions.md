@@ -260,6 +260,76 @@ Reasoning stays off by default: it routinely contains keys, env dumps and file c
 - **Known limit:** the harness has no conversation-deletion API, so "delete" removes session
   metadata only — conversation history stays in SQLite.
 
+## Liveness: activity, supervisor and the boot sweep (#126)
+
+`state` is a claim, not evidence. A run that never settles leaves `running` and a frozen `updatedAt`,
+which is indistinguishable from healthy long work — one session sat that way for 82 minutes after it
+had already pushed its work.
+
+**Activity signal.** `lastActivityAt` and `inFlightTools` are persisted per session and updated on
+every tool start/finish (including error, blocked, interrupted and aborted results) and on every model
+request/response. Both are optional on the record (`sessionActivityAt()` falls back to `updatedAt`,
+`sessionInFlightTools()` to `0`), so rows written before the feature stay readable. The same
+`noteActivity()` call renews the staging write lease: it used to be written once with a 120 s TTL and
+never renewed, so any run over two minutes silently lost it.
+
+**Liveness is decided by activity, never by settle-based counters.** `turns`, `usedTokens` and
+`costUsd` are written only when a run settles, which is exactly the case a wedge does not reach — so
+they cannot bound a session that never settles, and they are not a liveness signal.
+
+**Boot sweep.** On startup, any session persisted as `running` or `waiting` is orphaned: the process
+that was driving it is gone. It is marked `failed` with `interrupted by restart`, keeps its
+`turns`/tokens/cost/`lastSummary`, releases its lease and admits the report a settle would have
+delivered. Idempotent — a settled row is never touched.
+
+**Supervisor tick.** Every `sessions.supervisor.intervalMs` (default 60 s):
+
+| condition                                                  | action                                       |
+| ---------------------------------------------------------- | -------------------------------------------- |
+| `state !== running`, or `kind` is `main`/`chat`            | nothing (interactive conversations)          |
+| `inFlightTools > 0`                                        | nothing — a 2 h tool call is work, not a gap |
+| idle < T1 (default 5 min)                                  | nothing                                      |
+| idle ≥ T1, fewer than `minNudges` sent, none in this window | nudge (one per T1 window)                    |
+| idle ≥ T2 (default 15 min) and `nudges ≥ minNudges` (2)    | reclaim                                      |
+
+A nudge is a durable admission (`nudge:<key>:<attempt>`), not a steer: the session looks idle because
+nothing is in flight. A reclaim writes `lastError = "wedged: idle Nm, no in-flight tool, no state
+change"`, releases the lease, aborts the parked durable task and **admits the `failed` report in the
+same commit** — a session has no way to speak once its run is gone, so a silent reclaim would be worse
+than the hang it replaces. Each nudge and reclaim writes a `type: "session"` audit event; a lease that
+expired while its holder has tools in flight is audited as `lease-stale`.
+
+The tick is an in-process interval started with the other maintenance passes, not a durable task: a
+task phase cannot commit, and every supervisor action is a commit. It reads and writes nothing while
+sessions are working, so it cannot busy-loop on the store.
+
+**Surfaces.** `/agents` shows `last activity 12m ago · nudge 1/2` and `⚠️ wedged`; the Control UI
+session projection carries `lastActivityAt`, `inFlightTools`, `nudges` and `wedged`, and the dashboard
+Attention summary counts wedged sessions.
+
+## Inter-session messaging (#128)
+
+`session_send({ to, message, replyWithinMs? })` addresses `parent`, `main`, or a sibling session key
+(from `phoenix_sessions`). `session_inbox({ since? })` reads and marks read.
+
+- **Durable and idempotent.** The message is an admission into the target's conversation with
+  `requestId: msg:<from>:<seq>`; a replay after a crash delivers it exactly once.
+- **Origin is stamped by the admit path**, not the tool: `{ source: "subagent", sessionKey }`. A child
+  may address `main`, but its message renders as a subagent message and can never appear as owner
+  input.
+- **Guardrails:** hop limit 3 (each reply adds one hop to the newest message the sender received — a
+  ping-pong pair is a token fire the turn-level loop guard cannot see), 20 messages and 20 000
+  estimated tokens per sender, 4 000 chars per message. Refusals are audited.
+- **`replyWithinMs` is capped at 60 s** and a timeout is a normal return value ("no reply yet"), so no
+  caller can block forever and no cross-session deadlock is representable.
+- Meaning messages do not replace the settle report: the final report stays the contract for "what
+  did you do".
+
+Known limits: messages are point-to-point within this runtime (no pub/sub, no cross-agent delivery);
+a message wakes the target as a `followUp`, so a busy parent reads it after its current turn; and a
+tool cannot use `harness.commit`, so this path takes an injected `SessionIo` built from the tool's own
+`api.commit`/`api.snapshot`.
+
 ## Not yet
 
 - Cross-agent/cross-container session sync (deliberately out of scope).
@@ -297,5 +367,16 @@ Staging lease: agent:main:subagent-review-arch (releases in 42s)
 
 `turns`, tokens and cost come from the run accounting; a session with no accounting makes no claim of
 work, which is how a stalled worker is told apart from an idle one. `read-only` is shown because it
-explains why that worker is not holding the write lease. Rendering lives in `formatSessionBlocks()`
+explains why that worker is not holding the write lease.
+
+Since #126 the block also carries the liveness line the supervisor decides on:
+
+```
+• agent:main:subagent-review-arch
+  running · task · p/m · 3m ago
+  last activity 12m ago · nudge 1/2 · ⚠️ wedged
+```
+
+`last activity` comes from `lastActivityAt`, `nudge n/2` from the supervisor counter, and `wedged`
+appears only for a running session with no tool in flight that has been idle past the reclaim window. Rendering lives in `formatSessionBlocks()`
 (`packages/channel-telegram/src/telegram.ts`) so it is unit-tested without a bot.
