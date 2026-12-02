@@ -116,6 +116,49 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
     }
   });
 
+  it("scopes learning-file suppression to the rule that learning covers (#123)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-agent-docs-scope-"));
+    try {
+      createMinimalFixture(dir);
+      const run = (changedFiles: string[]) =>
+        checkAgentDocs({
+          repoRoot: dir,
+          nowMs: Date.parse("2026-11-30T18:00Z"),
+          changedFiles,
+        });
+
+      // An unrelated learning edit must not mask deploy drift.
+      const unrelated = run(["Dockerfile", "docs/agents/learnings/toolchain.md"]);
+      assert.ok(
+        unrelated.warnings.some((w) => w.includes("Doc-drift check (deploy / runtime)")),
+        "toolchain learnings touched, deploy drift still reported",
+      );
+      // The learning topic that covers the rule does count as its doc update.
+      const covering = run(["Dockerfile", "docs/agents/learnings/deploy.md"]);
+      assert.equal(
+        covering.warnings.filter((w) => w.includes("Doc-drift check (deploy / runtime)")).length,
+        0,
+      );
+      // Two rules drift, one covering learning file: only that rule is satisfied.
+      const both = run([
+        "Dockerfile",
+        "packages/core/src/ipc.ts",
+        "docs/agents/learnings/deploy.md",
+      ]);
+      assert.equal(
+        both.warnings.filter((w) => w.includes("Doc-drift check (deploy / runtime)")).length,
+        0,
+      );
+      assert.equal(
+        both.warnings.filter((w) => w.includes("Doc-drift check (package architecture)")).length,
+        1,
+        "runtime learnings were not touched, so architecture drift is still reported",
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses valid multi-line learning blocks cleanly", () => {
     const parsed = parseLearningFile(
       "test.md",

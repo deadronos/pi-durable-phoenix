@@ -15,6 +15,14 @@ export interface DocDriftRule {
   label: string;
   matchesCode: (relPath: string) => boolean;
   expectedDocs: readonly string[];
+  /**
+   * Learning topic files that legitimately cover this rule's subject area.
+   *
+   * A learning edit counts as a doc update only for the rules it maps to. It used to be a single
+   * `anyLearningTouched` flag, so appending to `learnings/toolchain.md` silenced drift warnings for
+   * deploy or architecture changes too (#123).
+   */
+  learningsTopics: readonly string[];
 }
 
 export const DOC_DRIFT_RULES: readonly DocDriftRule[] = [
@@ -28,6 +36,7 @@ export const DOC_DRIFT_RULES: readonly DocDriftRule[] = [
       p === ".oxfmtrc.json" ||
       /^packages\/[^/]+\/(package|tsconfig)\.json$/.test(p),
     expectedDocs: ["docs/agents/tech-stack.md", "docs/agents/conventions.md"],
+    learningsTopics: ["docs/agents/learnings/toolchain.md"],
   },
   {
     label: "deploy / runtime",
@@ -38,11 +47,13 @@ export const DOC_DRIFT_RULES: readonly DocDriftRule[] = [
       p === "packages/watchdog/src/bootstrap.ts" ||
       p === "packages/core/src/deploy-report.ts",
     expectedDocs: ["docs/agents/deploy-and-runtime.md"],
+    learningsTopics: ["docs/agents/learnings/deploy.md"],
   },
   {
     label: "package architecture",
     matchesCode: (p) => /^packages\/[^/]+\/src\//.test(p),
     expectedDocs: ["docs/agents/architecture.md"],
+    learningsTopics: ["docs/agents/learnings/runtime.md"],
   },
 ];
 
@@ -241,15 +252,15 @@ export function checkAgentDocs(options: CheckAgentDocsOptions): AgentDocsCheckRe
   // 3. Advisory doc-drift alerts against changed files
   if (options.changedFiles && options.changedFiles.length > 0) {
     const changedSet = new Set(options.changedFiles);
-    const anyLearningTouched = options.changedFiles.some((f) =>
-      f.startsWith("docs/agents/learnings/"),
-    );
 
     for (const rule of DOC_DRIFT_RULES) {
       const matchedCode = options.changedFiles.filter((f) => rule.matchesCode(f));
       if (matchedCode.length === 0) continue;
 
-      const docUpdated = rule.expectedDocs.some((doc) => changedSet.has(doc)) || anyLearningTouched;
+      // Per rule, per topic: an unrelated learning file must not mask this rule's drift (#123).
+      const docUpdated =
+        rule.expectedDocs.some((doc) => changedSet.has(doc)) ||
+        rule.learningsTopics.some((topic) => changedSet.has(topic));
       if (!docUpdated) {
         const sample = matchedCode.slice(0, 3).join(", ");
         const extra = matchedCode.length > 3 ? ` (+${String(matchedCode.length - 3)} more)` : "";
