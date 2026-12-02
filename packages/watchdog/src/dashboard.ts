@@ -1,31 +1,18 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { createReadStream, statSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
-import { pipeline } from "node:stream";
 import { gzipSync } from "node:zlib";
 import { collectBoundedBytes } from "../../core/src/node.ts";
 import { createAgentControlProxy } from "./agent-control-proxy.ts";
-import {
-  createWatchdogSqliteBackup,
-  listWatchdogBackups,
-  readWatchdogAudit,
-  resolveBackupDownloadPath,
-} from "./audit-backups.ts";
 import { renderDashboardHtml } from "./dashboard-ui.ts";
 import { createDesktopSocketProxy, handleDesktopStatic } from "./desktop-proxy.ts";
-import {
-  clearOpenCodeAuth,
-  getOpenCodeAuthStatus,
-  type OpenCodeAuthStatus,
-  saveOpenCodeAuth,
-  startOpenCodeAuthCli,
-} from "./opencode-auth.ts";
+import { createBackupAuditRoutes } from "./dashboard-routes/backup-audit.ts";
+import { createCredentialConfigRoutes } from "./dashboard-routes/credentials-config.ts";
+import { createOperationRoutes } from "./dashboard-routes/operations.ts";
+import { createStatusEventRoutes } from "./dashboard-routes/status-events.ts";
 import { acceptsGzip, etagMatches } from "./http-cache.ts";
-import { createSseWriter, type SseWriter } from "./sse-writer.ts";
-import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
-import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
+import type { SseWriter } from "./sse-writer.ts";
+import type { WatchdogSupervisor } from "./watchdog.ts";
 import {
   isLoopGuardThresholdOrderValid,
   isTelegramThinkingDisplayValue,
@@ -203,16 +190,6 @@ function failRequest(res: ServerResponse, error: unknown): void {
  * What a clear actually achieved, for the watchdog log (#140 P2-4). The old line said "provider is
  * now unconfigured" for a store-only change, which the running agent does not honour until restart.
  */
-function describeClearOutcome(status: OpenCodeAuthStatus): string {
-  const store = status.storeConfigured
-    ? "dashboard store still configured"
-    : "dashboard store empty";
-  const effective = status.configured
-    ? `${status.source ?? "unknown store"} ${status.fingerprint ?? "no fingerprint"}`
-    : "no store holds a key";
-  return `${store}; in force now: ${effective}`;
-}
-
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const bytes = await collectBoundedBytes(req, 64 * 1024);
   if (bytes === undefined) throw new Error("Request body too large");
@@ -309,6 +286,24 @@ export function createDashboardServer(
   const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
   // noVNC on the dashboard (#89): the desktop is raw RFB, which no browser can open directly.
   const desktopProxy = createDesktopSocketProxy({ dataDir: supervisor.paths.dataDir });
+  const routeContext = {
+    supervisor,
+    sendJson,
+    readJsonBody,
+    sseClients,
+    sseWriters,
+    maxSseClients,
+    sseDroppedEvents,
+    onSseWriterClosed: (writer: SseWriter) => {
+      sseDroppedOnClose += writer.droppedEvents;
+    },
+    validateConfig: validateDashboardConfigPayload,
+    isPlainObject,
+  };
+  const statusEventRoutes = createStatusEventRoutes(routeContext);
+  const operationRoutes = createOperationRoutes(routeContext);
+  const credentialConfigRoutes = createCredentialConfigRoutes(routeContext);
+  const backupAuditRoutes = createBackupAuditRoutes(routeContext);
 
   const server = createServer((req, res) => {
     // A rejected promise here used to take the whole Watchdog down (Node treats an unhandled
@@ -430,319 +425,10 @@ export function createDashboardServer(
       return;
     }
 
-    if (method === "GET" && url.pathname === "/api/status") {
-      // `sse` is additive: the browser's snapshot validator reads the fields it knows and ignores
-      // the rest, so the wire shape the Control UI depends on is unchanged.
-      // #131: which credential store answered, so "model selected but provider not configured"
-      // is visible on the status surface instead of only in a failed turn. Additive field — the
-      // Control UI ignores keys it does not know.
-      const auth = getOpenCodeAuthStatus(supervisor.paths.dataDir);
-      sendJson(res, 200, {
-        ...supervisor.getSnapshot(),
-        sse: { clients: sseClients.size, droppedEvents: sseDroppedEvents() },
-        auth: {
-          configured: auth.configured,
-          source: auth.source,
-          fingerprint: auth.fingerprint,
-          warnings: auth.warnings,
-        },
-      });
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/events") {
-      if (sseClients.size >= maxSseClients) {
-        sendJson(res, 503, { error: "Too many SSE connections" });
-        return;
-      }
-      res.writeHead(200, {
-        "content-type": "text/event-stream; charset=utf-8",
-        "cache-control": "no-cache, no-transform",
-        connection: "keep-alive",
-      });
-      res.flushHeaders?.();
-      sseClients.add(res);
-
-      // #118: bounded and backpressure-aware instead of `res.write()` with no return value checked.
-      const writer = createSseWriter(res, { maxQueuedEvents: 200 });
-      sseWriters.add(writer);
-      writer.event("status", supervisor.getSnapshot());
-
-      const unsubscribe = supervisor.subscribe((event: WatchdogEvent) => {
-        if (event.type === "status") {
-          writer.event("status", event.snapshot);
-        } else {
-          writer.event("log", { line: event.line, ts: event.ts });
-        }
-      });
-
-      const keepalive = setInterval(() => {
-        writer.comment("keepalive");
-      }, 15_000);
-      keepalive.unref();
-
-      const cleanup = () => {
-        clearInterval(keepalive);
-        unsubscribe();
-        sseClients.delete(res);
-        // `delete` is the once-guard: both `req` and `res` emit close for one disconnect.
-        if (sseWriters.delete(writer)) sseDroppedOnClose += writer.droppedEvents;
-      };
-
-      req.on("close", cleanup);
-      res.on("close", cleanup);
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/actions/swap") {
-      const body = await readJsonBody(req);
-      const reason =
-        typeof body.reason === "string" && body.reason.trim() !== ""
-          ? body.reason.trim()
-          : "Manual swap from dashboard";
-      const result = supervisor.triggerManualSwap(reason);
-      sendJson(res, 202, { ok: true, action: "swap", ...result });
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/actions/restart") {
-      supervisor.triggerManualRestart();
-      sendJson(res, 202, { ok: true, action: "restart" });
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/actions/rollback") {
-      const body = await readJsonBody(req);
-      const reason =
-        typeof body.reason === "string" && body.reason.trim() !== ""
-          ? body.reason.trim()
-          : "Manual rollback from dashboard";
-      const result = supervisor.triggerManualRollback(reason);
-      sendJson(res, 202, { ok: true, action: "rollback", ...result });
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/auth/opencode") {
-      sendJson(res, 200, getOpenCodeAuthStatus(supervisor.paths.dataDir));
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/auth/opencode") {
-      const body = await readJsonBody(req);
-      const apiKey = typeof body.apiKey === "string" ? body.apiKey : undefined;
-      const provider = typeof body.provider === "string" ? body.provider : undefined;
-      const modelId = typeof body.modelId === "string" ? body.modelId : undefined;
-      const restart = body.restart === true;
-
-      let status: ReturnType<typeof saveOpenCodeAuth>;
-      try {
-        status = saveOpenCodeAuth({
-          dataDir: supervisor.paths.dataDir,
-          apiKey,
-          provider,
-          modelId,
-          // #142: the live store is only writable by a caller that says so explicitly, so a probe
-          // that resolves the real paths cannot empty it by accident.
-          allowRealStore: true,
-          // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
-          // has to say whether that restart was requested.
-          restartRequested: restart,
-          where: supervisor.deployState(),
-        });
-      } catch (error) {
-        // #142: the write guard refused. Say why instead of letting it surface as an opaque 500 —
-        // this is the one message an operator needs, and it names the path that was protected.
-        sendJson(res, 409, {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-
-      supervisor.appendExternalLog(
-        `[watchdog] Updated OpenCode Go auth / model config (provider=${status.modelConfig?.provider ?? "unchanged"}, model=${status.modelConfig?.modelId ?? "unchanged"}, source=${status.source ?? "none"}, key=${status.fingerprint ?? "none"}${restart ? ", restarting to apply" : ""}).`,
-      );
-      for (const warning of status.warnings) {
-        supervisor.appendExternalLog(`[watchdog] OpenCode auth: ${warning}`);
-      }
-
-      if (restart) {
-        supervisor.triggerManualRestart();
-      }
-      sendJson(res, 200, { ok: true, status, restarted: restart });
-      return;
-    }
-
-    if (method === "DELETE" && url.pathname === "/api/auth/opencode") {
-      // #140 P2-4: a clear takes the same `restart` flag the save path has always had. Without it the
-      // store was emptied while the running agent kept its boot-time key, and the log line claimed a
-      // state no process was in.
-      const body = await readJsonBody(req);
-      const restart = body.restart === true;
-      let status: ReturnType<typeof clearOpenCodeAuth>;
-      try {
-        status = clearOpenCodeAuth(supervisor.paths.dataDir, process.env, {
-          restartRequested: restart,
-          // #142: explicit, because emptying the live store is exactly what a probe did by accident.
-          allowRealStore: true,
-          where: supervisor.deployState(),
-        });
-      } catch (error) {
-        // #142: see the save path — a refusal is a 409 that names the protected path, not a 500.
-        sendJson(res, 409, {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return;
-      }
-      const removed = (status.removedEntries ?? []).map((entry) => entry.entryKey);
-      supervisor.appendExternalLog(
-        `[watchdog] Cleared OpenCode credentials from ${status.authFilePath} ` +
-          `(${removed.length === 0 ? "no entry to remove" : `removed ${removed.join(", ")}`}; ${describeClearOutcome(status)})` +
-          (restart
-            ? "; restarting the active slot to apply it."
-            : "; the running agent keeps its boot-time key until the next restart."),
-      );
-      for (const warning of status.warnings) {
-        supervisor.appendExternalLog(`[watchdog] OpenCode auth: ${warning}`);
-      }
-      if (restart) {
-        supervisor.triggerManualRestart();
-      }
-      sendJson(res, 200, { ok: true, status, restarted: restart });
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/config") {
-      const configPath = join(supervisor.paths.dataDir, "phoenix.config.json");
-      const config = readJsonIfExists<Record<string, unknown>>(configPath) ?? null;
-      sendJson(res, 200, { path: configPath, config });
-      return;
-    }
-
-    if (method === "PUT" && url.pathname === "/api/config") {
-      const body = await readJsonBody(req);
-      const candidate = isPlainObject(body.config) ? body.config : body;
-      const err = validateDashboardConfigPayload(candidate);
-      if (err !== undefined) {
-        sendJson(res, 400, { error: err });
-        return;
-      }
-      const configPath = join(supervisor.paths.dataDir, "phoenix.config.json");
-      writeJsonAtomic(configPath, candidate);
-      const model = (candidate as { model?: { provider?: string; modelId?: string } }).model;
-      if (model?.provider && model?.modelId) {
-        writeJsonAtomic(join(supervisor.paths.dataDir, "model-config.json"), {
-          provider: model.provider,
-          modelId: model.modelId,
-          updatedAt: Date.now(),
-        });
-      }
-      supervisor.appendExternalLog(
-        "[watchdog] Updated phoenix.config.json (hot-reloaded by agent on next turn).",
-      );
-      sendJson(res, 200, { ok: true, path: configPath, config: candidate });
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/auth/opencode/cli") {
-      const body = await readJsonBody(req);
-      const subcommand = body.subcommand === "list" ? "list" : "login";
-      const result = startOpenCodeAuthCli(subcommand, (line) => {
-        supervisor.appendExternalLog(line);
-      });
-      sendJson(res, result.started ? 202 : (result.statusCode ?? 400), result);
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/usage") {
-      const usagePath = join(supervisor.paths.dataDir, "usage-snapshot.json");
-      const usage = readJsonIfExists<Record<string, unknown>>(usagePath) ?? null;
-      sendJson(res, 200, { usage });
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/audit") {
-      const limitParam = Number.parseInt(url.searchParams.get("limit") ?? "30", 10);
-      const limit = Number.isFinite(limitParam) && limitParam > 0 ? Math.min(limitParam, 200) : 30;
-      const events = readWatchdogAudit(supervisor.paths.dataDir, limit);
-      sendJson(res, 200, { events });
-      return;
-    }
-
-    if (method === "GET" && url.pathname === "/api/backups") {
-      const backups = listWatchdogBackups(supervisor.paths.runtimeDir).map((b) => ({
-        name: b.name,
-        sizeBytes: b.sizeBytes,
-        createdAt: b.createdAt,
-        files: b.files ?? 1,
-      }));
-      sendJson(res, 200, { backups });
-      return;
-    }
-
-    if (method === "POST" && url.pathname === "/api/actions/backup") {
-      try {
-        const cfg = readJsonIfExists<{ backups?: { retainCount?: number } }>(
-          join(supervisor.paths.dataDir, "phoenix.config.json"),
-        );
-        const retainCount = cfg?.backups?.retainCount ?? 7;
-        const created = createWatchdogSqliteBackup(
-          supervisor.paths.dataDir,
-          supervisor.paths.runtimeDir,
-          retainCount,
-        );
-        supervisor.appendExternalLog(
-          `[watchdog] Created SQLite backup ${created.name} (${Math.round(created.sizeBytes / 1024)} KiB).`,
-        );
-        sendJson(res, 201, {
-          ok: true,
-          backup: {
-            name: created.name,
-            sizeBytes: created.sizeBytes,
-            createdAt: created.createdAt,
-          },
-        });
-      } catch (err) {
-        sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
-      }
-      return;
-    }
-
-    if (method === "GET" && url.pathname.startsWith("/api/backups/")) {
-      let requested: string;
-      try {
-        requested = decodeURIComponent(url.pathname.slice("/api/backups/".length));
-      } catch {
-        // Malformed percent-encoding in the name: a bad request, never a crash (#107).
-        sendJson(res, 400, { error: "Invalid backup name" });
-        return;
-      }
-      const filePath = resolveBackupDownloadPath(supervisor.paths.runtimeDir, requested);
-      if (!filePath) {
-        sendJson(res, 404, { error: "Backup not found" });
-        return;
-      }
-      let size: number;
-      try {
-        size = statSync(filePath).size;
-      } catch {
-        sendJson(res, 404, { error: "Backup not found" });
-        return;
-      }
-      res.writeHead(200, {
-        "content-type": "application/octet-stream",
-        "content-length": String(size),
-        "content-disposition": `attachment; filename="${requested}"`,
-        "cache-control": "no-store",
-      });
-      // `pipeline` tears the response down if the read stream errors mid-transfer; a bare
-      // `.pipe()` leaves an unhandled 'error' event, which kills the process.
-      pipeline(createReadStream(filePath), res, () => {
-        if (!res.writableEnded) res.destroy();
-      });
-      return;
-    }
+    if (await statusEventRoutes(method, url.pathname, req, res)) return;
+    if (await operationRoutes(method, url.pathname, req, res)) return;
+    if (await credentialConfigRoutes(method, url.pathname, req, res)) return;
+    if (await backupAuditRoutes(method, url.pathname, req, res)) return;
 
     sendJson(res, 404, { error: "Not found" });
   }
