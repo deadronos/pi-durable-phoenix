@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import {
@@ -250,6 +250,72 @@ describe("backup sets (#57)", () => {
         [],
         "no orphaned copy and no manifest for a set that never completed",
       );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116 (P1): a worker killed mid-copy — container stop, OOM, `SIGKILL` on restart — used to leave
+  // final-named member files and no manifest. `listBackupSets()` inferred a set from filenames alone,
+  // so that orphan was listed as a complete set, consumed a retention slot and made `backupStatus()`
+  // report "1 set, 0 h old" for a backup that may have lost `memory.sqlite`.
+  it("does not list, retain or report a set whose manifest never landed", () => {
+    const f = fixture();
+    try {
+      const set = createBackupSet(f.sources, f.backupsDir, { stamp: "2026-12-01T19-00-00-000Z" });
+      assert.equal(listBackupSets(f.backupsDir).length, 1);
+
+      // Exactly what a killed worker leaves: the members, no manifest.
+      rmSync(set.manifestPath);
+      assert.equal(listBackupSets(f.backupsDir).length, 0, "a manifest is what makes a set");
+      assert.deepEqual(
+        pruneBackupSets(f.backupsDir, 1),
+        [],
+        "an orphan is not a set, so retention neither counts nor evicts it",
+      );
+
+      // A `.tmp-<pid>` copy is invisible to every reader, including `stampOf()`.
+      writeFileSync(join(f.backupsDir, "agent-2026-12-01T20-00-00-000Z.sqlite.tmp-999"), "x");
+      assert.equal(listBackupSets(f.backupsDir).length, 0);
+
+      // …and both leftovers are garbage-collected once they are old enough that no live writer can
+      // still own them, so they cannot squat in the directory forever either.
+      const old = Date.now() - 2 * 60 * 60 * 1000;
+      for (const name of readdirSync(f.backupsDir)) {
+        utimesSync(join(f.backupsDir, name), new Date(old), new Date(old));
+      }
+      const removed = pruneBackupSets(f.backupsDir, 7);
+      assert.equal(removed.length, 5, "four orphaned members and the stale temp copy");
+      assert.deepEqual(readdirSync(f.backupsDir), []);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #116 (P1): the copy is temporary until the whole set exists, so a failure midway leaves nothing
+  // that a reader could mistake for a set.
+  it("keeps every member under a temporary name until the set is complete", () => {
+    const f = fixture();
+    try {
+      const seen: string[] = [];
+      createBackupSet(f.sources, f.backupsDir, {
+        stamp: "2026-12-01T21-00-00-000Z",
+        verify: (dbPath) => {
+          seen.push(basename(dbPath));
+          return { ok: true, messages: ["ok"] };
+        },
+      });
+      assert.deepEqual(seen, [
+        `agent-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
+        `memory-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
+        `telegram-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
+      ]);
+      assert.deepEqual(
+        readdirSync(f.backupsDir).filter((name) => name.includes(".tmp-")),
+        [],
+        "no temporary file survives a completed set",
+      );
+      assert.equal(listBackupSets(f.backupsDir).length, 1);
     } finally {
       f.cleanup();
     }

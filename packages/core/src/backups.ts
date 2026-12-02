@@ -47,7 +47,16 @@ export function createSqliteBackup(
   sourceDbPath: string,
   backupsDir: string,
   prefix = "agent",
-  options: { stamp?: string; verify?: (dbPath: string) => SqliteIntegrityResult } = {},
+  options: {
+    stamp?: string;
+    verify?: (dbPath: string) => SqliteIntegrityResult;
+    /**
+     * Appended to the produced filename so a caller can copy under a temporary name and rename into
+     * place once the whole set exists (#116). Defaults to none: `listBackups()`/`stampOf()` only see
+     * names that end in `.sqlite`, so a `.tmp-<pid>` copy is invisible to every reader.
+     */
+    nameSuffix?: string;
+  } = {},
 ): BackupEntry {
   if (!existsSync(sourceDbPath)) {
     throw new Error(`Source database does not exist: ${sourceDbPath}`);
@@ -55,7 +64,7 @@ export function createSqliteBackup(
   mkdirSync(backupsDir, { recursive: true });
   const stamp = options.stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "") || "agent";
-  const filename = `${safePrefix}-${stamp}.sqlite`;
+  const filename = `${safePrefix}-${stamp}.sqlite${options.nameSuffix ?? ""}`;
   const targetPath = join(backupsDir, filename);
 
   try {
@@ -243,9 +252,23 @@ export function createBackupSet(
 ): BackupSet {
   mkdirSync(backupsDir, { recursive: true });
   const stamp = options.stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
-  const files: BackupEntry[] = [];
-  const manifestFiles: BackupManifestFile[] = [];
   const manifestPath = join(backupsDir, `backup-${stamp}.json`);
+  // Members are copied under `<name>.tmp-<pid>` and renamed into place only after every member
+  // exists (#116). A worker killed mid-copy — container stop, OOM, SIGKILL on restart — then leaves
+  // `.tmp-*` files, which `stampOf()` ignores, instead of final-named members with no manifest that
+  // used to read as a healthy set. A stamp only counts once its manifest exists (`listBackupSets()`).
+  const suffix = `.tmp-${String(process.pid)}`;
+  sweepStaleTempFiles(backupsDir);
+
+  interface Member {
+    label: string;
+    name: string;
+    kind: BackupSourceKind;
+    tempPath: string;
+    path: string;
+    integrity?: SqliteIntegrityResult;
+  }
+  const members: Member[] = [];
 
   try {
     for (const source of sources) {
@@ -253,14 +276,16 @@ export function createBackupSet(
       if (source.kind === "sqlite") {
         const entry = createSqliteBackup(source.path, backupsDir, source.label, {
           stamp,
+          nameSuffix: suffix,
           ...(options.verify === undefined ? {} : { verify: options.verify }),
         });
-        files.push(entry);
-        manifestFiles.push({
+        const name = entry.name.slice(0, -suffix.length);
+        members.push({
           label: source.label,
-          name: entry.name,
+          name,
           kind: source.kind,
-          sizeBytes: entry.sizeBytes,
+          tempPath: entry.path,
+          path: join(backupsDir, name),
           // `createSqliteBackup()` already verified this copy. Verifying it again here is what the
           // issue counted as a duplicate `integrity_check` (#116): one check per database.
           integrity: entry.integrity,
@@ -269,45 +294,65 @@ export function createBackupSet(
       }
       const safeLabel = source.label.replace(/[^a-zA-Z0-9_-]/g, "") || "file";
       const name = `${safeLabel}-${stamp}${source.path.endsWith(".json") ? ".json" : ""}`;
-      const targetPath = join(backupsDir, name);
-      copyFileSync(source.path, targetPath);
-      const stat = statSync(targetPath);
-      files.push({
-        name,
-        path: targetPath,
-        sizeBytes: stat.size,
-        createdAt: new Date(stat.mtimeMs).toISOString(),
-      });
-      manifestFiles.push({
+      const tempPath = join(backupsDir, `${name}${suffix}`);
+      copyFileSync(source.path, tempPath);
+      members.push({
         label: source.label,
         name,
         kind: source.kind,
-        sizeBytes: stat.size,
+        tempPath,
+        path: join(backupsDir, name),
       });
     }
 
-    if (files.length === 0) {
+    if (members.length === 0) {
       throw new Error("No backup sources existed; refusing to record an empty backup set.");
     }
 
-    // Atomic manifest: a reader must never see a truncated `backup-<stamp>.json` for a set whose
-    // files are already on disk (#116).
-    const tempPath = `${manifestPath}.tmp-${String(process.pid)}`;
+    for (const member of members) renameSync(member.tempPath, member.path);
+
+    const renamed = members.map((member) => {
+      const stat = statSync(member.path);
+      return { member, sizeBytes: stat.size, createdAt: new Date(stat.mtimeMs).toISOString() };
+    });
+    const files: BackupEntry[] = renamed.map(({ member, sizeBytes, createdAt }) => ({
+      name: member.name,
+      path: member.path,
+      sizeBytes,
+      createdAt,
+      ...(member.integrity === undefined ? {} : { integrity: member.integrity }),
+    }));
+    const manifestFiles: BackupManifestFile[] = renamed.map(({ member, sizeBytes }) => ({
+      label: member.label,
+      name: member.name,
+      kind: member.kind,
+      sizeBytes,
+      ...(member.integrity === undefined ? {} : { integrity: member.integrity }),
+    }));
+
+    // The manifest is written last and atomically: it is the marker that makes a set visible, so a
+    // set whose manifest is missing is not listed, not counted for retention and not reported
+    // healthy (#116).
+    const tempManifestPath = `${manifestPath}${suffix}`;
     writeFileSync(
-      tempPath,
+      tempManifestPath,
       `${JSON.stringify({ stamp, createdAt: new Date().toISOString(), files: manifestFiles }, null, 2)}\n`,
       "utf8",
     );
-    renameSync(tempPath, manifestPath);
+    renameSync(tempManifestPath, manifestPath);
+
+    return { stamp, files, manifestPath, createdAt: new Date().toISOString() };
   } catch (error) {
     // A partial set is worse than no set: it would restore as if the missing members never existed,
-    // and pruning works by stamp, so orphans would outlive their set (#116).
-    for (const file of files) removeQuietly(file.path);
-    removeQuietly(manifestPath);
+    // and pruning works by stamp, so orphans would outlive their set (#116). Removing both paths is
+    // deliberate — a member may have been renamed into place before the failure.
+    for (const member of members) {
+      removeQuietly(member.tempPath);
+      removeQuietly(member.path);
+    }
+    removeQuietly(`${manifestPath}${suffix}`);
     throw error;
   }
-
-  return { stamp, files, manifestPath, createdAt: new Date().toISOString() };
 }
 
 /** What a background backup run produced, and which path ran it. */
@@ -376,6 +421,7 @@ export function listBackupSets(backupsDir: string): BackupSet[] {
   if (!existsSync(backupsDir)) return [];
   const byStamp = new Map<string, BackupEntry[]>();
   for (const entry of listBackups(backupsDir, { includeConfig: true })) {
+    if (!hasManifest(backupsDir, entry.name)) continue;
     const stamp = stampOf(entry.name);
     if (stamp === undefined) continue;
     const bucket = byStamp.get(stamp);
@@ -421,7 +467,73 @@ export function pruneBackupSets(backupsDir: string, retainCount: number): string
       // Ignore concurrent deletion
     }
   }
+  for (const name of sweepStaleTempFiles(backupsDir)) removed.push(name);
   return removed;
+}
+
+/**
+ * Age after which a `.tmp-*` leftover or a manifest-less stamp is garbage (#116).
+ *
+ * It has to be long enough to cover the tiny window in which a live writer has renamed a set's
+ * members but not yet written its manifest: deleting what that writer just produced would leave a
+ * manifest pointing at missing files.
+ */
+const STALE_TEMP_MS = 60 * 60 * 1000;
+
+/**
+ * Delete leftovers of interrupted writes: `<name>.tmp-<pid>` copies and member files of a stamp that
+ * never got a manifest. Both are invisible to `listBackupSets()`, so without this they would
+ * accumulate forever.
+ */
+/**
+ * Delete leftovers of interrupted writes: `<name>.tmp-<pid>` copies and member files of a stamp that
+ * never got a manifest. Neither is visible to `listBackupSets()`, so without this they would
+ * accumulate forever (#116).
+ */
+function sweepStaleTempFiles(backupsDir: string, now = Date.now()): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(backupsDir);
+  } catch {
+    return [];
+  }
+  const removed: string[] = [];
+  for (const name of names) {
+    const isTemp = name.includes(".tmp-");
+    // A manifest is the marker of a finished set, never garbage.
+    if (!isTemp && name.startsWith("backup-")) continue;
+    const stamp = stampOf(name);
+    if (!isTemp && stamp === undefined) continue;
+    const fullPath = join(backupsDir, name);
+    let stat: { mtimeMs: number; isFile(): boolean };
+    try {
+      stat = statSync(fullPath);
+    } catch {
+      continue;
+    }
+    if (!stat.isFile()) continue;
+    // A live writer may still rename its temporary members into place.
+    if (now - stat.mtimeMs < STALE_TEMP_MS) continue;
+    if (!isTemp && hasManifest(backupsDir, name)) continue;
+    try {
+      unlinkSync(fullPath);
+      removed.push(name);
+    } catch {
+      // Ignore concurrent deletion
+    }
+  }
+  return removed;
+}
+
+/** Does the manifest for `fileName`'s stamp exist? A set is only a set once it does. */
+function hasManifest(backupsDir: string, fileName: string): boolean {
+  const stamp = stampOf(fileName);
+  if (stamp === undefined) return false;
+  try {
+    return statSync(join(backupsDir, `backup-${stamp}.json`)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
