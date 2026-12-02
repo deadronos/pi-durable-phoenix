@@ -189,6 +189,15 @@ further spawns are refused with a message telling the caller to close one first.
   successive tasks reuse via `subagent_spawn({ warm: true })`: the conversation (and its context)
   stays, only the task text and run bookkeeping reset. It is created lazily with the default model,
   the staging `cwd` and the same persona files; a busy worker refuses the spawn instead of queueing.
+- **Per-run accounting reset (#114)** — `spawnWarm` clears `usedTokens`/`costUsd`, sets
+  `phase: awaiting-run` and re-applies `maxTurns` (as `configure()`, so `null` clears it). Without
+  that reset the second warm task started _already_ over budget — the gate reads `usedTokens` before
+  the run — and failed immediately with "token budget exhausted". `compactedUsageTokens` is
+  deliberately kept: it is a compaction watermark, not run accounting. `UsageDoc` is cumulative per
+  conversation, so `usedTokens` reports the conversation total again after a run finishes.
+- **`maxTurns` bounds a run, not just the session (#114)** — a spawned worker's conversation gets the
+  cap at creation (`createWorkerConversation` → `configure()`), because the `run` phase only re-checks
+  it _between_ runs. Without it, `maxTurns: 2` still allowed fifty tool rounds in one run.
 - **Compaction** — Pi Durable handles automatic model-context compaction. Phoenix also requests
   native compaction for an idle warm worker after 20 000 new usage tokens since the last recorded
   summary. `lastCompactedAt` and the usage checkpoint advance only after a summary is placed.
@@ -198,9 +207,21 @@ further spawns are refused with a message telling the caller to close one first.
   submitting; a refused session becomes `waiting`, sleeps 15 s and retries. The lease is released on
   settle or abort. An elapsed lease stays held while the owning durable task is live, including
   across worker restarts. A stale lease with no live task can be reclaimed.
+- **`readOnly` spawns skip the lease and lose `write`/`edit`** (#114 review P2-5). A read-only task
+  promised not to touch the staging slot, but kept every tool that could: the conversation is now
+  created with `write` and `edit` removed (`READ_ONLY_FORBIDDEN_TOOLS`), so the promise is a
+  capability rather than a comment on the row. `bash` stays — a reviewer needs `git`, `rg` and the
+  test suite — which is why `readOnly` narrows the _lease_ claim and is not a security boundary. The
+  warm worker is never read-only (`spawnWarm` clears the flag), so its shared conversation keeps the
+  full tool set.
 - **Persona discipline** — owner-role sessions other than `main` are refused `memory_*` tools and any
   `write`/`edit` inside the personas directory. Workers read persona files (prompt sections) and
   report back; only `main` writes them.
+- **No durable owner work from a delegate** (#114 review P1-1) — a delegated worker is refused
+  `cron_add`, `phoenix_queue_wakeup` and `phoenix_sync_staging` in the `beforeTool` hook
+  (`DELEGATION_RESERVED_TOOLS`). Each would outlive the worker with the owner's authority: a
+  permanent scheduled prompt in the owner conversation, work that runs as the owner on the next boot,
+  or a `rmSync`/`cpSync` over the slot the owner is editing. A chat keeps all three.
 
 ## Turn-boundary scheduling & the lease break (P5)
 
@@ -226,7 +247,9 @@ turn writes.
 `telegram.showThinking: "off" | "live" | "final"` (default `off`, hot-reloaded):
 
 - `live` — appends a redacted ~400-char tail of the newest `thinking` part to the progress line.
-- `final` — appends the full reasoning to the answer text under a `🧠 Reasoning` heading.
+- `final` — appends the full reasoning to the answer text under a `🧠 Reasoning` heading. Read it
+  from the answer entry's `model[0]` (the assistant message), never from the entry itself: an
+  entry has no `content`, so the old read returned `""` and the mode was a silent no-op (#113).
 - Parts with `redacted: true` (provider safety filtering) are always skipped; all output still goes
   through the Telegram redaction choke point.
 

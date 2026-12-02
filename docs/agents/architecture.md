@@ -580,6 +580,78 @@ conversation's role doc).
 **Markers are advisory.** The authorisation boundary is `byTaskId` + `ConversationRoleDoc` + the role
 gate in `roles.ts`: text that merely claims `[from user:owner]` is data, never permission (#61).
 
+## Roles, paths and tool authorization (#114)
+
+`packages/core/src/roles.ts` is the one authorization gate; `tools/lifecycle.ts` runs it in a
+`ToolTask` `beforeTool` hook for **every** call, in every conversation.
+
+- **Roles.** `owner` gets everything; `trusted` loses shell and file writes and has its `read` scoped
+  to the personas and workspace dirs; `guest` gets neither file nor shell tools. Administration,
+  delegation, scheduling, memory, desktop and skill _invocation_ tools are owner-only by prefix.
+- **Unknown tools default to owner-only.** `NON_OWNER_TOOLS` is an allowlist (`read`/`write`/`edit`/
+  `bash` plus `codemode`, `tool_search`, `current_time`, `skill_list|search|show`). Everything else —
+  MCP server tools (`mcp__*`), plugin and hot-zone tools, any future extension — is owner-only. The
+  rule used to be inverted ("not a known Phoenix prefix → allowed when custom tools are on"), so a
+  guest could call an MCP server the owner never reviewed. `classifyToolName()` names the classes
+  (`role-scoped`, `owner-family`, `owner-builtin`, else `unclassified`), and
+  `packages/agent/test/tool-classification.test.ts` sweeps the real registry (code mode on, so its
+  nested `pi.codemode.models.*` bridges are included) and fails on any `unclassified` name — a
+  renamed tool used to vanish for `trusted`/`guest` behind a "requires role owner" message that
+  looked like a decision.
+- **Paths are canonicalised.** `isWithinDir()` resolves the longest existing prefix with
+  `realpathSync` before comparing, so a symlink inside an allowed tree no longer extends it
+  (`workspace/notes -> /etc` passed both the `trusted` read scope and the `owner` write guard). An
+  unresolvable prefix (symlink loop, `EACCES`) counts as outside. **A component that does not resolve
+  is `lstat`ed**: `realpathSync` reports `ENOENT` both for "nothing here" and for "a symlink whose
+  target is missing", and `open(2)` follows the second — so `workspace/escape -> ~/.ssh/newkey` (or a
+  dangling _directory_ link above a new file) creates the target outside the tree. A symlink found
+  there fails closed.
+- **The check is on a string, not on the file that gets opened.** `evaluateToolPermission()` returns
+  a verdict on `call.arguments.path`; the harness writer then resolves and opens that path
+  independently (`mkdir(dirname)` + `writeFile`, no `O_NOFOLLOW`, no fd handoff, no post-open
+  re-validation). Between the verdict and the open the filesystem can change, so the guard is a
+  prompt-injection rail, **not** a defence against a concurrent writer racing it: today it is
+  correct-by-luck under the single-writer model (one lease holder, one owner conversation). A real
+  fix needs `O_NOFOLLOW` plumbing or an fd handoff — upstream work in the harness writer, not a
+  change to the verdict — so the guarantee stated here is deliberately the weaker one.
+- **A delegated worker is not a full owner.** `SUBAGENT_FORBIDDEN_TOOLS` removes the two deploy tools
+  at conversation creation (`phoenix_request_swap`, `phoenix_request_rebuild`), and the hook refuses
+  three more for `isDelegatedWorkerConversation()` rows: `cron_add` (a permanent scheduled prompt
+  admitted into the owner conversation with the owner's tool set), `phoenix_queue_wakeup` (durable
+  work that runs as the owner on the next boot) and `phoenix_sync_staging` (`rmSync` + `cpSync` over
+  the slot the owner is editing). Those three stay reachable for a chat, which is why the gate asks
+  "is this a delegated worker" and not "is this the owner". The promoted work is provenance-stamped
+  (`source: "cron"` / `"system"`), so this was never the owner-voiced forgery #128 closed — it is
+  durable owner-_authority_ work minted by a delegate.
+- **`readOnly` narrows the lease claim, not the capability set.** A `readOnly` spawn skips the staging
+  write lease so reviews can run in parallel, and its conversation is now created **without `write`
+  and `edit`** — the promise in the row is enforced. `bash` stays on purpose: a reviewer needs `git`,
+  `rg` and the test suite, and there is no read-only subset of a shell. That is the honest boundary:
+  a read-only worker cannot _edit_ a file, but it can still write one through `bash`, so `readOnly`
+  must not be read as a security control.
+- **Relative paths resolve against the conversation's cwd**, from `roleCwd()` — the same definition
+  `prepareConversation()` configures. A second, hand-derived base is how a subagent's persona guard
+  came to check paths against `dataDir` while the model's cwd was the staging slot.
+- **"Subagent" means session _kind_.** `isDelegatedWorkerConversation()` matches `task`/`worker` rows
+  in `SessionsDoc`. Every worker conversation has role `owner`, so the persona and memory guards key
+  off that predicate — not off "not the root conversation", which also refused a Control UI chat and
+  a cron job's private conversation (a cron conversation has no session row at all).
+
+### Deliberate gaps in the role boundary
+
+- **A guest can read the skills corpus** (`skill_list`, `skill_search`, `skill_show`) while `read` is
+  refused in the same breath. Skills are workspace prose _and instructions_ a guest's model will
+  follow, so this is the one cell with no version of the boundary behind it: no path canonicalisation
+  can cover a read relative to a directory the tool owns. It is **left as-is on purpose** (owner
+  decision, #114 review P2-6): the corpus is the agent's own documentation and a guest asking what it
+  can do is legitimate. Revisit if the skills dir ever holds anything but prose and `SKILL.md`
+  instructions.
+- **`bash` is a full shell.** For `readOnly` workers it is the only file-writing path left; for
+  `owner` it is unrestricted inside its execution env. Both are deliberate (see above).
+- **MCP servers, plugins and hot-zone tools are owner-only by default, not by review.** The gate
+  knows their _names_, not their behaviour; the closed default is what keeps an unreviewed tool out
+  of `trusted`/`guest`.
+
 ## Loop guard
 
 A repetition loop is the same tool called with the same arguments and unchanged output. Two
@@ -593,6 +665,20 @@ the script. The detector is a pure class in `packages/core/src/loop-guard.ts`; t
 `packages/agent/src/loop-guard.ts`. Trigger counts land in `ToolUsageDoc.guards` and `/status` shows
 `loop guard: N nudge(s), M block(s)` when it fired. This is not a substitute for `maxTurns`, which
 bounds a run; the guard bounds repetition inside it.
+
+**State is per conversation (#113).** One `LoopGuardSet` serves the whole process, so each
+conversation gets its own `LoopGuard` — two sessions making the identical call are not a loop — and
+the map is bounded at 256 conversations by least-recently-used eviction. Trigger totals live in one
+shared counter object, so a hot reload of `tools.loopGuard` moves the thresholds without resetting
+the run in progress or the totals (it used to build `new LoopGuard()` and wipe both).
+
+## Tool-usage counters
+
+`ToolUsageDoc` holds lifetime per-tool counts, split into model-issued (`calls`) and nested
+(`nested`). The in-memory map holds only the **delta since the last flush**; the heartbeat pass and
+`runtime.close()` add that delta to the document, so a restart accumulates instead of overwriting
+(it used to write the process-local count, so one `read` after a boot reset 412 to 1 — #113). A
+failed flush leaves the delta pending for the next attempt.
 
 ## Code mode
 
@@ -613,6 +699,15 @@ same question. Host-side deploy approval remains separate.
 When Pi Durable reports `storage_failed`, the worker stops readiness and exits through normal
 shutdown so the watchdog can reopen the harness in a new worker. Phoenix uses
 `afterFailedRun: "continue"` so queued follow-ups can proceed after a failed turn.
+
+**Shutdown and post-boot work (#113).** `index.ts` keeps the boot outcome and the teardown apart:
+`main()` ends at `"Ready"`, and `handlePostBootNotices()` runs detached with its own error log —
+awaiting it meant a rejected notice, or a wake-up queued for up to an hour, reported
+`Fatal boot error` and `exit(1)` on a healthy agent. `runtime.close()` flushes the pending
+tool-usage counters and runs each subsystem close through `guardedStep()`
+(`packages/agent/src/process-guard.ts`), so one failing close cannot keep the slot busy or skip the
+rest. `unhandledRejection`/`uncaughtException` start an orderly `shutdown(1)`; after shutdown has
+begun they only log, because the exit code is how a swap or rollback is requested (#88).
 
 ## MCP Tool Bridge
 

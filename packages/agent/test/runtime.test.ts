@@ -9,6 +9,8 @@ import { createModels } from "@earendil-works/pi-ai/models";
 import {
   fauxAssistantMessage,
   fauxProvider,
+  fauxText,
+  fauxThinking,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import {
@@ -351,6 +353,50 @@ describe("PhoenixRuntime (Pi Durable + SQLite)", () => {
         );
         await assert.rejects(runtime.harness.inspect(BACKGROUND_CONTEXT));
         assert.equal(failures, 1);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('appends the final reasoning when telegram.showThinking is "final"', async () => {
+    // #113: the reasoning was read from the *entry* (`answer.content`), which has no content of its
+    // own — it holds `model[0]`, the assistant message — so this setting was permanently a no-op.
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-thinking-final-"));
+    try {
+      const config = makeTempConfig(dir);
+      const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+      const models = createModels();
+      models.setProvider(faux.provider);
+      faux.setResponses([
+        fauxAssistantMessage([
+          fauxThinking("The deploy drifted, so I checked the slot."),
+          fauxText("Slot green matches origin/main."),
+        ]),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+      });
+      try {
+        runtime.configStore.update((prev) => ({
+          ...prev,
+          telegram: {
+            ...(prev.telegram ?? { liveProgress: false, progressThrottleMs: 1_500 }),
+            showThinking: "final",
+          },
+        }));
+        const reply = await runtime.prompt("Is the deploy clean?", { requestId: "tg:1:th" });
+        assert.match(reply, /Slot green matches origin\/main\./);
+        assert.match(
+          reply,
+          /🧠 Reasoning\nThe deploy drifted, so I checked the slot\./,
+          "the answer carries the assistant message's reasoning",
+        );
       } finally {
         await runtime.close();
       }

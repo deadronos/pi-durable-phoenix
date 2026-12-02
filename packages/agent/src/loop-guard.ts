@@ -6,7 +6,7 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   describeLoopGuard,
-  LoopGuard,
+  LoopGuardSet,
   resolveLoopGuardConfig,
   type LoopGuardConfig,
 } from "@pi-phoenix/core";
@@ -41,17 +41,19 @@ function withNudge(
  * Loop guard (#70): nudges a repeated identical tool call at `softAfter` and blocks it at
  * `hardAfter`. Only model-issued calls are counted — a nested call carries `parent` and belongs to
  * the code-mode script that made it. Config is read per call, so `tools.loopGuard` is hot.
+ *
+ * State is per conversation (#113): the extension instance is shared by every conversation in the
+ * process, so a single run counter let one session's repeats trip another session's guard.
  */
 export function createLoopGuardExtension(configStore: PhoenixConfigStore): {
   extension: ReturnType<typeof defineExtension>;
   stats: () => { soft: number; hard: number } | null;
 } {
-  let guard = new LoopGuard();
+  const guards = new LoopGuardSet();
   let guardConfig: LoopGuardConfig | undefined;
 
-  const current = (): LoopGuard => {
+  const current = (): LoopGuardSet => {
     const raw = configStore.get().tools.loopGuard;
-    if (raw === undefined) return guard;
     const resolved = resolveLoopGuardConfig(raw);
     if (
       guardConfig === undefined ||
@@ -60,25 +62,31 @@ export function createLoopGuardExtension(configStore: PhoenixConfigStore): {
       resolved.ignore.join(",") !== guardConfig.ignore.join(",")
     ) {
       guardConfig = resolved;
-      guard = new LoopGuard(resolved);
+      // In place: a config edit must not reset the run in progress nor the trigger totals.
+      guards.configure(resolved);
     }
-    return guard;
+    return guards;
   };
 
   const extension = defineExtension({
     name: "phoenix-loop-guard",
     hooks: [
       hook(ToolTask, {
-        beforeTool: (call) => {
+        beforeTool: (call, api) => {
           // Nested calls belong to the script that made them; the guard watches the model.
           if (call.parent !== undefined) return undefined;
-          const verdict = current().begin(call.name, call.arguments);
+          const verdict = current().begin(String(api.conversationId), call.name, call.arguments);
           if (verdict.action === "block") return { block: verdict.reason };
           return undefined;
         },
-        afterTool: (call, result) => {
+        afterTool: (call, result, api) => {
           if (call.parent !== undefined) return result;
-          const settled = current().settle(call.name, call.arguments, resultText(result));
+          const settled = current().settle(
+            String(api.conversationId),
+            call.name,
+            call.arguments,
+            resultText(result),
+          );
           if (settled.nudge === null) return result;
           return withNudge(result, settled.nudge);
         },

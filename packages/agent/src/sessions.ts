@@ -76,6 +76,20 @@ export const SUBAGENT_FORBIDDEN_TOOLS = [
   "phoenix_request_rebuild",
 ] as const;
 
+/**
+ * Tools a `readOnly` worker loses on top of those (#114 review P2-5).
+ *
+ * `readOnly` was a promise in the session row — "this task does not write the staging slot" — that
+ * nothing enforced: the worker skipped the write lease but kept `write` and `edit`, so two "parallel
+ * reviews" could still race on the same file with no lease between them. The conversation is created
+ * with those tools removed, so the promise is a capability.
+ *
+ * `bash` stays: a reviewer needs `git`, `pnpm test` and `rg`, and a shell cannot be reduced to a
+ * read-only subset. That sentence is the honest one — `bash` can still write, which is why
+ * `readOnly` narrows the *lease* claim and never was, and never becomes, a security boundary.
+ */
+export const READ_ONLY_FORBIDDEN_TOOLS = ["write", "edit"] as const;
+
 export interface SessionManagerOptions {
   harness: Harness;
   registry: Registry;
@@ -158,12 +172,12 @@ export interface SessionActionResult {
   error?: string;
 }
 
-function forbiddenToolRegistrations(registry: Registry): ToolRegistration[] {
-  const forbidden = new Set<string>(SUBAGENT_FORBIDDEN_TOOLS);
+function toolRegistrations(registry: Registry, names: readonly string[]): ToolRegistration[] {
+  const wanted = new Set<string>(names);
   return registry
     .snapshot()
     .tools()
-    .filter((entry) => forbidden.has(entry.tool.name))
+    .filter((entry) => wanted.has(entry.tool.name))
     .map((entry) => entry.tool);
 }
 
@@ -1248,8 +1262,13 @@ export class SessionManager {
     persona: string,
     model: SessionModelRef | null,
     owner?: TaskId,
+    maxTurns?: number | null,
+    readOnly?: boolean,
   ): Promise<ConversationId> {
-    const removedTools = forbiddenToolRegistrations(this.registry);
+    const removedTools = [
+      ...toolRegistrations(this.registry, SUBAGENT_FORBIDDEN_TOOLS),
+      ...(readOnly === true ? toolRegistrations(this.registry, READ_ONLY_FORBIDDEN_TOOLS) : []),
+    ];
     const { id } = await tx.createConversation({
       ownership: owner === undefined ? { kind: "ownerless" } : { kind: "task", taskId: owner },
     });
@@ -1257,6 +1276,10 @@ export class SessionManager {
       cwd: this.stagingDir,
       ...(model === null ? {} : { model }),
       ...(removedTools.length === 0 ? {} : { tools: { remove: removedTools } }),
+      // #114: the cap the row promises must also bound turns *inside* one run. The task phase only
+      // checks it between runs, so a subagent with `maxTurns: 2` could take fifty tool rounds in a
+      // single run. Only `spawn` knows the cap at creation time; `spawnWarm` reconfigures instead.
+      ...(maxTurns === undefined || maxTurns === null ? {} : { maxTurns }),
     });
     const role = await tx.doc(ConversationRoleDoc, id);
     role.role = "owner";
@@ -1335,7 +1358,14 @@ export class SessionManager {
           background: true,
         },
       );
-      const conversationId = await this.createWorkerConversation(tx, persona, model, taskId);
+      const conversationId = await this.createWorkerConversation(
+        tx,
+        persona,
+        model,
+        taskId,
+        input.maxTurns,
+        input.readOnly,
+      );
       const now = Date.now();
       const record: SessionRecord = {
         key,
@@ -1564,14 +1594,26 @@ export class SessionManager {
           background: true,
         },
       );
+      // The warm conversation outlives the task, so its run cap has to be re-applied per run (#114).
+      await configure(tx, current.conversationId, { maxTurns: input.maxTurns ?? null });
       const updated: SessionRecord = {
         ...current,
         task,
         state: "running",
+        phase: "awaiting-run",
         taskId: String(taskId),
         budgetTokens: input.budgetTokens ?? null,
         usdBudget: input.usdBudget ?? null,
         maxTurns: input.maxTurns ?? null,
+        // Per-run accounting (#114): `usedTokens`/`costUsd` are what the budget check reads when the
+        // run starts, so carrying the previous run's totals over failed the second warm task
+        // immediately with "token budget exhausted". `compactedUsageTokens` stays: it is a context
+        // watermark, not run accounting. Note `UsageDoc` is cumulative per conversation, so after a
+        // run these fields report the conversation total again — a residual of the shared
+        // conversation, not of this reset.
+        usedTokens: 0,
+        costUsd: 0,
+        costKnown: true,
         turns: 0,
         lastActivityAt: now,
         inFlightTools: 0,
@@ -1582,6 +1624,9 @@ export class SessionManager {
         lastError: null,
         updatedAt: now,
       };
+      // A warm run is never read-only: the same conversation is reused for a writing task next, and
+      // skipping the write lease is only safe when the task itself promised not to write.
+      if (current.readOnly === true) delete updated.readOnly;
       doc.sessions[current.key] = updated;
       return updated;
     }, BACKGROUND_CONTEXT);

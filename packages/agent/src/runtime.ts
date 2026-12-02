@@ -31,6 +31,7 @@ import {
   type BackupEntry,
   describeThinking,
   resolveThinkingLevel,
+  serialised,
   type ThinkingResolution,
   DEFAULT_SESSION_RETENTION,
   buildDeployReport,
@@ -64,6 +65,7 @@ import {
   removeFileIfExists,
   type ResolvedUserAccess,
   resolvePersonasDir,
+  roleCwd,
   resolveUserAccess,
   type RestartFlagPayload,
   type RollbackNotice,
@@ -113,6 +115,7 @@ import {
 } from "./skills.ts";
 import { buildPhoenixRegistry, describeToolPolicy } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
+import { guardedStep } from "./process-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
 import { originEntry, promptOrigin } from "./control-ui-provenance.ts";
 
@@ -261,7 +264,14 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   /** Activity bookkeeping for the session owning a conversation (#126). */
   noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
-  toolExposure(): { offered: number; deferred: number; removed: number; codemode: boolean };
+  toolExposure(): {
+    offered: number;
+    deferred: number;
+    removed: number;
+    codemode: boolean;
+    /** Every registered tool name (offered, deferred and removed), for the classification sweep. */
+    names: string[];
+  };
   toolUsage(): Promise<string | null>;
   /** `{ soft, hard }` when the loop guard fired in this process, else null. */
   loopGuardStats(): { soft: number; hard: number } | null;
@@ -857,21 +867,50 @@ export async function createPhoenixRuntime(
     return summarizeUsage(usage, inspection.tasks.length);
   };
 
-  const flushToolUsage = async (): Promise<void> => {
+  const flushPendingToolUsage = async (): Promise<void> => {
     if (toolCounters.updatedAt === 0) return;
+    // #113: the counters in memory are *deltas since the last flush*. Overwriting the doc with them
+    // erased every persisted count on restart (one `read` after a boot reset 412 to 1).
+    const pending = {
+      calls: { ...toolCounters.calls },
+      nested: { ...toolCounters.nested },
+      updatedAt: toolCounters.updatedAt,
+    };
     await harness.commit(async (tx) => {
       const doc = await tx.doc(ToolUsageDoc);
-      for (const [name, count] of Object.entries(toolCounters.calls)) {
-        doc.calls[name] = count;
+      for (const [name, count] of Object.entries(pending.calls)) {
+        doc.calls[name] = (doc.calls[name] ?? 0) + count;
       }
-      for (const [name, count] of Object.entries(toolCounters.nested)) {
-        doc.nested[name] = count;
+      for (const [name, count] of Object.entries(pending.nested)) {
+        doc.nested[name] = (doc.nested[name] ?? 0) + count;
       }
       const guardStats = loopGuard.stats();
       if (guardStats !== null) doc.guards = guardStats;
-      doc.updatedAt = toolCounters.updatedAt;
+      doc.updatedAt = pending.updatedAt;
     }, BACKGROUND_CONTEXT);
+    // Only now drop what was written: a tool call that landed during the commit stays pending, and a
+    // failed commit leaves everything pending for the next pass instead of losing it.
+    for (const [name, count] of Object.entries(pending.calls)) {
+      const left = (toolCounters.calls[name] ?? 0) - count;
+      if (left > 0) toolCounters.calls[name] = left;
+      else delete toolCounters.calls[name];
+    }
+    for (const [name, count] of Object.entries(pending.nested)) {
+      const left = (toolCounters.nested[name] ?? 0) - count;
+      if (left > 0) toolCounters.nested[name] = left;
+      else delete toolCounters.nested[name];
+    }
+    toolCounters.updatedAt =
+      Object.keys(toolCounters.calls).length + Object.keys(toolCounters.nested).length === 0
+        ? 0
+        : Date.now();
   };
+  // One flush at a time (#113 review): the 60 s pass and `close()` can overlap, and both would
+  // snapshot the same pending delta before either committed — the subtraction then removed a counter
+  // that had already been written, inflating a lifetime total whose only job is being trustworthy.
+  // The close path queues behind a running pass instead of skipping it, so nothing that landed in the
+  // meantime is dropped.
+  const flushToolUsage = serialised(flushPendingToolUsage);
 
   const writeUsageSnapshot = async (): Promise<void> => {
     try {
@@ -994,7 +1033,7 @@ export async function createPhoenixRuntime(
     const role = roleSnap?.role ?? (target.id === ROOT_CONVERSATION_ID ? "owner" : "guest");
     const userRule =
       roleSnap?.userId !== undefined ? behavior.roles.users[String(roleSnap.userId)] : undefined;
-    const convCwd = role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+    const convCwd = roleCwd(role, config);
     await target.configure(
       buildConversationAgentChange(behavior, convCwd, role, userRule?.maxTurns),
       BACKGROUND_CONTEXT,
@@ -1092,7 +1131,11 @@ export async function createPhoenixRuntime(
           }
         }
         if (normalizeShowThinking(configStore.get().telegram?.showThinking) === "final") {
-          const thinking = extractThinking(answer as { content?: readonly unknown[] } | undefined);
+          // #113: `answer` is the *entry*; its reasoning lives in `model[0]`, the assistant message.
+          // Reading `answer.content` always produced "", so `showThinking: "final"` never showed it.
+          const thinking = extractThinking(
+            answer?.model?.[0] as { content?: readonly unknown[] } | undefined,
+          );
           if (thinking !== "") {
             return `${text}${captureOffer}\n\n🧠 Reasoning\n${thinking}`;
           }
@@ -1328,7 +1371,8 @@ export async function createPhoenixRuntime(
     },
 
     async toolUsage() {
-      // Merge the durable counters with what this process has seen since the last flush.
+      // The durable doc holds the lifetime counts; the in-memory map holds what this process has
+      // seen since the last flush, so the two add up (#113).
       const stored = await harness.snapshot(ToolUsageDoc, BACKGROUND_CONTEXT);
       const merged: ToolUsageState = {
         calls: { ...stored?.calls },
@@ -1336,10 +1380,10 @@ export async function createPhoenixRuntime(
         updatedAt: 0,
       };
       for (const [name, count] of Object.entries(toolCounters.calls)) {
-        merged.calls[name] = Math.max(merged.calls[name] ?? 0, count);
+        merged.calls[name] = (merged.calls[name] ?? 0) + count;
       }
       for (const [name, count] of Object.entries(toolCounters.nested)) {
-        merged.nested[name] = Math.max(merged.nested[name] ?? 0, count);
+        merged.nested[name] = (merged.nested[name] ?? 0) + count;
       }
       const parts = [
         describeToolUsage(summarizeToolUsage(merged)),
@@ -1357,6 +1401,12 @@ export async function createPhoenixRuntime(
         deferred: exposure.deferred.length,
         removed: exposure.removed.length,
         codemode: codemodeSandbox !== undefined,
+        // Every name the registry holds, whatever the exposure policy did with it: the role gate
+        // classifies names, not exposures, so a tool removed from the model surface is still a name
+        // a conversation could reach through `codemode` (#114).
+        names: [
+          ...new Set([...exposure.offered, ...exposure.deferred, ...exposure.removed]),
+        ].toSorted(),
       };
     },
 
@@ -1441,8 +1491,7 @@ export async function createPhoenixRuntime(
         }
       }, BACKGROUND_CONTEXT);
 
-      const convCwd =
-        access.role === "owner" ? config.stagingDir : (config.workspaceDir ?? config.dataDir);
+      const convCwd = roleCwd(access.role, config);
       await conv.configure(
         buildConversationAgentChange(behavior, convCwd, access.role, access.maxTurns),
         BACKGROUND_CONTEXT,
@@ -1630,15 +1679,20 @@ export async function createPhoenixRuntime(
 
     async close() {
       stopHeartbeat();
-      await approvalManager.stop();
-      await mcpManager.close();
-      try {
-        await harness.close(BACKGROUND_CONTEXT);
-      } finally {
-        execution.close();
-      }
-      await codemodeSandbox?.close();
-      memoryManager.close();
+      // #113: the pending counters are the only record of this process's calls — flush before the
+      // harness closes, and let one failing subsystem close the others anyway.
+      await guardedStep("flushToolUsage", () => flushToolUsage());
+      await guardedStep("approvalManager.stop", () => approvalManager.stop());
+      await guardedStep("mcpManager.close", () => mcpManager.close());
+      await guardedStep("harness.close", async () => {
+        try {
+          await harness.close(BACKGROUND_CONTEXT);
+        } finally {
+          execution.close();
+        }
+      });
+      await guardedStep("codemodeSandbox.close", () => codemodeSandbox?.close());
+      await guardedStep("memoryManager.close", () => memoryManager.close());
     },
   };
 }

@@ -63,10 +63,13 @@ export {
 export {
   canonicalJson,
   DEFAULT_LOOP_GUARD,
+  DEFAULT_LOOP_GUARD_CONVERSATIONS,
   describeLoopGuard,
   hashText,
   LoopGuard,
   type LoopGuardConfig,
+  type LoopGuardCounters,
+  LoopGuardSet,
   type LoopVerdict,
   resolveLoopGuardConfig,
   toolCallSignature,
@@ -198,6 +201,7 @@ export {
   DEFAULT_SESSION_RETENTION,
   formatSessionPrunePlan,
   isActiveSessionState,
+  isDelegatedWorkerConversation,
   isTerminalSessionState,
   normalizeSessionPhase,
   normalizeSessionPhases,
@@ -217,15 +221,19 @@ export {
   WORKER_SESSION_KEY,
 } from "./sessions.ts";
 export {
+  classifyToolName,
   ConversationRoleDoc,
   evaluateToolPermission,
   getOrCreateUserConversationId,
   isWithinDir,
   type ResolvedUserAccess,
   resolveUserAccess,
+  roleCwd,
+  type ToolAccessClass,
   type ToolAccessContext,
   UserConversationsDoc,
 } from "./roles.ts";
 export * from "./control-ui.ts";
+export * from "./serialised.ts";
 export * from "./compaction.ts";
 export * from "./desktop.ts";

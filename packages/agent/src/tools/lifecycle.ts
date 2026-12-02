@@ -17,6 +17,8 @@ import {
 } from "@earendil-works/pi-durable";
 import { bool, int, num, obj, opt, str } from "@earendil-works/pi-schema";
 import {
+  isDelegatedWorkerConversation,
+  roleCwd,
   type SessionMessage,
   SessionMessagesDoc,
   type SessionRecord,
@@ -46,6 +48,29 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * Tools a delegated worker must never hold, because each one creates work that outlives it with the
+ * *owner's* authority (#114 review P1-1).
+ *
+ * `SUBAGENT_FORBIDDEN_TOOLS` removes the two deploy tools at conversation creation; these three are
+ * gated in the hook instead, because a *chat* keeps them: the gate asks "is this conversation a
+ * delegated worker" (a session `kind`), not "is this role the owner" — every worker conversation has
+ * role `owner`.
+ *
+ * - `cron_add` admits a permanent scheduled prompt into the owner conversation with the owner's tool
+ *   set; the worker is gone long before it fires.
+ * - `phoenix_queue_wakeup` queues durable work that runs *as the owner* on the next boot.
+ * - `phoenix_sync_staging` is `rmSync` + `cpSync` over the slot the owner is editing.
+ *
+ * Both promotions are provenance-stamped (`source: "cron"` / `"system"`), so this is not the
+ * owner-voiced forgery #128 closed — it is durable owner-*authority* work minted by a delegate.
+ */
+const DELEGATION_RESERVED_TOOLS: ReadonlySet<string> = new Set([
+  "cron_add",
+  "phoenix_queue_wakeup",
+  "phoenix_sync_staging",
+]);
+
 /** Where a tool commits its own session bookkeeping (see `SessionIo` in `sessions.ts`). */
 export type SessionIo = {
   commit: <T>(change: (tx: Tx) => T | Promise<T>) => Promise<T>;
@@ -66,6 +91,8 @@ export interface PhoenixSessionsApi {
     budgetTokens?: number;
     usdBudget?: number;
     maxTurns?: number;
+    /** Skips the staging write lease so several read-only workers run at once (#101). */
+    readOnly?: boolean;
   }): Promise<SessionRecord>;
   spawnWarm(input: {
     task: string;
@@ -512,7 +539,7 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
       readOnly: opt(
         bool({
           description:
-            "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing. Do not set it for tasks that edit files or request a swap.",
+            "The task never writes to the staging slot (reviews, research, lookups). Read-only sessions skip the global write lease, so they run in parallel instead of queueing, and their conversation is created without `write`/`edit`; `bash` stays, and can still write. Do not set it for tasks that edit files or request a swap.",
         }),
       ),
     }),
@@ -1004,25 +1031,42 @@ ${result.reply}`
 
           // Persona files belong to main: a subagent session may read them (section prompt)
           // but never write them, and never touch the memory store directly.
-          // Only owner-role *subagent* conversations are restricted; guests keep the
-          // role-based refusal so its message stays accurate.
+          //
+          // "Subagent" is a *session kind*, not "any conversation that is not the root" (#114): a
+          // Control UI chat and a cron job's private conversation both have role `owner` too, and the
+          // old test refused them `memory_*` with "a subagent must report back".
+          const cwd = roleCwd(role, {
+            stagingDir: options.stagingDir,
+            ...(options.workspaceDir === undefined ? {} : { workspaceDir: options.workspaceDir }),
+            dataDir: options.dataDir,
+          });
           if (role === "owner" && api.conversationId !== ROOT_CONVERSATION_ID) {
-            if (call.name.startsWith("memory_")) {
-              return {
-                block: `Memory tools are owned by the main session; a subagent must report back instead of writing memory.`,
-              };
-            }
-            if (call.name === "write" || call.name === "edit") {
-              const target =
-                rawPath === undefined
-                  ? undefined
-                  : isWithinDir(rawPath, personasDir, options.dataDir)
-                    ? rawPath
-                    : undefined;
-              if (target !== undefined) {
+            const sessions = await api.snapshot(SessionsDoc, context);
+            if (isDelegatedWorkerConversation(sessions?.sessions, api.conversationId)) {
+              if (call.name.startsWith("memory_")) {
                 return {
-                  block: `Persona files (${personasDir}) are written by the main session only. Subagents must report findings back instead.`,
+                  block: `Memory tools are owned by the main session; a subagent must report back instead of writing memory.`,
                 };
+              }
+              if (DELEGATION_RESERVED_TOOLS.has(call.name)) {
+                return {
+                  block: `\`${call.name}\` is reserved for the main session: a subagent must report back rather than create durable owner work.`,
+                };
+              }
+              if (call.name === "write" || call.name === "edit") {
+                // Resolve against the conversation's own cwd, the one it was configured with —
+                // checking relative paths against `dataDir` left the guard blind (#114).
+                const target =
+                  rawPath === undefined
+                    ? undefined
+                    : isWithinDir(rawPath, personasDir, cwd)
+                      ? rawPath
+                      : undefined;
+                if (target !== undefined) {
+                  return {
+                    block: `Persona files (${personasDir}) are written by the main session only. Subagents must report findings back instead.`,
+                  };
+                }
               }
             }
           }
@@ -1031,7 +1075,7 @@ ${result.reply}`
             role,
             toolName: call.name,
             rawPath,
-            cwd: options.stagingDir,
+            cwd,
             stagingDir: options.stagingDir,
             workspaceDir: options.workspaceDir,
             personasDir,

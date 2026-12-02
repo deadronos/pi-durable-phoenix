@@ -127,6 +127,26 @@ export function isTerminalSessionState(state: SessionState): boolean {
 }
 
 /**
+ * Is this conversation one a delegated task runs in — a spawned subagent or the warm worker (#114)?
+ *
+ * The distinction matters because *every* worker conversation has role `owner`: a subagent, a
+ * Control UI chat and a cron job's private conversation are indistinguishable by role alone. Tools
+ * that must stay with the main session (memory writes, persona edits) have to ask this question, not
+ * "is this the root conversation". `chat` is interactive by definition and is not a subagent; a cron
+ * conversation has no session row at all.
+ */
+export function isDelegatedWorkerConversation(
+  sessions: Record<string, SessionRecord> | undefined,
+  conversationId: number,
+): boolean {
+  for (const record of Object.values(sessions ?? {})) {
+    if (record.conversationId !== conversationId) continue;
+    return record.kind === "task" || record.kind === "worker";
+  }
+  return false;
+}
+
+/**
  * Enforce `phase !== null ⇒ state is busy` on one record.
  *
  * Terminal transitions used to leave the spawn-time `awaiting-run` behind, so `/agents`
