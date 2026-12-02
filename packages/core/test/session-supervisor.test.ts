@@ -7,6 +7,8 @@ import {
   formatIdleDuration,
   nudgeText,
   resolveSessionSupervisorConfig,
+  sessionIsWedged,
+  taskMayResume,
   type SessionSupervisorConfig,
 } from "../src/session-supervisor.ts";
 
@@ -191,5 +193,47 @@ describe("Session supervisor prose (#126)", () => {
     assert.match(text, /idle/);
     assert.match(text, /Report your current state/);
     assert.match(text, /reclaimed/);
+  });
+});
+
+describe("Live work and durability (#126 review P1-1, P0-1)", () => {
+  it("treats a live run as work, however silent the stream", () => {
+    // A provider stream emits no hook between its edges, so a 20-minute reasoning turn looks idle.
+    assert.deepEqual(
+      decideSupervisorAction(candidate({ liveRun: true }), T0 + 20 * MINUTE, config),
+      { kind: "none", reason: "live-run" },
+    );
+    assert.equal(
+      decideSupervisorAction(candidate({ liveRun: true }), T0 + 20 * MINUTE, config).kind,
+      "none",
+    );
+  });
+
+  it("lets a terminal or missing task be swept, and keeps anything that can still resume", () => {
+    assert.equal(taskMayResume("missing"), false, "no task can never settle the row");
+    assert.equal(taskMayResume("terminal"), false, "a settled task will not run afterRun again");
+    for (const status of ["pending", "running", "waiting", "sleeping", "completing"] as const) {
+      assert.equal(taskMayResume(status), true, `${status} can still be resumed or finalised`);
+    }
+  });
+
+  it("reports the same wedge rule to every surface, and never for main or a chat", () => {
+    const idle = { updatedAt: T0, lastActivityAt: T0, inFlightTools: 0, state: "running" };
+    assert.equal(sessionIsWedged({ ...idle, kind: "task" }, T0 + 20 * MINUTE, config), true);
+    assert.equal(sessionIsWedged({ ...idle, kind: "main" }, T0 + 20 * MINUTE, config), false);
+    assert.equal(sessionIsWedged({ ...idle, kind: "chat" }, T0 + 20 * MINUTE, config), false);
+    assert.equal(
+      sessionIsWedged({ ...idle, kind: "task", liveRun: true }, T0 + 20 * MINUTE, config),
+      false,
+      "a run in progress is not a wedge",
+    );
+    assert.equal(
+      sessionIsWedged({ ...idle, kind: "task", inFlightTools: 1 }, T0 + 20 * MINUTE, config),
+      false,
+    );
+    assert.equal(
+      sessionIsWedged({ ...idle, kind: "task", state: "done" }, T0 + 20 * MINUTE, config),
+      false,
+    );
   });
 });

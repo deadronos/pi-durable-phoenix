@@ -71,6 +71,7 @@ import {
   type SwapSuccessNotice,
   type SessionPrunePlan,
   type SessionRecord,
+  type SessionSupervisorConfig,
   SessionsDoc,
   textOf,
   thinkingOf,
@@ -197,7 +198,10 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   ): Promise<{ ok: boolean; status: string; summary?: string }>;
   listPendingApprovals(): PendingApproval[];
   getUsage(): Promise<UsageSnapshot>;
-  sessions(): Promise<SessionRecord[]>;
+  /** Session rows, each annotated with `liveRun` when a run is in progress (#126). */
+  sessions(): Promise<(SessionRecord & { liveRun?: boolean })[]>;
+  /** The supervisor policy in force, hot-reloaded (#126). */
+  supervisorConfig(): SessionSupervisorConfig;
   createChatSession(input?: ChatSessionInput): Promise<SessionRecord>;
   enqueueControlUiPrompt(request: ControlUiPromptRequest): Promise<ControlUiPromptResult>;
   spawnSubagent(input: {
@@ -219,7 +223,11 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   }): Promise<SessionRecord>;
   leaseStatus(): Promise<{ holder: string | null; expiresAt: number }>;
   breakLease(reason?: string): Promise<{ released: string | null }>;
-  steerSession(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  steerSession(
+    key: string,
+    message: string,
+    fromConversationId?: ConversationId,
+  ): Promise<{ ok: boolean; error?: string }>;
   closeSession(
     key: string,
     options?: { reason?: string },
@@ -242,6 +250,8 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   supervisorTick(nowMs?: number): Promise<{ nudged: string[]; reclaimed: string[] }>;
   /** Mark sessions left busy by a previous process as interrupted (#126 boot sweep). */
   sweepOrphanedSessions(): Promise<{ swept: string[]; reports: number }>;
+  /** Reclaim one wedged session: state, report, task abort and run abort in one pass (#126). */
+  reclaimSession(key: string, nowMs: number, reason: string): Promise<boolean>;
   /** Activity bookkeeping for the session owning a conversation (#126). */
   noteSessionActivity(conversationId: ConversationId, delta?: 0 | 1 | -1): Promise<void>;
   thinking(): ThinkingResolution;
@@ -1165,8 +1175,18 @@ export async function createPhoenixRuntime(
 
     getUsage,
 
-    sessions() {
-      return sessionManager.list();
+    async sessions() {
+      // `liveRun` is the evidence the record cannot carry on its own (#126): a session whose stream
+      // is live is working even though no hook has fired for minutes.
+      const [records, live] = await Promise.all([
+        sessionManager.list(),
+        sessionManager.liveSessions(),
+      ]);
+      return records.map((record) => ({ ...record, liveRun: live.has(record.key) }));
+    },
+
+    supervisorConfig() {
+      return sessionManager.supervisorSettings();
     },
 
     createChatSession(input) {
@@ -1248,8 +1268,8 @@ export async function createPhoenixRuntime(
       return sessionManager.breakLease(reason);
     },
 
-    steerSession(key, message) {
-      return sessionManager.steer(key, message);
+    steerSession(key, message, fromConversationId) {
+      return sessionManager.steer(key, message, fromConversationId);
     },
 
     closeSession(key, closeOptions) {
@@ -1274,6 +1294,10 @@ export async function createPhoenixRuntime(
 
     sweepOrphanedSessions() {
       return sessionManager.sweepOrphanedSessions();
+    },
+
+    reclaimSession(key, nowMs, reason) {
+      return sessionManager.reclaimSession(key, nowMs, reason);
     },
 
     noteSessionActivity(conversationId, delta) {

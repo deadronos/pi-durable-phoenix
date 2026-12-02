@@ -3,6 +3,7 @@ import {
   sessionActivityAt,
   sessionInFlightTools,
   type SessionRecord,
+  type SessionState,
 } from "./sessions.ts";
 
 /**
@@ -72,6 +73,7 @@ export type SupervisorInaction =
   | "not-running"
   | "interactive"
   | "in-flight-tool"
+  | "live-run"
   | "active"
   | "nudged-recently"
   | "nudges-exhausted";
@@ -96,14 +98,27 @@ export function describeWedge(idleMs: number): string {
 }
 
 /**
+ * A row's own fields plus evidence the caller had to look up (#126).
+ *
+ * `liveRun` is the one signal the record cannot carry on its own: a provider stream, a retry backoff
+ * or a deferred poll emits no hook between `beforeRequest` and `afterResponse`, so a run that is
+ * *working* looks exactly like a run that is gone for its whole duration. The caller therefore
+ * inspects the harness and says whether a run is placed in this session's conversation.
+ */
+export type SupervisorCandidate = Pick<
+  SessionRecord,
+  "kind" | "state" | "lastActivityAt" | "updatedAt" | "inFlightTools" | "nudges" | "lastNudgedAt"
+> & {
+  /** A run is in progress: a placed submission, or this session's durable task invocation runs now. */
+  liveRun?: boolean | undefined;
+};
+
+/**
  * What the supervisor should do with one session, at `nowMs`. Pure: no store access, no clock, so
  * tests drive it with a fake clock and an injected `inFlightTools` value.
  */
 export function decideSupervisorAction(
-  record: Pick<
-    SessionRecord,
-    "kind" | "state" | "lastActivityAt" | "updatedAt" | "inFlightTools" | "nudges" | "lastNudgedAt"
-  >,
+  record: SupervisorCandidate,
   nowMs: number,
   config: SessionSupervisorConfig = DEFAULT_SESSION_SUPERVISOR,
 ): SupervisorAction {
@@ -120,6 +135,10 @@ export function decideSupervisorAction(
   }
   // The one rule that must never be softened: a tool in flight is work, however long it runs.
   if (sessionInFlightTools(record) > 0) return { kind: "none", reason: "in-flight-tool" };
+  // The second: a live run is work, however quiet it is. `noteActivity` only fires at a stream's
+  // edges, so a 20-minute reasoning stream would otherwise look idle for its whole length and be
+  // reclaimed *while it works* (#126 review P1-1).
+  if (record.liveRun === true) return { kind: "none", reason: "live-run" };
 
   const idleMs = Math.max(0, nowMs - sessionActivityAt(record));
   if (idleMs < config.idleNudgeMs) return { kind: "none", reason: "active" };
@@ -138,6 +157,63 @@ export function decideSupervisorAction(
   }
   return { kind: "nudge", idleMs, idleMinutes };
 }
+
+/**
+ * The fields the wedge badge reads, loosened so the Telegram payload (which carries `kind: string`)
+ * can use the same predicate as the record-driven surfaces.
+ */
+export type WedgeView = {
+  kind: string;
+  state: string;
+  lastActivityAt?: number | undefined;
+  updatedAt: number;
+  inFlightTools?: number | undefined;
+  liveRun?: boolean | undefined;
+};
+
+/**
+ * Is this session wedged *now*, by the same rule the supervisor reclaims on? One predicate, so the
+ * dashboard badge, `/agents` and the reclaim cannot disagree — and `main`/`chat` rows are never
+ * reported wedged, because the supervisor never reclaims them (#126 review P2: a `steer` sets any
+ * row `running`, and nothing settles `main`, so a wall-clock badge left the owner-facing surface
+ * permanently wrong).
+ */
+export function sessionIsWedged(
+  record: WedgeView,
+  nowMs: number,
+  config: SessionSupervisorConfig = DEFAULT_SESSION_SUPERVISOR,
+): boolean {
+  if (record.state !== "running" || !isActiveSessionState(record.state as SessionState)) {
+    return false;
+  }
+  if (record.kind === "main" || record.kind === "chat") return false;
+  if (sessionInFlightTools(record) > 0) return false;
+  if (record.liveRun === true) return false;
+  return Math.max(0, nowMs - sessionActivityAt(record)) >= config.idleReclaimMs;
+}
+
+/**
+ * May this durable task still make progress after a restart?
+ *
+ * A pi-durable task is durable: `resume()` continues a run the last process left unfinished, and a
+ * parked task wakes on its saved signal. So "no driver is attached right now" is **not** evidence
+ * that a row is orphaned — that is the whole bug the boot sweep had (#126 review P0-1). Anything
+ * short of `terminal` can still be resumed or finalised; only `missing` and `terminal` are proof
+ * that nothing will ever settle the row again.
+ */
+export function taskMayResume(status: DurableTaskStatus): boolean {
+  return status !== "missing" && status !== "terminal";
+}
+
+/** `missing` covers a row written before #126 with no task, and a task id that no longer exists. */
+export type DurableTaskStatus =
+  | "missing"
+  | "pending"
+  | "running"
+  | "waiting"
+  | "sleeping"
+  | "completing"
+  | "terminal";
 
 /** What the nudge says. It must be answerable by a session that is parked at the turn boundary. */
 export function nudgeText(idleMs: number): string {

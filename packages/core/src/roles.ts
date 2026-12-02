@@ -123,6 +123,8 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
     (toolName.startsWith("phoenix_") ||
       toolName.startsWith("cron_") ||
       toolName.startsWith("subagent_") ||
+      // Talking to another session is delegation: a guest must not address one (#128 review P2-8).
+      toolName.startsWith("session_") ||
       toolName.startsWith("memory_") ||
       // A guest who can drive the shared desktop can read the owner's persisted browser session.
       toolName.startsWith("desktop_") ||

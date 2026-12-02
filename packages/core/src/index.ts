@@ -8,9 +8,12 @@ export {
   MAX_MESSAGE_CHARS,
   MAX_MESSAGE_HOPS,
   MAX_MESSAGES_PER_SESSION,
+  MAX_MESSAGES_PER_WINDOW,
   MAX_MESSAGE_TOKENS_PER_SESSION,
   MAX_REPLY_WAIT_MS,
+  MESSAGE_WINDOW_MS,
   resolveMessageTarget,
+  sentSince,
   type MessageGateInput,
   type MessageGateVerdict,
   type SessionMessage,
@@ -23,9 +26,14 @@ export {
   formatIdleDuration,
   nudgeText,
   resolveSessionSupervisorConfig,
+  sessionIsWedged,
+  taskMayResume,
+  type DurableTaskStatus,
   type SessionSupervisorConfig,
   type SessionSupervisorConfigInput,
   type SupervisorAction,
+  type SupervisorCandidate,
+  type WedgeView,
   type SupervisorInaction,
 } from "./session-supervisor.ts";
 export {
@@ -43,6 +51,7 @@ export {
 } from "./untrusted.ts";
 export {
   formatOriginMarker,
+  neutralizeOriginMarkers,
   normalizeProvenance,
   provenanceSource,
   stripOriginMarker,

@@ -79,7 +79,11 @@ export interface PhoenixSessionsApi {
     plan: { archive: string[]; delete: string[]; protected: string[] };
     applied: boolean;
   }>;
-  steer(key: string, message: string): Promise<{ ok: boolean; error?: string }>;
+  steer(
+    key: string,
+    message: string,
+    fromConversationId?: ConversationId,
+  ): Promise<{ ok: boolean; error?: string }>;
   /** Send a durable message from the caller's session to another (#128). */
   sendMessage(
     input: {
@@ -574,16 +578,18 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const subagentSteer = defineTool({
     name: "subagent_steer",
     description:
-      "Send a steering message into a running subagent session (whenBusy: steer). Fails if the session is not running or is unknown.",
+      "Correct a running subagent session (whenBusy: steer). Fails if the session is idle, unknown or not addressable from here; use session_send to leave a message for an idle session instead. A steering message from a child arrives attributed to that child, never as owner input.",
     parameters: obj({
       key: str({ description: "Session key, e.g. agent:main:subagent-worker." }),
       message: str({ description: "What the subagent should do differently." }),
     }),
-    execute: async (args) => {
+    execute: async (args, api) => {
       if (sessionsApi === undefined) {
         return { output: [{ type: "text", text: "Sessions are not available in this build." }] };
       }
-      const result = await sessionsApi.steer(args.key.trim(), args.message);
+      // The caller's conversation decides the provenance (#128 review P0): a child may steer a
+      // sibling, but its words arrive as a subagent message, never as an unmarked owner turn.
+      const result = await sessionsApi.steer(args.key.trim(), args.message, api.conversationId);
       return {
         output: [
           {
@@ -601,10 +607,11 @@ export function createPhoenixExtension(options: PhoenixExtensionOptions) {
   const sessionSend = defineTool({
     name: "session_send",
     description:
-      'Send a durable message to another session from inside a run: "parent", "main", or a sibling session key. Delivered as an admission into the target conversation and stamped as a subagent message, so it can never appear as owner input. Hop-limited (3), budgeted (20 messages), bounded (4000 chars). replyWithinMs waits at most 60 s and returns "no reply yet" instead of blocking.',
+      'Send a durable message to another session from inside a run: "parent", "main", or a sibling (same parent) session key. Delivered as an admission into the target conversation, stamped as a subagent message and fenced as untrusted text, so it can never appear as owner input. Rate-limited (3 per minute), hop-limited (3), budgeted (20 messages), bounded (4000 chars). replyWithinMs waits at most 60 s and returns "no reply yet" instead of blocking.',
     parameters: obj({
       to: str({
-        description: '"parent", "main", or a session key from phoenix_sessions (a sibling).',
+        description:
+          '"parent", "main", or a sibling session key (same parent) from phoenix_sessions.',
       }),
       message: str({ description: "What to say. Max 4000 chars; put long content in a file." }),
       replyWithinMs: opt(
@@ -665,7 +672,9 @@ ${result.reply}`
         }),
       ),
     }),
-    replay: "safe",
+    // Not replay-safe: it marks messages read, and a rerun after a crash would find them already
+    // read and return nothing — losing the content the first attempt never reported (#128 review P2-3).
+    replay: "unsafe",
     execute: async (args, api, context) => {
       if (sessionsApi === undefined) {
         return { output: [{ type: "text", text: "Sessions are not available in this build." }] };

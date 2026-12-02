@@ -30,7 +30,9 @@ export const UNTRUSTED_END = "[untrusted content end]";
 export const DEFAULT_UNTRUSTED_POLICY: UntrustedPolicy = {
   enabled: true,
   // Tools that fetch or execute outside content. Ours (web_*, desktop_*) plus MCP and browser bridges.
-  tools: ["web_*", "fetch*", "browser_*", "mcp_*", "desktop_*"],
+  // `session_*` is on the list because it moves text between conversations: without it, a fenced page
+  // could be copied verbatim into `main` by a child and arrive unfenced (#128 review P1-1).
+  tools: ["web_*", "fetch*", "browser_*", "mcp_*", "desktop_*", "session_inbox", "session_send"],
   // `bash` is fenced only when the command reaches the network; local greps must stay clean.
   bashPatterns: [
     "\\bcurl\\b",

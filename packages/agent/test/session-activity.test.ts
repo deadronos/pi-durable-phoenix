@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -117,6 +118,44 @@ describe("Session activity signal (#126)", () => {
       const afterMessage = (await runtime.sessions()).find((row) => row.key === MAIN_SESSION_KEY);
       assert.equal(afterMessage?.inFlightTools, 0);
     }, "session-activity");
+  });
+
+  it("observes the counter at 1 while a tool is really running", async () => {
+    // The previous version of this test only checked 0 at the end, which is also true when
+    // `beforeTool` never fired (#126 review: "test teeth"). Block the tool on a FIFO instead of
+    // sleeping, so the mid-run value is observable deterministically.
+    const gateDir = mkdtempSync(join(tmpdir(), "phoenix-activity-gate-"));
+    const fifo = join(gateDir, "gate");
+    execFileSync("mkfifo", [fifo]);
+    try {
+      await withRuntime(async (runtime, faux) => {
+        faux.setResponses([
+          fauxAssistantMessage(fauxToolCall("bash", { command: `cat '${fifo}'` }), {
+            stopReason: "toolUse",
+          }),
+          fauxAssistantMessage("worker done"),
+          fauxAssistantMessage("main acknowledged"),
+        ]);
+        const spawned = await runtime.spawnSubagent({ task: "Wait on the gate" });
+        const observed = await waitFor(async () => {
+          const current = (await runtime.sessions()).find((row) => row.key === spawned.key);
+          return current?.inFlightTools === 1;
+        });
+        assert.ok(observed, "a started tool must be visible as in flight, not only as 0 later");
+        writeFileSync(fifo, "go\n");
+        const settled = await waitFor(async () => {
+          const current = (await runtime.sessions()).find((row) => row.key === spawned.key);
+          return current?.state === "done" || current?.state === "failed";
+        });
+        assert.ok(settled);
+        assert.equal(
+          (await runtime.sessions()).find((row) => row.key === spawned.key)?.inFlightTools,
+          0,
+        );
+      }, "session-activity-midflight");
+    } finally {
+      rmSync(gateDir, { recursive: true, force: true });
+    }
   });
 
   it("counts a real tool round and returns the counter to zero", async () => {
