@@ -68,3 +68,5 @@ Lock in stricter tooling/docs checks and pay down structural debt once active bu
 - [ ] **#122** — `refactor(modularity)`: extract Watchdog Control UI JS/CSS into typechecked/linted assets, deduplicate Chat/Sessions control client, split `runtime.ts`, `telegram.ts`, `sessions.ts`, and `tools/lifecycle.ts`.
 
 **Execution note:** Land `#123` first so strict lint/TS checks protect the `#122` refactor.
+
+**Status:** `#123` ✅ merged — PR #146, merge `53b5dcf`, 587 tests, `pnpm check` now **0 warnings / 0 errors** and `learnings/` consolidated 14 → 0. The review round's P2s were fixed rather than deferred, including the one that mattered: the dashboard's config PUT accepted values the agent's schema rejects, so the editor could store a file the agent then discarded **wholesale**. `#122` is being sliced: Control UI assets first (watchdog-only), then the god-file splits (one file per PR, not one PR).
