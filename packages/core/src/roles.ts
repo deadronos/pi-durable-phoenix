@@ -1,4 +1,5 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import {
   type ConversationId,
@@ -68,13 +69,67 @@ export function resolveUserAccess(
   };
 }
 
+/**
+ * What the filesystem will actually open, not what the string says.
+ *
+ * `realpathSync` resolves every symlink on the path, but only for a path that exists — and the target
+ * of a `write` usually does not. So the longest existing prefix is canonicalised and the rest is
+ * appended lexically: a path that does not exist yet cannot itself be a symlink, while a symlinked
+ * *directory* above it (`workspace/link -> /etc`) is resolved and therefore caught.
+ *
+ * Returns `undefined` when the prefix cannot be resolved for any reason other than "not there yet"
+ * (a symlink loop, a permission error on a parent): such a path is treated as outside.
+ */
+function canonicalPath(target: string): string | undefined {
+  let current = target;
+  const tail: string[] = [];
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return tail.length === 0 ? real : resolve(real, ...tail.toReversed());
+    } catch (error) {
+      const code = (error as { code?: unknown }).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+      const parent = dirname(current);
+      if (parent === current) return tail.length === 0 ? current : undefined;
+      tail.push(basename(current));
+      current = parent;
+    }
+  }
+}
+
+/**
+ * Is `targetPath` inside `rootDir` **after resolving symlinks** (#114)?
+ *
+ * The check used to be purely lexical, so a symlink inside an allowed directory pointed anywhere:
+ * `workspace/notes -> /etc` passed the `trusted` read scope and the `owner` write guard for
+ * `workspace/notes/passwd`. Both sides are canonicalised now.
+ */
 export function isWithinDir(targetPath: string, rootDir: string, baseDir?: string): boolean {
   const resolvedRoot = resolve(rootDir);
   const resolvedTarget = isAbsolute(targetPath)
     ? resolve(targetPath)
     : resolve(baseDir ?? resolvedRoot, targetPath);
-  const rel = relative(resolvedRoot, resolvedTarget);
+  const realRoot = canonicalPath(resolvedRoot);
+  const realTarget = canonicalPath(resolvedTarget);
+  if (realRoot === undefined || realTarget === undefined) return false;
+  const rel = relative(realRoot, realTarget);
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Where a conversation of this role runs.
+ *
+ * One definition, used both when the conversation is configured (`runtime.prepareConversation`) and
+ * when a tool path is resolved against it: a relative path means "relative to the cwd the model is
+ * told about", and a second, separately-derived base is how the persona guard came to check paths
+ * against `dataDir` while the subagent's cwd was the staging slot (#114).
+ */
+export function roleCwd(
+  role: UserRole,
+  dirs: { stagingDir: string; workspaceDir?: string; dataDir: string },
+): string {
+  return role === "owner" ? dirs.stagingDir : (dirs.workspaceDir ?? dirs.dataDir);
 }
 
 export interface ToolAccessContext {
@@ -90,6 +145,29 @@ export interface ToolAccessContext {
   allowedDataFiles: readonly string[];
   behavior: PhoenixBehaviorConfig;
 }
+
+/**
+ * Tools a non-owner role may still reach, beyond the Phoenix prefixes handled above.
+ *
+ * This is an allowlist, deliberately: everything else — MCP server tools (`mcp__*`), plugin and
+ * hot-zone tools, anything a future extension registers — is owner-only. Before #114 the rule was
+ * the other way round ("not a known Phoenix tool → allowed if custom tools are on"), so a guest
+ * could call an MCP server the owner had never reviewed.
+ */
+const NON_OWNER_TOOLS: ReadonlySet<string> = new Set([
+  // Built-ins: the role blocks below scope them (and keep their own, more precise messages).
+  "read",
+  "write",
+  "edit",
+  "bash",
+  // Read-only discovery and chat helpers.
+  "codemode",
+  "tool_search",
+  "current_time",
+  "skill_list",
+  "skill_search",
+  "skill_show",
+]);
 
 export function evaluateToolPermission(ctx: ToolAccessContext): string | undefined {
   const { role, toolName, behavior } = ctx;
@@ -132,6 +210,12 @@ export function evaluateToolPermission(ctx: ToolAccessContext): string | undefin
       toolName === "skill_drafts") &&
     role !== "owner"
   ) {
+    return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
+  }
+
+  // Everything that is not an allowlisted non-owner tool is owner-only: MCP (`mcp__*`), plugin and
+  // hot-zone tools, and any extension that registers under a name this file does not know (#114).
+  if (role !== "owner" && !NON_OWNER_TOOLS.has(toolName)) {
     return `Tool \`${toolName}\` requires role "owner" (current role: "${role}").`;
   }
 
