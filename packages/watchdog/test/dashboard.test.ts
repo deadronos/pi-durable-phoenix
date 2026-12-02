@@ -48,6 +48,8 @@ process.on("SIGTERM", () => {
   );
 }
 
+const number = (value: string | undefined): number => Number(value?.replaceAll("_", ""));
+
 describe("Watchdog Dashboard HTTP & SSE API", () => {
   it("serves HTML UI, /healthz, /api/status, SSE stream, and manual swap action", async () => {
     const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-dash-test-"));
@@ -91,9 +93,14 @@ describe("Watchdog Dashboard HTTP & SSE API", () => {
       // 3. /api/status
       const statusRes = await fetch(`${baseUrl}/api/status`);
       assert.equal(statusRes.status, 200);
-      const snapshot = (await statusRes.json()) as WatchdogSnapshot;
+      const snapshot = (await statusRes.json()) as WatchdogSnapshot & {
+        sse?: { clients: number; droppedEvents: number };
+      };
       assert.equal(snapshot.deployState.activeSlot, "blue");
       assert.equal(snapshot.process.healthy, true);
+      // #139 review: the SSE drop counter has a reader, so "this client was behind" is observable.
+      assert.equal(snapshot.sse?.clients, 0);
+      assert.equal(snapshot.sse?.droppedEvents, 0);
 
       // 4. SSE /api/events sends initial status event
       const abort = new AbortController();
@@ -752,22 +759,20 @@ function rawGet(
   port: number,
   path: string,
   headers: Record<string, string>,
+  method: "GET" | "HEAD" = "GET",
 ): Promise<{ status: number; headers: IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
-    const req = request(
-      { host: "127.0.0.1", port, path, method: "GET", headers, agent: false },
-      (res) => {
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            headers: res.headers,
-            body: Buffer.concat(chunks),
-          }),
-        );
-      },
-    );
+    const req = request({ host: "127.0.0.1", port, path, method, headers, agent: false }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () =>
+        resolve({
+          status: res.statusCode ?? 0,
+          headers: res.headers,
+          body: Buffer.concat(chunks),
+        }),
+      );
+    });
     req.on("error", reject);
     req.end();
   });
@@ -787,7 +792,8 @@ describe("Dashboard shell compression and caching (#118)", () => {
       assert.equal(identity.headers.vary, "Accept-Encoding");
       assert.equal(identity.headers["cache-control"], "no-cache");
       assert.equal(Number(identity.headers["content-length"]), identity.body.length);
-      assert.equal(identity.headers.etag?.startsWith('"'), true);
+      // A weak validator: identity and gzip share one, because they are one representation.
+      assert.equal(identity.headers.etag?.startsWith('W/"'), true);
 
       const compressed = await rawGet(port, "/", { "accept-encoding": "gzip, deflate, br" });
       assert.equal(compressed.status, 200);
@@ -814,6 +820,22 @@ describe("Dashboard shell compression and caching (#118)", () => {
       const refused = await rawGet(port, "/", { "accept-encoding": "gzip;q=0" });
       assert.equal(refused.status, 200);
       assert.equal(refused.headers["content-encoding"], undefined);
+
+      // `If-None-Match: *` means "any current representation" and must revalidate, not re-download.
+      const anyMatch = await rawGet(port, "/", { "if-none-match": "*" });
+      assert.equal(anyMatch.status, 304);
+      // A weak client copy revalidates against the weak server validator.
+      const weakCopy = await rawGet(port, "/", {
+        "if-none-match": `W/${identity.headers.etag?.replace(/^W\//, "")}`,
+      });
+      assert.equal(weakCopy.status, 304, "weak and weak-but-differently-written compare equal");
+
+      // `HEAD /` is the same route without a body (#139 review: it used to fall through to the 404).
+      const head = await rawGet(port, "/", {}, "HEAD");
+      assert.equal(head.status, 200);
+      assert.equal(head.body.length, 0);
+      assert.equal(head.headers.etag, identity.headers.etag);
+      assert.equal(head.headers["content-length"], identity.headers["content-length"]);
     } finally {
       await dashboard.stop();
       await supervisor.stop();
@@ -829,7 +851,7 @@ describe("Control proxy stream timeout (#118)", () => {
       new URL("../../agent/src/control-ui-adapter.ts", import.meta.url),
       "utf8",
     );
-    const number = (value: string | undefined): number => Number(value?.replaceAll("_", ""));
+
     const agentHeartbeat = number(/const EVENT_HEARTBEAT_MS = ([\d_]+);/.exec(adapter)?.[1]);
     const assumedHeartbeat = number(/const AGENT_HEARTBEAT_MS = ([\d_]+);/.exec(proxy)?.[1]);
     const multiplier = number(

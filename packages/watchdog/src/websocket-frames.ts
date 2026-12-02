@@ -25,6 +25,15 @@ function isControlOpcode(opcode: number): boolean {
   return (opcode & 0x8) !== 0;
 }
 
+function isValidUtf8(payload: Buffer): boolean {
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isDataOpcode(opcode: number): boolean {
   return opcode === OPCODE_TEXT || opcode === OPCODE_BINARY || opcode === OPCODE_CONTINUATION;
 }
@@ -140,16 +149,20 @@ export function createFrameParser(
       if (rsv !== 0) return false;
       if (requireMask && !masked) return false;
 
+      // RFC 6455 §5.2: the shortest length form must be used. A 3-byte payload in the 16-bit form is
+      // malformed, and accepting it makes the parser disagree with anything strict on the other side.
       if (length === 126) {
         if (available < headerLength + 2) return true;
         length = (peek(4) as Buffer).readUInt16BE(2);
         headerLength += 2;
+        if (length < 126) return false;
       } else if (length === 127) {
         if (available < headerLength + 8) return true;
         const big = (peek(10) as Buffer).readBigUInt64BE(2);
         if (big > MAX_FRAME_BYTES) return false;
         length = Number(big);
         headerLength += 8;
+        if (length < 65_536) return false;
       }
 
       // RFC 6455 §5.5: control frames are at most 125 bytes and may never be fragmented. Rejecting
@@ -188,6 +201,10 @@ export function createFrameParser(
         continue;
       }
       if (opcode === OPCODE_PONG) continue;
+      // A complete text frame must be valid UTF-8 (RFC 6455 §8.1). Only the unfragmented case can be
+      // checked without reassembly — a codepoint may span a fragment boundary — and noVNC only ever
+      // sends binary, so this costs nothing on the real path.
+      if (opcode === OPCODE_TEXT && fin && !isValidUtf8(payload)) return false;
       // Continuation frames are treated as data: RFB is a byte stream, so `fin` does not matter.
       if (payload.length > 0) handlers.onData(payload);
     }

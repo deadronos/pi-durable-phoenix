@@ -6,9 +6,6 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  renameSync,
-  statSync,
-  writeFileSync,
 } from "node:fs";
 import { basename, join } from "node:path";
 // `core/src/backups.ts` imports node builtins only, so the supervisor can use the *same* backup
@@ -44,10 +41,12 @@ export interface WatchdogBackupEntry {
 /** Only single-file names may be downloaded; sets are downloaded per file, by name. */
 const SAFE_BACKUP_NAME = /^[a-zA-Z0-9._-]+\.sqlite$/;
 
-/** The audit log is append-only and never rotated by anyone else, so it grows forever (#118). */
-const AUDIT_MAX_BYTES = 1024 * 1024;
-/** Keep this much of the newest history when the file is compacted (newest last, line aligned). */
-const AUDIT_KEEP_BYTES = 256 * 1024;
+/**
+ * The audit log is append-only and shared with the agent process, which appends to the same file
+ * (`packages/agent/src/runtime.ts`). Reads are bounded instead of rewriting the file: a rewrite has
+ * to race a concurrent appender, and losing that race loses a real audit event (#139 review — the
+ * compaction pass this used to do was reverted for exactly that reason).
+ */
 /** Reads only need the newest events; the dashboard shows 50 and never anything older than this. */
 const AUDIT_READ_TAIL_BYTES = 256 * 1024;
 
@@ -64,7 +63,6 @@ export function appendWatchdogAudit(dataDir: string, event: WatchdogAuditEvent):
     mkdirSync(dataDir, { recursive: true });
     const path = getAuditLogPath(dataDir);
     appendFileSync(path, `${JSON.stringify(event)}\n`, "utf8");
-    compactAuditLogIfNeeded(path);
   } catch {
     // Audit logging must never crash the watchdog supervisor
   }
@@ -99,23 +97,6 @@ function readTailLines(path: string, maxBytes: number): string[] {
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
-}
-
-/**
- * Bound the audit file by bytes, newest last (#118). A rewrite is atomic (temp file + rename), so a
- * reader never sees a half-written log.
- *
- * The agent appends to this same file (`packages/agent/src/runtime.ts`), which opens with `O_APPEND`
- * per write. An event appended in the few milliseconds between our read and the rename is lost; the
- * threshold is 1 MiB (~4 000 events), so this runs rarely and the trade-off is one lost line at most.
- */
-function compactAuditLogIfNeeded(path: string): void {
-  if (statSync(path).size <= AUDIT_MAX_BYTES) return;
-  const kept = readTailLines(path, AUDIT_KEEP_BYTES);
-  if (kept.length === 0) return;
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, `${kept.join("\n")}\n`, "utf8");
-  renameSync(temp, path);
 }
 
 /**

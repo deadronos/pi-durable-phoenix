@@ -73,15 +73,26 @@ export function createSseWriter(res: ServerResponse, options: SseWriterOptions =
     pump();
   }
 
-  res.on("drain", () => {
+  const onDrain = (): void => {
     congested = false;
     pump();
-  });
+  };
+  /** The response is gone: drop what it never received, count it, and stop listening to it. */
   const stop = (): void => {
+    if (closed) return;
     closed = true;
+    // Count the final flush too, or the only "this client was behind" signal under-reports exactly
+    // when the client gives up (#139 review).
+    droppedEvents += queue.length + (pendingStatus === undefined ? 0 : 1);
     queue.length = 0;
     pendingStatus = undefined;
+    // A dead response emits nothing else, but this file is a general helper: a caller that keeps the
+    // writer (or reuses the response) must not accumulate three handlers per client.
+    res.off("drain", onDrain);
+    res.off("close", stop);
+    res.off("error", stop);
   };
+  res.on("drain", onDrain);
   res.on("close", stop);
   res.on("error", stop);
 

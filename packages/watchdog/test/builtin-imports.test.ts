@@ -26,10 +26,7 @@ const watchdogSrc = join(packagesDir, "watchdog", "src");
 const coreSrc = join(packagesDir, "core", "src");
 
 /** Core modules the watchdog may import. Both are checked against the same rule below. */
-const ALLOWED_CORE_MODULES = new Set([
-  join(coreSrc, "backups.ts"),
-  join(coreSrc, "control-ui.ts"),
-]);
+const ALLOWED_CORE_MODULES = new Set([join(coreSrc, "backups.ts"), join(coreSrc, "control-ui.ts")]);
 
 type ImportRef = { specifier: string; typeOnly: boolean; line: number };
 
@@ -97,9 +94,7 @@ describe("watchdog imports stay builtin-only (#139 review)", () => {
           if (target.startsWith(watchdogSrc + sep)) continue;
           if (ALLOWED_CORE_MODULES.has(target)) continue;
           offenders.push(
-            `${label(file)}:${ref.line} imports ${ref.specifier} — only ${[
-              ...ALLOWED_CORE_MODULES,
-            ]
+            `${label(file)}:${ref.line} imports ${ref.specifier} — only ${[...ALLOWED_CORE_MODULES]
               .map(label)
               .join(", ")} may be imported from outside packages/watchdog/src`,
           );

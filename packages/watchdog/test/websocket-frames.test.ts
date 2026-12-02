@@ -15,6 +15,7 @@ import {
   OPCODE_BINARY,
   OPCODE_CLOSE,
   OPCODE_PING,
+  OPCODE_TEXT,
 } from "../src/websocket-frames.ts";
 
 /** Clears the FIN bit of an encoded frame: the RFC 6455 §5.5 violation under test. */
@@ -22,6 +23,19 @@ function clearFin(frame: Buffer): Buffer {
   const copy = Buffer.from(frame);
   copy[0] = (copy[0] as number) & 0x7f;
   return copy;
+}
+
+/** Re-writes a masked frame's length field into the 16-bit or 64-bit form (RFC 6455 §5.2 violation). */
+function withWideLength(frame: Buffer, form: 126 | 127): Buffer {
+  const headerLength = form === 126 ? 2 : 8;
+  const lengthField = Buffer.alloc(headerLength);
+  if (form === 126) lengthField.writeUInt16BE(frame.length - 6, 0);
+  else lengthField.writeBigUInt64BE(BigInt(frame.length - 6), 0);
+  return Buffer.concat([
+    Buffer.from([frame[0] as number, (frame[1] as number) | form]),
+    lengthField,
+    frame.subarray(2),
+  ]);
 }
 
 /** Parses one frame in isolation and reports the handler calls it caused. */
@@ -190,6 +204,42 @@ describe("WebSocket framing (#89 regression)", () => {
         events: ["pong"],
       },
     );
+  });
+});
+
+describe("WebSocket frame strictness (#139 review)", () => {
+  it("rejects a non-minimal length encoding", () => {
+    // A 3-byte payload written in the 16-bit form: legal bytes, illegal framing.
+    const small = encodeMaskedFrame(OPCODE_BINARY, Buffer.from("abc"));
+    assert.deepEqual(parseControlFrame(withWideLength(small, 126)), { usable: false, events: [] });
+    // The 64-bit form for a payload that fits in 16 bits is the same violation.
+    const medium = encodeMaskedFrame(OPCODE_BINARY, Buffer.alloc(1_000));
+    assert.deepEqual(parseControlFrame(withWideLength(medium, 127)), { usable: false, events: [] });
+    // The minimal forms are still accepted: 200 bytes really does need the 16-bit form.
+    const legal = encodeMaskedFrame(OPCODE_BINARY, Buffer.alloc(200));
+    assert.deepEqual(parseControlFrame(withWideLength(legal, 126)), {
+      usable: true,
+      events: ["data"],
+    });
+  });
+
+  it("validates UTF-8 in a complete text frame only", () => {
+    const invalid = Buffer.from([0xff, 0xfe, 0x61]);
+    assert.deepEqual(parseControlFrame(encodeMaskedFrame(OPCODE_TEXT, invalid)), {
+      usable: false,
+      events: [],
+    });
+    // A codepoint may span a fragment boundary, so a fragmented text frame is not validated —
+    // documented, and unreachable from noVNC (binary only).
+    assert.deepEqual(parseControlFrame(clearFin(encodeMaskedFrame(OPCODE_TEXT, invalid))), {
+      usable: true,
+      events: ["data"],
+    });
+    const valid = Buffer.from("Grüße", "utf8");
+    assert.deepEqual(parseControlFrame(encodeMaskedFrame(OPCODE_TEXT, valid)), {
+      usable: true,
+      events: ["data"],
+    });
   });
 });
 

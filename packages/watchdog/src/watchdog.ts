@@ -375,10 +375,11 @@ export class WatchdogSupervisor {
   private readLastCrashLog(): string | null {
     try {
       const stat = statSync(this.paths.lastCrashLogPath);
-      // A 2 ms tolerance, not an exact compare: a writer that *restores* a timestamp (`utimes`, a
-      // backup restore, some copy tools) loses the sub-millisecond fraction, and a strict compare
-      // would then re-read on every snapshot. The only case this can miss is a rewrite of identical
-      // length inside 2 ms, which a crash log never does.
+      // A 2 ms tolerance, not an exact compare. `fs` timestamps are float milliseconds, so a value
+      // that came back through a `Date` (a restore, a copy tool, a test) is truncated to whole
+      // milliseconds and compares as "different" against a native `mtimeMs` that carries a fraction.
+      // The cost of the tolerance is a 2 ms wider window in which a same-size rewrite is served
+      // stale — no real crash log write does that, and the alternative is a disk read per snapshot.
       const cached = this.crashLogCache;
       if (
         cached !== undefined &&

@@ -20,7 +20,8 @@ import {
   saveOpenCodeAuth,
   startOpenCodeAuthCli,
 } from "./opencode-auth.ts";
-import { createSseWriter } from "./sse-writer.ts";
+import { acceptsGzip, etagMatches } from "./http-cache.ts";
+import { createSseWriter, type SseWriter } from "./sse-writer.ts";
 import { readJsonIfExists, writeJsonAtomic } from "./state.ts";
 import type { WatchdogEvent, WatchdogSupervisor } from "./watchdog.ts";
 
@@ -216,29 +217,6 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-/** `if-none-match` may carry a list and weak validators; we issue a strong one. */
-function etagMatches(header: string | undefined, etag: string): boolean {
-  if (header === undefined) return false;
-  return header
-    .split(",")
-    .map((value) => value.trim().replace(/^W\//, ""))
-    .includes(etag);
-}
-
-/** Parses `accept-encoding` for gzip; q=0 means "not acceptable". */
-function acceptsGzip(header: string | undefined): boolean {
-  if (header === undefined) return false;
-  for (const part of header.split(",")) {
-    const [coding, ...params] = part.trim().toLowerCase().split(";");
-    if (coding !== "gzip" && coding !== "x-gzip") continue;
-    const q = params.map((param) => param.trim()).find((param) => param.startsWith("q="));
-    if (q === undefined) return true;
-    const value = Number.parseFloat(q.slice(2));
-    return Number.isFinite(value) ? value > 0 : true;
-  }
-  return false;
-}
-
 function validateDashboardConfigPayload(cfg: unknown): string | undefined {
   if (!isPlainObject(cfg)) return "Config must be a JSON object.";
   if (cfg.version !== 1) return "Config version must be 1.";
@@ -281,12 +259,24 @@ export function createDashboardServer(
     [];
   const maxSseClients = options.maxSseClients ?? 25;
   const html = renderDashboardHtml();
-  // The shell is ~115 KB of mostly unchanged markup and script; it is identical for a given process,
-  // so it gets a strong ETag and, for browsers that ask, one gzip copy computed lazily (#118).
+  // The shell is ~160 KB of mostly unchanged markup and script (~33 KB gzipped, measured on the PR
+  // that added this); it is identical for a given process, so it gets an ETag and, for browsers that
+  // ask, one gzip copy computed lazily (#118). The validator is **weak** (`W/"…"`): it is computed
+  // over the uncompressed bytes so the two encodings do not create two cache entries, and a strong
+  // validator is supposed to identify the octets — which identity and gzip are not (#139 review).
   const htmlBody = Buffer.from(html, "utf8");
-  const htmlEtag = `"${createHash("sha256").update(htmlBody).digest("base64url").slice(0, 27)}"`;
+  const htmlEtag = `W/"${createHash("sha256").update(htmlBody).digest("base64url").slice(0, 27)}"`;
   let htmlGzip: Buffer | undefined;
   const sseClients = new Set<ServerResponse>();
+  // `droppedEvents` only means something if someone reads it: `/api/status` reports what backpressure
+  // actually dropped, live writers plus the totals of the ones that already closed (#139 review).
+  const sseWriters = new Set<SseWriter>();
+  let sseDroppedOnClose = 0;
+  const sseDroppedEvents = (): number => {
+    let total = sseDroppedOnClose;
+    for (const writer of sseWriters) total += writer.droppedEvents;
+    return total;
+  };
   const controlProxy = createAgentControlProxy(supervisor.paths.dataDir, maxSseClients, sendJson);
   // noVNC on the dashboard (#89): the desktop is raw RFB, which no browser can open directly.
   const desktopProxy = createDesktopSocketProxy({ dataDir: supervisor.paths.dataDir });
@@ -344,7 +334,10 @@ export function createDashboardServer(
       return;
     }
 
-    if (method === "GET" && url.pathname === "/") {
+    if ((method === "GET" || method === "HEAD") && url.pathname === "/") {
+      // `HEAD` is the same route without a body: `curl -I /` used to fall through to the 404 below,
+      // which made the one cache-aware route on this server the one a script could not probe.
+      const headOnly = method === "HEAD";
       // `no-cache` (must revalidate, may store) instead of `no-store`: an ETag cannot work if the
       // browser is forbidden from keeping the bytes at all. Revalidation is one conditional request
       // and a 304, which is the cheap path this route is meant to have.
@@ -366,11 +359,11 @@ export function createDashboardServer(
           "content-encoding": "gzip",
           "content-length": String(htmlGzip.length),
         });
-        res.end(htmlGzip);
+        res.end(headOnly ? undefined : htmlGzip);
         return;
       }
       res.writeHead(200, { ...headers, "content-length": String(htmlBody.length) });
-      res.end(htmlBody);
+      res.end(headOnly ? undefined : htmlBody);
       return;
     }
 
@@ -409,7 +402,12 @@ export function createDashboardServer(
     }
 
     if (method === "GET" && url.pathname === "/api/status") {
-      sendJson(res, 200, supervisor.getSnapshot());
+      // `sse` is additive: the browser's snapshot validator reads the fields it knows and ignores
+      // the rest, so the wire shape the Control UI depends on is unchanged.
+      sendJson(res, 200, {
+        ...supervisor.getSnapshot(),
+        sse: { clients: sseClients.size, droppedEvents: sseDroppedEvents() },
+      });
       return;
     }
 
@@ -428,6 +426,7 @@ export function createDashboardServer(
 
       // #118: bounded and backpressure-aware instead of `res.write()` with no return value checked.
       const writer = createSseWriter(res, { maxQueuedEvents: 200 });
+      sseWriters.add(writer);
       writer.event("status", supervisor.getSnapshot());
 
       const unsubscribe = supervisor.subscribe((event: WatchdogEvent) => {
@@ -447,6 +446,8 @@ export function createDashboardServer(
         clearInterval(keepalive);
         unsubscribe();
         sseClients.delete(res);
+        // `delete` is the once-guard: both `req` and `res` emit close for one disconnect.
+        if (sseWriters.delete(writer)) sseDroppedOnClose += writer.droppedEvents;
       };
 
       req.on("close", cleanup);

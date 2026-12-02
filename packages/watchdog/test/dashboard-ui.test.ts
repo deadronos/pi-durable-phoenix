@@ -898,6 +898,10 @@ function themeToken(styles: string, theme: string, token: string): string {
   return match[1]!;
 }
 
+// `shifted(k)` is a full 200-line window whose first line is `line-k`, so a one-line shift prunes.
+const shifted = (k: number): string[] =>
+  Array.from({ length: 200 }, (_, index) => `line-${index + k}`);
+
 describe("Control UI Shell Contract", () => {
   it("renders hybrid navigation and workspace modes", () => {
     const html = renderDashboardHtml();
@@ -1289,8 +1293,7 @@ describe("Control UI Shell Contract", () => {
     client.els.autoscroll.checked = false;
     // `shifted(k)` is a full 200-line window whose first line is `line-k`, so every update below
     // really prunes: `planLogAppend` for a one-line shift is `{ drop: 1 }`.
-    const shifted = (k: number) =>
-      Array.from({ length: 200 }, (_, index) => `line-${index + k}`);
+
     client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(0) });
     assert.equal(client.els.logsView.children.length, 200);
 

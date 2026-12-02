@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
-  appendWatchdogAudit,
   getAuditLogPath,
   readWatchdogAudit,
   type WatchdogAuditEvent,
@@ -121,34 +120,6 @@ describe("watchdog audit log tail read and byte bound (#118)", () => {
       assert.deepEqual(
         readWatchdogAudit(dir, 100).map((entry) => entry.summary),
         ["event-3002", "event-3001", "event-3000"],
-      );
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it("compacts an over-long audit file, keeping the newest events", () => {
-    const dir = tempDir();
-    try {
-      const path = getAuditLogPath(dir);
-      let index = 0;
-      // ~600 bytes per event; 2000 events ≈ 1.2 MB crosses the 1 MiB compaction threshold.
-      for (; index < 2000; index += 1) {
-        appendWatchdogAudit(dir, event(index, "z".repeat(480)));
-      }
-      const size = statSync(path).size;
-      assert.ok(size <= 1024 * 1024, `audit log was not bounded (${size} bytes)`);
-
-      const text = readFileSync(path, "utf8");
-      assert.ok(text.endsWith("\n"), "compaction must keep whole, newline-terminated lines");
-      for (const line of text.trimEnd().split("\n")) {
-        assert.doesNotThrow(() => JSON.parse(line), "every surviving line is complete JSON");
-      }
-
-      const newest = readWatchdogAudit(dir, 3);
-      assert.deepEqual(
-        newest.map((entry) => entry.summary.replace(/z+$/, "")),
-        [`event-${index - 1}`, `event-${index - 2}`, `event-${index - 3}`],
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

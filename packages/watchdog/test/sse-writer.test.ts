@@ -22,8 +22,20 @@ class FakeResponse {
     return this;
   }
 
+  off(event: string, listener: () => void): this {
+    this.listeners.set(
+      event,
+      (this.listeners.get(event) ?? []).filter((candidate) => candidate !== listener),
+    );
+    return this;
+  }
+
   emit(event: string): void {
     for (const listener of this.listeners.get(event) ?? []) listener();
+  }
+
+  listenerCount(event: string): number {
+    return (this.listeners.get(event) ?? []).length;
   }
 
   asResponse(): ServerResponse {
@@ -97,5 +109,40 @@ describe("SSE writer respects backpressure (#118)", () => {
     writer.event("status", { n: 2 });
     writer.event("log", { line: "late" });
     assert.equal(res.frames.length, 1);
+  });
+
+  it("counts the events a closing client never received (#139 review)", () => {
+    const res = new FakeResponse();
+    const writer = createSseWriter(res.asResponse());
+    res.acceptsWrites = false;
+    writer.event("log", { line: "one" });
+    writer.event("log", { line: "two" });
+    writer.event("status", { n: 1 });
+    writer.event("status", { n: 2 });
+    assert.equal(writer.droppedEvents, 1, "only the superseded status counts so far");
+
+    res.emit("close");
+    // The first log line was written (and reported backpressure), so what is left is one queued log
+    // line plus the coalesced status that never reached the socket.
+    assert.equal(writer.droppedEvents, 3);
+  });
+
+  it("removes its listeners when the response closes (#139 review)", () => {
+    const res = new FakeResponse();
+    const writer = createSseWriter(res.asResponse());
+    assert.equal(res.listenerCount("drain"), 1);
+    assert.equal(res.listenerCount("close"), 1);
+    assert.equal(res.listenerCount("error"), 1);
+
+    writer.event("log", { line: "one" });
+    res.emit("close");
+    assert.equal(res.listenerCount("drain"), 0);
+    assert.equal(res.listenerCount("close"), 0);
+    assert.equal(res.listenerCount("error"), 0);
+
+    // A second close (req and res both fire) must not double-count.
+    const dropped = writer.droppedEvents;
+    res.emit("close");
+    assert.equal(writer.droppedEvents, dropped);
   });
 });

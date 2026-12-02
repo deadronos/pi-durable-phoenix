@@ -198,8 +198,10 @@ export function renderDashboardSessionsClient(): string {
 
         // #118: JSON.stringify(previous) !== JSON.stringify(next) allocated a string of the whole
         // session list on every SSE event. Compare the fields the view renders instead and stop at
-        // the first difference; updatedAt already moves on every mutation, so the honest check is
-        // "would the rendered UI differ?".
+        // the first difference. One rendered field is not in this list on purpose: "last activity
+        // 12m ago" is relative to Date.now(), so only a *stored* change can trigger a re-render —
+        // a session whose only difference is the passage of time keeps its old label until the next
+        // real update.
         const renderedSessionFields = [
           "title", "kind", "state", "phase", "parentKey", "lastSummary", "lastError",
           "createdAt", "updatedAt", "lastCompactedAt", "usedTokens", "costUsd", "costKnown",
