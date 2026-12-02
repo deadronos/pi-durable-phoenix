@@ -658,11 +658,14 @@ prune data nobody asked to prune.
 
 ## Shared headless desktop (#78)
 
-`packages/core/src/desktop.ts` holds policy and command shapes; `packages/agent/src/desktop.ts` owns
-the process lifecycle (`Xvfb` → `xfwm4` → `xfce4-panel` → `x11vnc` → browser, started lazily on first
-use), seeds the XFCE panel/dock once without overwriting a rearranged one, and the
-JSONL action log; `packages/agent/src/tools/desktop.ts` exposes `desktop_status`,
-`desktop_screenshot` and `desktop_input`.
+`packages/core/src/desktop.ts` holds policy and command shapes. The stable
+`packages/agent/src/desktop.ts` entry point re-exports the agent-local feature under
+`packages/agent/src/desktop/`: `runner.ts` owns the injected command runner, `panel.ts` owns XFCE
+panel/dock configuration, `input.ts` validates key input, `input-handler.ts` handles desktop
+operations, and `controller.ts` owns process lifecycle (`Xvfb` → `xfwm4` → `xfce4-panel` → `x11vnc`
+→ browser, started lazily on first use) and the JSONL action log. The public controller factory and
+its injected runner/default behavior remain stable. `packages/agent/src/tools/desktop.ts` exposes
+`desktop_status`, `desktop_screenshot` and `desktop_input`.
 
 Two invariants worth keeping:
 
