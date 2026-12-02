@@ -92,7 +92,13 @@ function createControlUiKit({ document }) {
     if (!response.ok) throw response.status;
     return response.json();
   }
-  function openEventStream(stream, isCurrent, onError, onEvent) {
+  function openEventStream(
+    stream,
+    isCurrent,
+    onError,
+    onEvent,
+    { ignoreHandlerErrors = false } = {},
+  ) {
     stream.onerror = () => {
       if (isCurrent(stream)) onError(stream);
     };
@@ -106,7 +112,15 @@ function createControlUiKit({ document }) {
           /* ignore malformed frames */
           return;
         }
-        handle(value);
+        if (!ignoreHandlerErrors) {
+          handle(value);
+          return;
+        }
+        try {
+          handle(value);
+        } catch {
+          /* Chat ignores frames its renderer cannot handle. */
+        }
       });
     };
     onEvent(listen);

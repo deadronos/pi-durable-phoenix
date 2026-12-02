@@ -28,6 +28,7 @@ export const createControlUiKit = new Function(
     isCurrent: (stream: unknown) => boolean,
     onError: (stream: unknown) => void,
     onEvent: (listen: (event: string, handler: (value: unknown) => void) => void) => void,
+    options?: { ignoreHandlerErrors?: boolean },
   ) => unknown;
   renderChatTranscript: (
     transcript: unknown,
