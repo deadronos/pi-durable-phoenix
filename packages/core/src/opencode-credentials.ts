@@ -181,6 +181,20 @@ export function removeKeyEntries(store: Record<string, unknown> | null | undefin
   return { store: next, removed };
 }
 
+/**
+ * True when the store still holds an entry {@link readKeyFromStore} would look at. A write that
+ * leaves this `false` has emptied the store — either a deliberate clear (which has its own audit
+ * event) or the accident that prompted #142, and the two used to be indistinguishable.
+ *
+ * Deliberately lives here rather than in the watchdog: the entry names are this module's business
+ * (#140 P1-1 was a clear that guessed one name), so a caller must not re-derive them.
+ */
+export function storeHasProviderKeys(
+  store: Record<string, unknown> | null | undefined,
+): boolean {
+  return PROVIDER_ENTRY_KEYS.some((entryKey) => Object.hasOwn(store ?? {}, entryKey));
+}
+
 /** Back-compat wrapper: the key from one store, or `null`. Kept as the single parser. */
 export function extractOpenCodeKeyFromFile(authFilePath: string): string | null {
   return readKeyFromStore(authFilePath).key;

@@ -525,6 +525,9 @@ export function createDashboardServer(
         apiKey,
         provider,
         modelId,
+        // #142: the live store is only writable by a caller that says so explicitly, so a probe
+        // that resolves the real paths cannot empty it by accident.
+        allowRealStore: true,
         // #131/#132: the write only reaches the agent when the slot restarts, so the audit trail
         // has to say whether that restart was requested.
         restartRequested: restart,
@@ -553,6 +556,8 @@ export function createDashboardServer(
       const restart = body.restart === true;
       const status = clearOpenCodeAuth(supervisor.paths.dataDir, process.env, {
         restartRequested: restart,
+        // #142: explicit, because emptying the live store is exactly what a probe did by accident.
+        allowRealStore: true,
         where: supervisor.deployState(),
       });
       const removed = (status.removedEntries ?? []).map((entry) => entry.entryKey);
