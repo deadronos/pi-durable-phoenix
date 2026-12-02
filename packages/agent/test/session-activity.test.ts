@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -120,17 +119,23 @@ describe("Session activity signal (#126)", () => {
     }, "session-activity");
   });
 
-  it("observes the counter at 1 while a tool is really running", async () => {
+  it("observes the counter at 1 while a tool is really running", { timeout: 30_000 }, async () => {
     // The previous version of this test only checked 0 at the end, which is also true when
-    // `beforeTool` never fired (#126 review: "test teeth"). Block the tool on a FIFO instead of
-    // sleeping, so the mid-run value is observable deterministically.
+    // `beforeTool` never fired (#126 review: "test teeth"). A tool that blocks until the test drops a
+    // file makes the mid-run value observable without a sleep and without a blocking write.
     const gateDir = mkdtempSync(join(tmpdir(), "phoenix-activity-gate-"));
-    const fifo = join(gateDir, "gate");
-    execFileSync("mkfifo", [fifo]);
+    const flag = join(gateDir, "release");
+    const gate = [
+      `for i in $(seq 1 300); do`,
+      `  [ -f '${flag}' ] && exit 0`,
+      `  sleep 0.05`,
+      `done`,
+      `exit 1`,
+    ].join("\n");
     try {
       await withRuntime(async (runtime, faux) => {
         faux.setResponses([
-          fauxAssistantMessage(fauxToolCall("bash", { command: `cat '${fifo}'` }), {
+          fauxAssistantMessage(fauxToolCall("bash", { command: gate }), {
             stopReason: "toolUse",
           }),
           fauxAssistantMessage("worker done"),
@@ -142,7 +147,7 @@ describe("Session activity signal (#126)", () => {
           return current?.inFlightTools === 1;
         });
         assert.ok(observed, "a started tool must be visible as in flight, not only as 0 later");
-        writeFileSync(fifo, "go\n");
+        writeFileSync(flag, "go\n");
         const settled = await waitFor(async () => {
           const current = (await runtime.sessions()).find((row) => row.key === spawned.key);
           return current?.state === "done" || current?.state === "failed";
