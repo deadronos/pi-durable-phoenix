@@ -69,5 +69,8 @@ describe("Control UI assets (#122)", () => {
     const styles = renderDashboardStyles();
     assert.match(styles, /^ {6}:root \{/);
     assert.doesNotMatch(styles, /\$\{/);
+    assert.ok(styles.indexOf(":root {") < styles.indexOf("body {"));
+    assert.ok(styles.indexOf("body {") < styles.indexOf(".control-ui-shell {"));
+    assert.match(styles, /@media \(prefers-reduced-motion: reduce\)/);
   });
 });
