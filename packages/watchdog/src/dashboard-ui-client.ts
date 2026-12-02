@@ -26,10 +26,20 @@ export const CONTROL_UI_CLIENT_PARTS = [
   "client/workspace.js",
   // Dashboard token, bootstrap retry/backoff, token-aware `apiFetch`.
   "client/transport.js",
-  // Overview/runtime route: snapshot + log rendering, mutation feedback, usage/backups/audit/config.
+  // Shared runtime DOM element references used by the runtime panels.
+  "client/runtime-elements.js",
+  // Reconnect log reconciliation, filtering, rendering, and log controls.
+  "client/runtime-logs.js",
+  // Snapshot dispatch, bootstrap and the SSE connection.
   "client/runtime.js",
   // Shared Control UI view helpers.
   "client/shared.js",
+  // Confirmed actions and usage, backup, and audit panels.
+  "client/runtime-operations.js",
+  // OpenCode credential settings.
+  "client/runtime-credentials.js",
+  // Runtime behavior config editor.
+  "client/runtime-behavior-config.js",
   // Chat view factory.
   "client/views/chat.js",
   // Sessions view factory.
