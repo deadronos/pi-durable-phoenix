@@ -165,6 +165,8 @@ export class WatchdogSupervisor {
 
   getSnapshot(): WatchdogSnapshot {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
+    const now = Date.now();
+    const lastCrashLog = this.readLastCrashLog();
     return projectWatchdogSnapshot({
       state: this.state,
       pid: this.child?.pid ?? null,
@@ -174,7 +176,8 @@ export class WatchdogSupervisor {
       heartbeat: hb,
       pendingSwap: this.pendingSwap ?? null,
       paths: this.paths,
-      lastCrashLog: this.readLastCrashLog(),
+      lastCrashLog,
+      now,
       recentLogs: this.recentLogs,
     });
   }
