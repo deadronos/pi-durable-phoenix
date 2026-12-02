@@ -23,4 +23,4 @@ export * from "./bounded-bytes.ts";
 export * from "./backups.ts";
 export * from "./control-ui.ts";
 export * from "./opencode-credentials.ts";
-export * from "./ipc.ts";
+export { readJsonIfExists, removeFileIfExists, writeJsonAtomic } from "./ipc.ts";

@@ -147,22 +147,13 @@ export function writeFileAtomic(filePath: string, content: string): void {
   const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`;
   const fd = openSync(tmpPath, "wx");
   try {
-    writeFileSync(fd, content, { encoding: "utf8" });
-    closeSync(fd);
-  } catch (error) {
     try {
+      writeFileSync(fd, content, { encoding: "utf8" });
+    } finally {
       closeSync(fd);
-    } catch {
-      // The write or close already failed; clean up the temp file we exclusively created.
     }
-    rmSync(tmpPath, { force: true });
-    throw error;
-  }
-  try {
     renameSync(tmpPath, filePath);
   } catch (error) {
-    // #146 review P2-2: a failed rename used to leave the temp file behind (in the target's
-    // directory, so it accumulated next to the live file rather than in /tmp).
     rmSync(tmpPath, { force: true });
     throw error;
   }

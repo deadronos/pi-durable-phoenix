@@ -55,6 +55,15 @@ describe("atomic file writes (#123)", () => {
     assert.deepEqual(tempSiblings(target), [basename(stale)]);
   });
 
+  it("removes its temp file when the destination cannot be replaced", () => {
+    const target = join(dir, "occupied.json");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep"), "existing");
+    assert.throws(() => writeJsonAtomic(target, { replacement: true }));
+    assert.equal(readFileSync(join(target, "keep"), "utf8"), "existing");
+    assert.deepEqual(tempSiblings(target), []);
+  });
+
   it("keeps the previous content and cleans up its temp file when the write itself fails", () => {
     const target = join(dir, "readonly", "value.json");
     mkdirSync(dirname(target), { recursive: true });
