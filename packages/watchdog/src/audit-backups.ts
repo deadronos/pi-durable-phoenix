@@ -118,6 +118,13 @@ function compactAuditLogIfNeeded(path: string): void {
   renameSync(temp, path);
 }
 
+/**
+ * Newest events first, read from the last {@link AUDIT_READ_TAIL_BYTES} of the log (#118).
+ *
+ * `limit` caps the count *within* that tail. The file is append-only and unbounded, so asking for
+ * more events than the tail holds returns what the tail holds instead of reading the whole file —
+ * the one caller (`/api/audit`) clamps to 200, and no consumer needs older history.
+ */
 export function readWatchdogAudit(dataDir: string, limit = 50): WatchdogAuditEvent[] {
   const path = getAuditLogPath(dataDir);
   if (!existsSync(path)) {

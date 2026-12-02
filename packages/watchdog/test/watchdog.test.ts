@@ -227,6 +227,13 @@ describe("Crash-log caching (#118)", () => {
       utimesSync(paths.lastCrashLogPath, before.atime, before.mtime);
       assert.equal(supervisor.getSnapshot().lastCrashLog, "first crash\n");
 
+      // Same length again, but this time with a genuinely newer mtime: that is the signal the cache
+      // keys on, so the new bytes must win without the size changing.
+      const bumped = new Date(before.mtime.getTime() + 5_000);
+      writeFileSync(paths.lastCrashLogPath, "F1rst crash\n", "utf8");
+      utimesSync(paths.lastCrashLogPath, bumped, bumped);
+      assert.equal(supervisor.getSnapshot().lastCrashLog, "F1rst crash\n");
+
       // A real rewrite changes the size (or the mtime) and is picked up.
       writeFileSync(paths.lastCrashLogPath, "third crash, longer\n", "utf8");
       assert.equal(supervisor.getSnapshot().lastCrashLog, "third crash, longer\n");
