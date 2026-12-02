@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -42,13 +42,17 @@ describe("ESM revisions (#117)", () => {
     try {
       const file = join(dir, "module.ts");
       writeFileSync(file, "export const v = 1;\n");
+      utimesSync(file, 1_000, 1_000);
       const first = fileModuleRevision(file);
       assert.ok(first !== undefined);
 
+      // Force the *same* mtime as the first write: this is the same-second/coarse-timestamp case.
       writeFileSync(file, "export const v = 2000;\n");
+      utimesSync(file, 1_000, 1_000);
       const second = fileModuleRevision(file);
       assert.ok(second !== undefined);
-      assert.notEqual(second, first, "same mtimeMs is fine, the size differs");
+      assert.equal(second.split(":")[0], first.split(":")[0], "mtimeMs is identical");
+      assert.notEqual(second, first, "same mtimeMs, different size: still a new revision");
       assert.match(first, /^\d+(?:\.\d+)?:\d+$/, "revision is `mtimeMs:size`");
     } finally {
       rmSync(dir, { recursive: true, force: true });

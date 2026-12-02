@@ -310,12 +310,16 @@ export function createBackupSet(
   return { stamp, files, manifestPath, createdAt: new Date().toISOString() };
 }
 
-/** What a background backup run produced, and whether it ran on a worker thread. */
+/** What a background backup run produced, and which path ran it. */
 export interface BackupSetRun {
   set: BackupSet;
   pruned: string[];
-  /** `worker` when the copy ran off the event loop, `inline` when a worker was unavailable. */
-  mode: "worker" | "inline";
+  /**
+   * Always `worker` today. Declared as a union so a future inline fallback does not change the
+   * shape callers see — but do not read it as a promise that a worker failure degrades gracefully:
+   * it does not, the promise rejects and the caller logs it.
+   */
+  mode: "worker";
 }
 
 /**

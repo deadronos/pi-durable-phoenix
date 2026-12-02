@@ -203,6 +203,12 @@ The control shell depends on the watchdog process (`packages/watchdog/src/watchd
 - Telegram text turns and `/steer` persist the update in `runtime/data/telegram.sqlite` before the polling handler returns. The bridge dispatches saved input immediately while polling and submits it with the original request ID, which lets Pi Durable reuse the turn after a restart.
 - Final replies and proactive cron output share the durable delivery queue. Cron can enqueue before Telegram starts. Telegram delivery records each confirmed message chunk and resumes from the remaining chunk on restart. Graceful shutdown lets any active Telegram sends finish and record their receipts within the worker shutdown deadline. If Telegram accepts a new message but the process dies before recording the response, a retry can duplicate that chunk.
 - Keep `telegram.sqlite` with the runtime volume. The existing `agent.sqlite` backup covers the Pi Durable harness database.
+- The queue opens with `WAL`, `synchronous = FULL` and `busy_timeout = 5000`, keeps its statements
+  prepared for the life of the connection, and indexes pending rows with a partial index
+  (`WHERE done = 0`) so the 1 s poll never scans receipts that are already finished (#116). Each poll
+  also runs one bounded `pruneCompleted()` pass, dropping completed rows older than 7 days; a
+  receipt that was completed before `completed_at` existed has no timestamp and goes on the first
+  pass. Nothing replays a finished delivery, so keeping them forever only grew the table.
 
 ## Post-Boot Wake-Ups
 
@@ -497,6 +503,25 @@ Config validity is part of the same story: `PhoenixConfigStore.health()` exposes
 disk is actually in effect, and a rejection is reported to the owner instead of degrading silently to
 defaults.
 
+### Backups run off the event loop (#116)
+
+`createBackupSetAsync()` runs the same `createBackupSet()` body — `VACUUM INTO`, `integrity_check`,
+retention — on a `node:worker_threads` worker (`backup-worker.ts`), because a 43 MB `agent.sqlite`
+copy plus its integrity check blocked timers, heartbeats and HTTP handlers for the whole duration.
+The worker calls the identical function, so the set semantics above hold by construction rather than
+by a second implementation that can drift. The agent's scheduled and `/backup` paths use it; the
+watchdog's manual path still calls the synchronous `createBackupSet()` because `packages/watchdog`
+needs an image rebuild.
+
+Three durability details came out of the same issue: `integrity_check` runs **once per copy** (the
+set builder reuses the result `createSqliteBackup()` already computed instead of verifying the file a
+second time), a set that fails halfway deletes the members it had already written and its manifest
+(they were otherwise invisible to `listBackupSets()` and therefore never pruned), and the manifest is
+written to `backup-<stamp>.json.tmp-<pid>` then renamed, so a reader never sees a truncated manifest
+for a set whose files exist. `stampOf()` also accepts hyphenated labels now (`pre-pr49-…`), which
+`createSqliteBackup()`'s own sanitizer had been producing all along; before that, such a set could
+neither be listed nor pruned.
+
 Deploy state follows the same rule: `loadOrInitDeployState()` validates `activeSlot`,
 `lastKnownGoodSlot` and `generation`, and rebuilds a malformed file **from the `current` symlink**
 rather than hardcoding "blue" — a truncated file used to claim blue-was-active with generation 1 while
@@ -737,8 +762,11 @@ discovered tools into the Durable registry.
 
 `packages/agent/src/hot/` in the **live** slot is hot-reloadable, so an agent-authored tool edit lands on the next turn without a swap:
 
-- Normal scans skip unchanged file timestamps. The shared extension loader uses a fresh ESM import
-  revision for every reload, including a forced reload with the same timestamp.
+- Normal scans skip unchanged files. The shared extension loader keys each import by
+  `mtimeMs:size` (`fileModuleRevision()`), so an unchanged skill or plugin resolves to the module
+  Node already holds instead of allocating a new graph that ESM can never unload, while a rewritten
+  file — even one rewritten within the same millisecond — gets a new key and therefore fresh code.
+  An explicit force still imports under a fresh revision.
 - The registry replaces extensions under the same name. When an extension is renamed successfully,
   the loader retires the previous registration.
 - Failures are isolated: a module that throws or exports no `Extension` keeps the **previous version serving** and is reported in `phoenix_status` → `hotZone.errors`. Deleted files are uninstalled.

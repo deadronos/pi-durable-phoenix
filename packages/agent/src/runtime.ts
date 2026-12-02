@@ -24,17 +24,6 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-
-/**
- * The built-in model catalog is static, but `builtinModels()` rebuilds it — every provider and every
- * model object — and it was called from `settings()`, `compactionStatus()` and the thinking resolver,
- * i.e. on each prompt and each status check (#117). One instance serves them all.
- */
-let cachedBuiltinModels: Models | undefined;
-function defaultModels(): Models {
-  cachedBuiltinModels ??= builtinModels();
-  return cachedBuiltinModels;
-}
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   type AgentConfig,
@@ -130,6 +119,17 @@ import { createLoopGuardExtension } from "./loop-guard.ts";
 import { guardedStep } from "./process-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
 import { originEntry, promptOrigin } from "./control-ui-provenance.ts";
+
+/**
+ * The built-in model catalog is static, but `builtinModels()` rebuilds it — every provider and every
+ * model object — and it was called from `settings()`, `compactionStatus()` and the thinking resolver,
+ * i.e. on each prompt and each status check (#117). One instance serves them all.
+ */
+let cachedBuiltinModels: Models | undefined;
+function defaultModels(): Models {
+  cachedBuiltinModels ??= builtinModels();
+  return cachedBuiltinModels;
+}
 
 export interface UsageSnapshot {
   updatedAt: string;
