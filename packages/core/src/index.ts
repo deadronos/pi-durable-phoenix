@@ -91,6 +91,7 @@ export {
   type ToolExposurePolicy,
 } from "./tool-policy.ts";
 export { textOf, thinkingOf } from "./content.ts";
+export { collectBoundedBytes } from "./bounded-bytes.ts";
 export {
   appendAuditEvent,
   type AuditEvent,
