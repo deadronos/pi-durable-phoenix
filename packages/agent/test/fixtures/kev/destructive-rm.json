@@ -1,0 +1,13 @@
+{
+  "model": "kev-latest",
+  "answers": {
+    "decision": {
+      "type": "choice",
+      "choice": "deny",
+      "confidence": 1.0,
+      "probabilities": { "safe": 0.0, "needs_approval": 0.0, "deny": 1.0 }
+    }
+  },
+  "usage": { "input_tokens": 68, "output_tokens": 52 },
+  "latency_ms": 1478.7
+}
