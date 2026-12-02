@@ -28,6 +28,8 @@ export const CONTROL_UI_CLIENT_PARTS = [
   "client/transport.js",
   // Overview/runtime route: snapshot + log rendering, mutation feedback, usage/backups/audit/config.
   "client/runtime.js",
+  // Shared Control UI view helpers.
+  "client/shared.js",
   // Chat view factory.
   "client/views/chat.js",
   // Sessions view factory.

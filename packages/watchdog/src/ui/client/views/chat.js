@@ -1,8 +1,8 @@
-function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets }) {
+function createChatView({ ui, apiFetch, withTokenQuery, renderAsyncState, presets }) {
   const baseUrl = "/api/control/v1";
   const DRAFT_STORAGE_KEY = "phoenix_control_ui_chat_drafts_v1";
   const MAIN_KEY = "agent:main:main";
-  const byId = (id) => document.getElementById(id);
+  const { byId, element, label, sessionStateLabel, readJson, openEventStream } = ui;
   // `checkJs` cannot know which element type an id maps to, so the lookups whose subtype matters
   // (`.value`, `.disabled`, `<dialog>`) declare it once, here.
   const select = /** @type {HTMLSelectElement} */ (byId("chat-session-select"));
@@ -26,17 +26,6 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     dateStyle: "medium",
     timeStyle: "short",
   });
-  const element = (tag, text, className = "") => {
-    const node = document.createElement(tag);
-    node.textContent = text;
-    node.className = className;
-    return node;
-  };
-  const label = (value) => value[0].toUpperCase() + value.slice(1).replaceAll("-", " ");
-  const sessionStateLabel = (state) =>
-    ["idle", "running", "waiting", "done", "failed", "interrupted", "archived"].includes(state)
-      ? label(state)
-      : "Unknown";
   const isText = (value) => typeof value === "string";
   let active = false;
   let capabilities = null;
@@ -272,15 +261,11 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     renderControls(lastControls.connected, lastControls.canApprove);
   }
 
-  async function readJson(path, signal) {
-    const response = await apiFetch(baseUrl + path, { signal });
-    if (!response.ok) throw response.status;
-    return response.json();
-  }
+  const readControlJson = (path, signal) => readJson(apiFetch, baseUrl, path, signal);
 
   async function loadTranscript(signal) {
     if (!key) return;
-    const page = await readJson(
+    const page = await readControlJson(
       "/sessions/" + encodeURIComponent(key) + "/transcript?limit=50",
       signal,
     );
@@ -296,7 +281,7 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     request = controller;
     renderAsyncState(status, "loading", "Checking chat capabilities…");
     try {
-      const flags = await readJson("/capabilities", controller.signal);
+      const flags = await readControlJson("/capabilities", controller.signal);
       if (controller.signal.aborted) return;
       if (!flags || typeof flags.prompts !== "boolean") throw new Error("Invalid capabilities");
       capabilities = flags;
@@ -311,7 +296,7 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
         return;
       }
       renderAsyncState(connection, "loading", "Loading conversations…");
-      const snapshot = await readJson("/sessions", controller.signal);
+      const snapshot = await readControlJson("/sessions", controller.signal);
       if (controller.signal.aborted) return;
       if (!Array.isArray(snapshot?.sessions)) throw new Error("Invalid session list");
       sessions = snapshot.sessions;
@@ -367,44 +352,39 @@ function createChatView({ apiFetch, withTokenQuery, renderAsyncState, presets })
     closeStream();
     renderAsyncState(connection, "loading", "Connecting…");
     const stream = new EventSource(url);
+    openEventStream(
+      stream,
+      (candidate) => source === candidate,
+      (current) => {
+        renderAsyncState(connection, "loading", "Live connection lost. Reconnecting…");
+        if (current.readyState === EventSource.CLOSED) {
+          closeStream();
+          retry = setTimeout(() => {
+            retry = null;
+            if (active) void refresh();
+          }, 3000);
+        }
+      },
+      (listen) => {
+        listen("snapshot", (snapshot) => {
+          if (!Array.isArray(snapshot?.sessions)) return;
+          sessions = snapshot.sessions;
+          renderSessions();
+          renderAsyncState(connection, "ready", "Live");
+        });
+        listen("session", (update) => {
+          if (update?.key !== key || !validLive(update.live)) return;
+          renderLive(update.live);
+        });
+        listen("transcript", (page) => {
+          if (!validPage(page) || !page.entries.length) return;
+          entries = page.entries;
+          renderTranscript();
+        });
+      },
+    );
     source = stream;
     sourceUrl = url;
-    stream.onerror = () => {
-      if (source !== stream) return;
-      renderAsyncState(connection, "loading", "Live connection lost. Reconnecting…");
-      if (stream.readyState === EventSource.CLOSED) {
-        closeStream();
-        retry = setTimeout(() => {
-          retry = null;
-          if (active) void refresh();
-        }, 3000);
-      }
-    };
-    const listen = (event, handle) => {
-      stream.addEventListener(event, (message) => {
-        if (source !== stream) return;
-        try {
-          handle(JSON.parse(message.data));
-        } catch {
-          /* ignore malformed frames */
-        }
-      });
-    };
-    listen("snapshot", (snapshot) => {
-      if (!Array.isArray(snapshot?.sessions)) return;
-      sessions = snapshot.sessions;
-      renderSessions();
-      renderAsyncState(connection, "ready", "Live");
-    });
-    listen("session", (update) => {
-      if (update?.key !== key || !validLive(update.live)) return;
-      renderLive(update.live);
-    });
-    listen("transcript", (page) => {
-      if (!validPage(page) || !page.entries.length) return;
-      entries = page.entries;
-      renderTranscript();
-    });
   }
 
   async function mutate(path, body, done) {

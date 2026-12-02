@@ -1,4 +1,5 @@
 const sessionsView = createSessionsView({
+  ui: createControlUiKit({ document }),
   apiFetch,
   withTokenQuery,
   renderAsyncState,
@@ -15,6 +16,7 @@ const sessionsView = createSessionsView({
   },
 });
 const chatView = createChatView({
+  ui: createControlUiKit({ document }),
   apiFetch,
   withTokenQuery,
   renderAsyncState,
