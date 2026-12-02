@@ -849,3 +849,10 @@ Use counts and last-used timestamps, plus pending draft metadata, live in the Pi
 
 - **Repo root `AGENTS.md`** (this repository): Coding-agent instructions for developing `pi-durable-phoenix`.
 - **Persona `AGENTS.md`** (`personas/<name>/AGENTS.md` inside runtime/workspace): Runtime system-prompt instructions for the personal assistant persona. Do not confuse the two.
+
+## Budget guard extension (#129)
+
+`packages/agent/src/budget/` holds the optional Pi Durable extension and its period accounting.
+The agent supplies a live config reader, proactive Telegram enqueue, and audit path. The extension
+owns the snapshot and notice state and exposes `budget_status` to owner conversations. The
+Telegram and Control UI prompt entry points share its admission decision.

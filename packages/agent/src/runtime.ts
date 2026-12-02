@@ -15,6 +15,7 @@ import {
   type Extension,
   Harness,
   hook,
+  LiveDoc,
   type LiveState,
   ROOT_CONVERSATION_ID,
   type Storage,
@@ -104,6 +105,7 @@ import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection, findPublicSession } from "./control-ui-projection.ts";
 import { HotZone, type HotZoneStatus } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
+import { createBudgetGuard } from "./budget/guard.ts";
 import {
   type ChatSessionInput,
   createSubagentTask,
@@ -562,6 +564,13 @@ export async function createPhoenixRuntime(
 
   let cronManager!: CronManager;
   let harness!: Harness;
+  const budgetGuard = createBudgetGuard({
+    harness: () => harness,
+    settings: () => configStore.get().budget,
+    now: options.now ?? Date.now,
+    auditPath: join(config.dataDir, "deploy-history.jsonl"),
+    telegram: proactiveHandler,
+  });
   const approvalManager = new ApprovalManager(() => harness, options.now);
   if (options.onApprovalRequested) {
     approvalManager.setHandler(options.onApprovalRequested);
@@ -628,6 +637,7 @@ export async function createPhoenixRuntime(
   let codemodeSandbox: CodemodeSandbox | undefined;
   const extraExtensions: Extension[] = [
     cronBundle.extension,
+    budgetGuard.extension,
     defineExtension({ name: "phoenix-boot-notices", tasks: [bootNoticeTask] }),
     memoryExt,
     skillsExtension,
@@ -889,6 +899,7 @@ export async function createPhoenixRuntime(
     await tx.doc(ApprovalsDoc);
   }, BACKGROUND_CONTEXT);
   await approvalManager.start();
+  await budgetGuard.ensure();
   harness.resume();
   await cronManager.syncHeartbeatJob(initialBehavior.heartbeat, BACKGROUND_CONTEXT);
 
@@ -1097,6 +1108,24 @@ export async function createPhoenixRuntime(
     const target = await resolveConversation(promptOptions?.conversationId);
     const skills = getSkillManager();
     const { behavior, role } = await prepareConversation(target);
+    if (role === "owner") {
+      const refusal = await budgetGuard.refusal();
+      if (refusal !== undefined) {
+        const requestId = promptOptions?.requestId;
+        const canProceed = await target.commit(async (tx) => {
+          if (
+            requestId !== undefined &&
+            (await tx.submissionByRequest(target.id, requestId)) !== undefined
+          )
+            return true;
+          return (
+            promptOptions?.whenBusy === "steer" &&
+            (await tx.doc(LiveDoc, target.id)).run !== undefined
+          );
+        }, BACKGROUND_CONTEXT);
+        if (!canProceed) throw new Error(refusal);
+      }
+    }
 
     // Report (and apply) the level the selected model actually supports, instead of letting a
     // provider silently ignore an unsupported one.
@@ -1309,6 +1338,7 @@ export async function createPhoenixRuntime(
       // Parity with `runtime.prompt()`: a browser turn reloads the hot zone and syncs this
       // conversation's agent change before the admission is stored.
       const { role } = await prepareConversation(conversation);
+      const refusal = role === "owner" ? await budgetGuard.refusal() : undefined;
       return conversation.commit(async (tx) => {
         const doc = await tx.doc(ControlUiPromptDoc);
         const existing = doc.requests[request.requestId];
@@ -1318,6 +1348,12 @@ export async function createPhoenixRuntime(
             sessionKey: existing.sessionKey,
             taskId: existing.taskId,
           };
+        }
+        if (
+          refusal !== undefined &&
+          (request.mode !== "steer" || (await tx.doc(LiveDoc, conversation.id)).run === undefined)
+        ) {
+          throw new Error(refusal);
         }
         const input = {
           sessionKey: request.sessionKey,
@@ -1626,6 +1662,9 @@ export async function createPhoenixRuntime(
       stopHeartbeat();
       heartbeatTimer = setInterval(writeHeartbeat, config.heartbeatIntervalMs);
       backupTimer = setInterval(() => {
+        void budgetGuard.ensure().catch((err: unknown) => {
+          console.error("[pi-phoenix] Budget guard startup failed:", err);
+        });
         void maybeRunScheduledBackup().catch((err: unknown) => {
           console.error("[pi-phoenix] Scheduled SQLite backup failed:", err);
         });
