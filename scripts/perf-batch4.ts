@@ -16,7 +16,15 @@
  * measures the pre-fix tree.
  */
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -81,13 +89,13 @@ async function lagWhile(
   }
 }
 
-function makeDb(path: string, rows: number): void {
+function makeDb(path: string, rowCount: number): void {
   const db = new DatabaseSync(path);
   db.exec("CREATE TABLE messages (id INTEGER PRIMARY KEY, text TEXT, pad TEXT)");
   const insert = db.prepare("INSERT INTO messages (text, pad) VALUES (?, ?)");
   const pad = "x".repeat(512);
   db.exec("BEGIN");
-  for (let i = 0; i < rows; i++) insert.run(`message ${String(i)}`, pad);
+  for (let i = 0; i < rowCount; i++) insert.run(`message ${String(i)}`, pad);
   db.exec("COMMIT");
   db.close();
 }
@@ -262,7 +270,7 @@ async function probeEsm(): Promise<void> {
     // ~2 MB of module-level allocation: what a leaked module graph actually costs.
     writeFileSync(
       file,
-      `globalThis.__perfEsm = (globalThis.__perfEsm ?? 0) + 1;\nexport const payload = "x".repeat(2_000_000);\nexport default { invoke: () => "ok" };\n`,
+      `globalThis.perfEsmEvaluations = (globalThis.perfEsmEvaluations ?? 0) + 1;\nexport const payload = "x".repeat(2_000_000);\nexport default { invoke: () => "ok" };\n`,
       "utf8",
     );
     const { pathToFileURL } = await import("node:url");
@@ -278,7 +286,7 @@ async function probeEsm(): Promise<void> {
       dated.searchParams.set("skillRevision", String(Date.now() + i));
       await import(dated.href);
     }
-    const datedLoads = holder.__perfEsm ?? 0;
+    const datedLoads = holder.perfEsmEvaluations ?? 0;
     const heapAfterDated = process.memoryUsage().heapUsed;
 
     // "after" shape: the file's own revision key.
@@ -288,7 +296,7 @@ async function probeEsm(): Promise<void> {
       keyed.searchParams.set("v", revision);
       await import(keyed.href);
     }
-    const keyedLoads = holder.__perfEsm ?? 0;
+    const keyedLoads = holder.perfEsmEvaluations ?? 0;
     const heapAfterKeyed = process.memoryUsage().heapUsed;
 
     record("esm.dateLoads", 50, `${String(datedLoads)} module evaluations for 50 imports`);
