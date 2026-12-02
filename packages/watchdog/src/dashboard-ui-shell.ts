@@ -226,17 +226,10 @@ export function renderDashboardShell(): string {
               <p id="session-transcript-status" class="muted session-status" role="status" aria-live="polite"></p>
               <ol class="session-transcript" id="session-transcript"></ol>
             </section>
-            <details class="session-transcript-section">
-              <summary>Session actions</summary>
-              <p class="muted" id="session-actions-limit">Browser access to sessions is read-only. Use an existing Phoenix channel to send prompts or act on a session.</p>
-              <div class="panel-header-controls" aria-describedby="session-actions-limit">
-                <button type="button" disabled>Send prompt</button>
-                <button type="button" disabled>Steer</button>
-                <button type="button" disabled>Cancel</button>
-                <button type="button" disabled>Compact</button>
-                <button type="button" disabled>Resolve approval</button>
-              </div>
-            </details>
+            <p class="muted" id="session-actions-limit">
+              Browser access to sessions is read-only. Use “Open in Chat” above, or an existing
+              Phoenix channel, to send prompts or act on a session.
+            </p>
           </article>
         </div>
       </section>

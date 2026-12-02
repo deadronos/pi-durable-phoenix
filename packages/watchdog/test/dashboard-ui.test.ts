@@ -1561,8 +1561,12 @@ describe("Control UI Shell Contract", () => {
       assert.match(sessions, new RegExp(`id="${id}"`));
     }
     for (const action of ["Send prompt", "Steer", "Cancel", "Compact", "Resolve approval"]) {
-      assert.match(sessions, new RegExp(`disabled[^>]*>${action}</button>`));
+      // #120: these were five permanently disabled buttons. The route explains that browser
+      // access is read-only and offers "Open in Chat" instead of rendering dead chrome.
+      assert.doesNotMatch(sessions, new RegExp(`>${action}</button>`));
     }
+    assert.match(sessions, /id="session-open-chat"/);
+    assert.match(sessions, /read-only/i);
   });
 
   it("searches session metadata and reads a bounded transcript window and live state", async () => {
