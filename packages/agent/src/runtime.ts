@@ -271,6 +271,7 @@ export interface PhoenixRuntime extends ReturnType<typeof createControlUiProject
   closeSession(
     key: string,
     options?: { reason?: string },
+    hooks?: { afterRead?: () => void | Promise<void> },
   ): Promise<{ ok: boolean; error?: string }>;
   pruneSessions(options?: { dryRun?: boolean }): Promise<SessionPruneResult>;
   /** Send a message from one session to another (#128). */
@@ -1384,8 +1385,8 @@ export async function createPhoenixRuntime(
      */
     sessionTools: sessionsProxy,
 
-    closeSession(key, closeOptions) {
-      return sessionManager.close(key, closeOptions);
+    closeSession(key, closeOptions, closeHooks) {
+      return sessionManager.close(key, closeOptions, closeHooks);
     },
 
     pruneSessions(pruneOptions) {

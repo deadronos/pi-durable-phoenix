@@ -170,12 +170,24 @@ Each spawned session is driven by a durable task (`phoenix.subagent`, registered
 - `afterRun` — reads the settled answer, sums the conversation's `pi.usage` (`UsageDoc`) into
   `usedTokens` / `costUsd` / `turns`, marks the session `done` or `failed`, and writes a
   `SubagentReportsDoc` entry.
+- `abort` — terminal (`aborted`).
+
+Two numbers that read alike: the row's `turns` counts **settled runs**, while "Stopped at N turns"
+names the **tool rounds** of the run that hit the cap (`RunFailure.detail`, e.g. `"1 turn"`). A
+resumed run adds one settled run and starts a fresh round window.
 
 **A turn-limit stop is a pause, not a failure (#141).** `pi.live` ends a run at the conversation's
 `maxTurns` with `unanswered` + `reason: "turn_limit"`, and documents that "a continue resumes on its
 results". Phoenix now uses that: the settle sets `continuable: true` on the row and on the report, the
 summary reads `Stopped at N turns — resumable: subagent_continue <key>`, `lastError` stays `null` (so
 the dashboard does not render it as a Failure), and the report line says `paused (resumable)`.
+
+A refused resume changes nothing (#144 review). The warm-worker accounting reset is applied to a
+_view_ for the budget gate and only **written** once the budget, lease and concurrency gates have
+passed: a `harness.commit` callback persists whatever it returns, so mutating the row before the
+refusals let a denied resume zero the accounting of the row it refused to touch. `close()` likewise
+retries once around read → abort → commit, and if the row keeps moving it reports the state it
+actually observed rather than the one it assumed.
 
 A steer or a fresh input on a paused row starts a run, and **clears `continuable`** at the same time
 (`steerSession`): while the flag lingered on a `running` row, `continueSession()` would start a second
@@ -191,10 +203,11 @@ running dashboard image, which drops the _whole_ snapshot rather than one row.
 durable task that can still settle (`taskMayResume`), an exhausted `budgetTokens`/`usdBudget`, a
 staging lease held by another live writer (read-only rows skip the lease), or the concurrency cap.
 Every refusal mirrors a gate the run itself would apply, so "resumed" is never followed by the same
-failure. It is in `DELEGATION_RESERVED_TOOLS`: a delegate that could resume would hand itself (or a
-sibling) a fresh round window past the cap its owner set.
-
-- `abort` — terminal (`aborted`).
+failure. For the warm worker (`kind: "worker"`) it applies the same per-run reset as
+`subagent_spawn({ warm: true })` — cumulative conversation usage would otherwise refuse a healthy
+session, and the previous task's round cap would apply to the resumed run. It is in
+`DELEGATION_RESERVED_TOOLS`: a delegate that could resume would hand itself (or a sibling) a fresh
+round window past the cap its owner set.
 
 **Reports** become `followUp` inputs in `agent:main:main`, keyed by their originating task.
 The harness stores model admission, accounting, lease release and task settlement together.
