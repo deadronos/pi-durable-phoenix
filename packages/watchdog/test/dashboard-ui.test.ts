@@ -438,10 +438,17 @@ function snapshotRuntimeClient(): {
 }
 
 /** Enough of the Selection API for the log viewer's "do not delete the selection" guard. */
+type FakeRange = {
+  startContainer: FakeElement;
+  endContainer: FakeElement;
+  /** Browsers implement `Range#intersectsNode`; this models it with an explicit covered set. */
+  intersectsNode?: (node: FakeElement) => boolean;
+};
+
 type FakeSelection = {
   isCollapsed: boolean;
   rangeCount: number;
-  getRangeAt: (index: number) => { startContainer: FakeElement; endContainer: FakeElement } | null;
+  getRangeAt: (index: number) => FakeRange | null;
 };
 
 function validSnapshot() {
@@ -1277,30 +1284,73 @@ describe("Control UI Shell Contract", () => {
     assert.equal(pruned.els.logsView.children.at(-1)?.textContent, "line-200");
   });
 
-  it("never removes a node the reader's selection is anchored in (#118)", () => {
+  it("keeps pruning nodes the reader's selection does not cover (#118, #139 review)", () => {
     const client = snapshotRuntimeClient();
     client.els.autoscroll.checked = false;
-    const lines = Array.from({ length: 199 }, (_, index) => `line-${index}`);
-    client.renderSnapshot({ ...validSnapshot(), recentLogs: lines });
-    const anchor = client.els.logsView.children[0] as FakeElement;
+    // `shifted(k)` is a full 200-line window whose first line is `line-k`, so every update below
+    // really prunes: `planLogAppend` for a one-line shift is `{ drop: 1 }`.
+    const shifted = (k: number) =>
+      Array.from({ length: 200 }, (_, index) => `line-${index + k}`);
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(0) });
+    assert.equal(client.els.logsView.children.length, 200);
+
+    // A selection in the middle of the panel. The update below really does prune (a 200-line window
+    // shifted by one has `drop: 1`), and the selected nodes are not the oldest one — so pruning must
+    // continue. The guard this replaces asked "is the range anywhere in the panel?" and dropped
+    // nothing, which grew the DOM by one node per frame for as long as the selection was held.
+    const anchor = client.els.logsView.children[5] as FakeElement;
+    const covered = new Set(client.els.logsView.children.slice(5, 10));
     client.setSelection({
       isCollapsed: false,
       rangeCount: 1,
       getRangeAt: () => ({
         startContainer: anchor,
-        endContainer: client.els.logsView.children[5] as FakeElement,
+        endContainer: client.els.logsView.children[9] as FakeElement,
+        intersectsNode: (node) => covered.has(node),
       }),
     });
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(1) });
+    assert.equal(client.els.logsView.children.length, 200, "pruning continued past the selection");
+    assert.equal(client.els.logsView.children[0]?.textContent, "line-1", "the oldest node went");
+    assert.ok(client.els.logsView.children.includes(anchor), "the selected node survived");
 
-    // The update wants to prune the oldest node — the one the range starts in.
-    client.renderSnapshot({ ...validSnapshot(), recentLogs: [...lines, "line-199"] });
-    assert.equal(client.els.logsView.children[0], anchor, "a copy in progress keeps its nodes");
+    // Now the selection covers the oldest node: this update must not remove anything, because
+    // removing it collapses the copy in progress. This is the assertion that makes the guard
+    // load-bearing — without it the node count stays at 200 instead of 201.
+    const oldest = client.els.logsView.children[0] as FakeElement;
+    client.setSelection({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: oldest,
+        endContainer: client.els.logsView.children[3] as FakeElement,
+        intersectsNode: (node) => node === oldest,
+      }),
+    });
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(2) });
+    assert.equal(client.els.logsView.children.length, 201, "a copy in progress keeps its node");
+    assert.equal(client.els.logsView.children[0], oldest, "the anchored node was not replaced");
 
-    // Once the selection is cleared, the next update prunes back to the cap.
+    // Once the selection is cleared, the next update prunes back to the cap (and the deferred node
+    // goes with it).
     client.setSelection(null);
-    client.renderSnapshot({ ...validSnapshot(), recentLogs: [...lines, "line-199", "line-200"] });
-    assert.equal(client.els.logsView.children.length, 200);
-    assert.notEqual(client.els.logsView.children[0], anchor);
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(3) });
+    assert.equal(client.els.logsView.children.length, 200, "the deferred prune caught up");
+    assert.equal(client.els.logsView.children[0]?.textContent, "line-3");
+
+    // The fallback path for engines without `Range#intersectsNode` keeps the same behaviour.
+    const fallbackAnchor = client.els.logsView.children[0] as FakeElement;
+    client.setSelection({
+      isCollapsed: false,
+      rangeCount: 1,
+      getRangeAt: () => ({
+        startContainer: fallbackAnchor,
+        endContainer: client.els.logsView.children[2] as FakeElement,
+      }),
+    });
+    client.renderSnapshot({ ...validSnapshot(), recentLogs: shifted(4) });
+    assert.equal(client.els.logsView.children.length, 201);
+    assert.equal(client.els.logsView.children[0], fallbackAnchor);
   });
 
   it("batches live log events into one frame instead of one render per line (#118)", async () => {
