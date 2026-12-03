@@ -8,7 +8,10 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
 - `packages/channel-telegram` (`@pi-phoenix/channel-telegram`) — grammY Telegram bot adapter. `TELEGRAM_COMMAND_GROUPS` is the single command table for `/help` and the ☰ menu, and a test compares it with `README.md`'s hand-written list (#121); `/start` and `/status` render the same facts through `formatStatusLines()`. Also inline approval buttons, one error wrapper that replies with a redacted message (`replyRedacted` covers the inline `catch` paths, including the `/compact` result), and the single redaction choke point for everything user-visible (`sendChunked`, live progress edits, failure/abort finalisation, approval summaries).
 - `packages/agent` (`@pi-phoenix/agent`) — Pi Durable agent runtime (`runtime.ts`), the Phoenix tools and the `beforeTool` gate in `src/tools/`, the hot zone (`hotzone.ts`), durable cron/heartbeat, hot-loadable plugins, MCP stdio bridge, and approval gates.
   `src/sessions.ts` is now the composition root: `sessions/subagent-task.ts` runs one worker
-  submission, `sessions/lifecycle.ts` creates/steers/closes sessions, `sessions/supervisor.ts` owns
+  submission, `sessions/lifecycle.ts` is the compatibility façade over `sessions/admission.ts`
+  (creation and task admission), `sessions/steering.ts` (steer and continue), and
+  `sessions/closure.ts` (close); transaction ownership remains in the operation that commits each
+  admission or state transition. `sessions/supervisor.ts` owns
   liveness/nudge/reclaim, `sessions/messaging.ts` the inter-session bus, and
   `sessions/{maintenance,budget,lease,reports,tools,types}.ts` the smaller pieces; every method's
   logic moved verbatim and `test/sessions-surface.test.ts` pins the pre-split export/prototype
