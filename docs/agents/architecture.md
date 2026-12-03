@@ -26,7 +26,11 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   live progress line (`formatLiveStatus`, thinking and the running-output tail), `runtime/usage.ts`
   aggregates token/cost totals, `runtime/entry-text.ts` reads assistant-entry text,
   `runtime/agent-change.ts` builds the per-turn agent change; `runtime/tooling.ts` owns model
-  thinking/compaction resolution, the tool-exposure surface and the tool-call counter flush;
+  thinking/compaction resolution, the tool-exposure surface, the tool-call counter extension, and
+  the tool-call counter flush;
+  `runtime/config-store.ts` owns `PhoenixConfigStore` validation/rejection auditing and owner
+  notification; `runtime/budget.ts` wires `BudgetGuard` usage readers and sinks; `runtime/harness.ts`
+  opens `Harness` and initializes the root conversation;
   `runtime/usage.ts` also owns the `/usage` reader and the dashboard snapshot writer; `runtime/backup.ts` owns the backup
   set (sources, worker-thread copy, 60 s schedule); `runtime/control.ts` the deploy/rebuild/view
   surface; `runtime/lifecycle.ts` the heartbeat file, the 60 s
@@ -35,8 +39,9 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   hands `prepareConversation` to `runtime/control-ui.ts` instead of defining it itself; and the returned object's remaining surfaces are built by
   `runtime/{skills,approvals,plugins,mcp,sessions,control-ui}.ts` — each a
   `(deps) => Pick<PhoenixRuntime, …>` constructor, so the interface keeps typing every member and
-  its parameters. The public types (`PhoenixRuntime`, its options, prompt/prune shapes) live in
-  `runtime/types.ts` and are re-exported, so `runtime.ts` (1,895 → 631 lines) is the composition
+  its parameters (`runtime/sessions.ts` also owns `createSessionsProxy`, `SessionManager` wiring,
+  and boot-time session/worktree recovery). The public types (`PhoenixRuntime`, its options, prompt/prune shapes) live in
+  `runtime/types.ts` and are re-exported, so `runtime.ts` (1,895 → 438 lines) is the composition
   root only, and `test/runtime-surface.test.ts` pins the pre-split export list, every runtime member
   with its arity, and the helper output for fixed inputs.
   `src/cron.ts` is the stable cron façade: `CronManager` owns job admission/removal and `phoenix-cron` tool registration; `src/cron-task.ts` owns schedule/heartbeat policy and the registered durable task phases. The task factory remains the recovery boundary, and heartbeat classifier choices are checkpointed in the task-scoped decision doc by scheduled tick before the heartbeat is admitted.
