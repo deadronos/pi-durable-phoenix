@@ -176,5 +176,6 @@ transport and response mapping only, so validation and redaction stay in the con
 being re-implemented per backend. A heartbeat task first commits its choice in a task-scoped
 document keyed by the scheduled tick, then applies it. Recovery reuses that decision, and the next
 tick replaces it so repeated runs use bounded storage. The Pi Durable task and normal heartbeat
-admission remain responsible for scheduling and execution. A second provider is the trigger to
-revisit extracting the adapters as a workspace package.
+admission remain responsible for scheduling and execution. Revisit extracting the bundled
+adapters as a workspace package when another consumer needs them or they need an independent
+release lifecycle (#230).
