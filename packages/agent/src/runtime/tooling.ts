@@ -2,7 +2,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai/models";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai/models";
 import type { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import type { Harness } from "@earendil-works/pi-durable";
+import {
+  defineExtension,
+  type Extension,
+  type Harness,
+  hook,
+  ToolTask,
+} from "@earendil-works/pi-durable";
 import {
   describeCompaction,
   describeLoopGuard,
@@ -181,4 +187,24 @@ export function createToolUsageWriter(deps: {
   };
 
   return { flush: serialised(flushPendingToolUsage) };
+}
+
+/**
+ * Counts top-level and nested tool calls in memory so they can be flushed on the 60 s heartbeat
+ * pass instead of committing on every tool invocation (#66).
+ */
+export function createToolUsageExtension(toolCounters: ToolUsageState): Extension {
+  return defineExtension({
+    name: "phoenix-tool-usage",
+    hooks: [
+      hook(ToolTask, {
+        beforeTool: (call) => {
+          const bucket = call.parent === undefined ? toolCounters.calls : toolCounters.nested;
+          bucket[call.name] = (bucket[call.name] ?? 0) + 1;
+          toolCounters.updatedAt = Date.now();
+          return undefined;
+        },
+      }),
+    ],
+  });
 }

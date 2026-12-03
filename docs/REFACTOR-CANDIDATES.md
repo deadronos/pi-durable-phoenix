@@ -7,7 +7,6 @@ Pruned on 2026-12-03 after completing the 2026-12-02 modularization pass (dashbo
 | File                                                                          | Lines | Notes                                                                                                                                                                                        |
 | ----------------------------------------------------------------------------- | ----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [Watchdog supervisor](../packages/watchdog/src/watchdog.ts)                   |   712 | Snapshot projection already extracted to `watchdog-status.ts`. Keep child exits, freshness checks, restart, and rollback transitions together until lifecycle tests warrant a further split. |
-| [Agent runtime](../packages/agent/src/runtime.ts)                             |   664 | Composition root over `runtime/*`. Defer further splitting unless startup wiring develops a cohesive feature-specific block.                                                                 |
 | [Sessions browser view](../packages/watchdog/src/ui/client/views/sessions.js) |   618 | Candidate to separate transcript rendering/comparison from search and selection while keeping page history and request cancellation under one owner.                                         |
 
 ## Remaining minor follow-ups
