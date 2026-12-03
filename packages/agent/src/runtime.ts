@@ -20,7 +20,6 @@ import {
   DEFAULT_SESSION_RETENTION,
   ConversationPersonaDoc,
   ConversationRoleDoc,
-  createMemoryExtension,
   resolveCompactionSettings,
   getIpcPaths,
   MemoryManager,
@@ -46,6 +45,7 @@ import type { PhoenixSessionsApi } from "./tools/sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { PluginManager } from "./plugins.ts";
 import { createSkillsExtension, SkillManager } from "./skills.ts";
+import { createMemoryExtension } from "./memory.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";
