@@ -22,7 +22,11 @@ export default {
         method: "POST",
         signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ task: request.task, context: request.context }),
+        body: JSON.stringify({
+          task: request.task,
+          choices: request.choices,
+          context: request.context,
+        }),
       });
       if (!response.ok) return undefined;
       return await response.json(); // e.g. { choice: "skip", confidence: 0.9 }
