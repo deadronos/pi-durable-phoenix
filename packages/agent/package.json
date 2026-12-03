@@ -16,7 +16,8 @@
     "@earendil-works/pi-mcp": "^1.7.0",
     "@earendil-works/pi-schema": "^1.7.0",
     "@pi-phoenix/channel-telegram": "workspace:*",
-    "@pi-phoenix/core": "workspace:*"
+    "@pi-phoenix/core": "workspace:*",
+    "@pi-phoenix/memory": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

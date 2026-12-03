@@ -12,7 +12,7 @@ import {
   resolveOriginMain,
 } from "@pi-phoenix/core";
 
-const PACKAGES = ["agent", "core"];
+const PACKAGES = ["agent", "core", "memory"];
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" });

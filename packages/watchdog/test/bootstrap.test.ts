@@ -71,6 +71,9 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "format.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "worker.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "index.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "storage.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "extension.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "channel-telegram", "src", "index.ts")));
 
       // Verify no lingering .tmp- or .old- directories remain
@@ -126,6 +129,14 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
     assert.ok(
       copyLines.some((line) => /^COPY\s+docs\s/.test(line)),
       "Dockerfile must COPY docs/ for the AGENTS.md links to resolve",
+    );
+    assert.ok(
+      copyLines.some((line) =>
+        /^COPY\s+packages\/memory\/package\.json\s+packages\/memory\/tsconfig\.json\s+\.\/packages\/memory\/$/.test(
+          line,
+        ),
+      ),
+      "Dockerfile must COPY packages/memory manifests before pnpm install",
     );
   });
 

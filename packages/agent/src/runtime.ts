@@ -22,7 +22,6 @@ import {
   ConversationRoleDoc,
   resolveCompactionSettings,
   getIpcPaths,
-  MemoryManager,
   PersonaManager,
   PhoenixConfigStore,
   resolvePersonasDir,
@@ -30,6 +29,8 @@ import {
   type ToolExposurePolicy,
   type ToolUsageState,
 } from "@pi-phoenix/core";
+import { createMemoryExtension } from "@pi-phoenix/memory/extension";
+import { MemoryManager } from "@pi-phoenix/memory/storage";
 import { ApprovalManager, ApprovalsDoc, createApprovalExtension } from "./approvals.ts";
 import { createBootNoticeTask } from "./boot-notices.ts";
 import { createCronExtension, CronManager, extractTextFromEntryRecord } from "./cron.ts";
@@ -45,7 +46,6 @@ import type { PhoenixSessionsApi } from "./tools/sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { PluginManager } from "./plugins.ts";
 import { createSkillsExtension, SkillManager } from "./skills.ts";
-import { createMemoryExtension } from "./memory.ts";
 import { buildPhoenixRegistry } from "./tools/index.ts";
 import { createLoopGuardExtension } from "./loop-guard.ts";
 import { createUntrustedExtension } from "./untrusted.ts";

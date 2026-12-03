@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
-import { MemoryManager } from "@pi-phoenix/core";
+import { MemoryManager } from "@pi-phoenix/memory/storage";
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), "phoenix-memory-"));
@@ -21,6 +21,7 @@ function fixture() {
   });
   return {
     dir,
+    dataDir,
     manager,
     memoryDir,
     longTerm,
@@ -169,6 +170,82 @@ describe("memory index (#116)", () => {
       }
     } finally {
       f.cleanup();
+    }
+  });
+
+  it("opens an existing legacy database without size_bytes and recalls notes (#207)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-memory-legacy-"));
+    try {
+      const dataDir = join(dir, "data");
+      const memoryDir = join(dir, "memory");
+      const longTerm = join(dir, "MEMORY.md");
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(memoryDir, { recursive: true });
+
+      const daily = join(memoryDir, "2026-11-20.md");
+      writeFileSync(longTerm, "# MEMORY.md\n\n## Core\nLegacy long-term recall fact.\n", "utf8");
+      writeFileSync(daily, "# Daily\n\n## Ops\nLegacy daily incident note.\n", "utf8");
+
+      const dbPath = join(dataDir, "memory.sqlite");
+      const legacyDb = new DatabaseSync(dbPath);
+      try {
+        legacyDb.exec(`
+          CREATE TABLE memory_files (
+            path TEXT PRIMARY KEY,
+            mtime_ms REAL NOT NULL
+          );
+          CREATE VIRTUAL TABLE memory_fts USING fts5(
+            path,
+            heading,
+            body,
+            tokenize='porter unicode61'
+          );
+        `);
+        const ltStat = statSync(longTerm);
+        legacyDb
+          .prepare("INSERT INTO memory_files (path, mtime_ms) VALUES (?, ?)")
+          .run("MEMORY.md", ltStat.mtimeMs);
+        legacyDb
+          .prepare("INSERT INTO memory_fts (path, heading, body) VALUES (?, ?, ?)")
+          .run("MEMORY.md", "Core", "Stale legacy body");
+      } finally {
+        legacyDb.close();
+      }
+
+      const manager = new MemoryManager({
+        dataDir,
+        memoryDir,
+        getLongTermMemoryPath: () => longTerm,
+      });
+      try {
+        assert.equal(manager.dbPath, dbPath);
+        const longTermHits = manager.search("Legacy long-term recall");
+        assert.equal(longTermHits.length, 1);
+        assert.equal(longTermHits[0]?.path, "MEMORY.md");
+
+        const dailyHits = manager.search("Legacy daily incident");
+        assert.equal(dailyHits.length, 1);
+        assert.equal(dailyHits[0]?.path, "memory/2026-11-20.md");
+
+        // Re-opening the upgraded DB preserves recall on subsequent boots.
+      } finally {
+        manager.close();
+      }
+
+      const reopened = new MemoryManager({
+        dataDir,
+        memoryDir,
+        getLongTermMemoryPath: () => longTerm,
+      });
+      try {
+        assert.equal(reopened.dbPath, dbPath);
+        assert.equal(reopened.info().indexedFiles, 2);
+        assert.equal(reopened.search("Legacy long-term recall").length, 1);
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

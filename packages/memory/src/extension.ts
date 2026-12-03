@@ -6,7 +6,7 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
-import type { MemoryManager } from "@pi-phoenix/core";
+import type { MemoryManager } from "./storage.ts";
 
 export function createMemoryExtension(memoryManager: MemoryManager) {
   const memorySearch = defineTool({

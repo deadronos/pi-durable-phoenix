@@ -146,7 +146,7 @@ async function probeCron(): Promise<void> {
 }
 
 async function probeMemory(): Promise<void> {
-  const { MemoryManager } = await import("../packages/core/src/memory.ts");
+  const { MemoryManager } = await import("../packages/memory/src/storage.ts");
   const dir = tempDir("phoenix-perf-memory-");
   try {
     const memoryDir = join(dir, "memory");
@@ -355,7 +355,7 @@ async function probeBackup(): Promise<void> {
 
 async function probeDeployDiff(): Promise<void> {
   const { diffWorkingTreeVsGit } = await import("../packages/core/src/deploy-report.ts");
-  const packages = ["core", "agent", "channel-telegram"];
+  const packages = ["core", "memory", "agent", "channel-telegram"];
   const rev = await new Promise<string | null>((done) => {
     execFile("git", ["rev-parse", "HEAD~1"], { cwd: repoRoot }, (error, stdout) => {
       done(error === null ? stdout.trim() : null);

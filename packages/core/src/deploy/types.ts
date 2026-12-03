@@ -1,7 +1,7 @@
 import type { AuditEvent } from "../backups.ts";
 import type { SlotName } from "../ipc.ts";
 
-export const DEPLOY_PACKAGES = ["core", "channel-telegram", "agent"] as const;
+export const DEPLOY_PACKAGES = ["core", "memory", "channel-telegram", "agent"] as const;
 
 export interface TreeDiff {
   equal: boolean;

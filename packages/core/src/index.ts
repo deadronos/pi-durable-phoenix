@@ -200,7 +200,6 @@ export {
   writeJsonAtomic,
   writeRebuildRequest,
 } from "./ipc.ts";
-export { MemoryManager, type MemoryManagerOptions, type MemorySearchHit } from "./memory.ts";
 export {
   ConversationPersonaDoc,
   HEARTBEAT_FILE,
