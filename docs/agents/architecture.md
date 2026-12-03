@@ -703,12 +703,17 @@ The agent resolves the provider by name (`selectProvider` in `agent/src/decision
 specific first: a workspace plugin's optional `decisionProvider` export, the built-in **`kev`**
 adapter, or an OpenAI-compatible endpoint from `decisionModel.providers.<id>`. `kev` is _not_
 OpenAI-shaped — it posts to `/v1/systemone` with one `choice` question whose `criteria` are the
-caller's labels and probes `GET /v1/models` — so it cannot be served by the OpenAI adapter; adding a
-backend with a different wire protocol means adding an adapter branch, not a config key.
+caller's labels and probes `GET /v1/models`. A backend with a different protocol can supply its
+transport and response mapping through a workspace plugin.
 
-A **second provider** is the point to revisit a workspace package (#209). One adapter is agent-local;
-two independent adapters, or a consumer that needs them outside the agent, would justify extracting
-the provider boundary. Until then the adapter stays bundled with the agent.
+For a minimal plugin registration example and its loader contract, see
+[`decision-model-providers.md`](decision-model-providers.md). The integration test
+`packages/agent/test/decision-model.test.ts` loads a workspace plugin and exercises provider
+selection through the normal heartbeat path.
+
+The Kev and OpenAI-compatible adapters are bundled with the agent. Revisit a workspace package
+when another consumer needs the bundled adapters or they need an independent release lifecycle
+(#230).
 
 Every failure path returns `req.fallback` with `source: "fallback"` and has its own test against a
 real `node:http` server: unreachable, non-2xx, deadline, unparsable body, out-of-enum choice, low
