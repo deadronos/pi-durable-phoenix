@@ -47,6 +47,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: ^1.7.0
         version: 1.7.0
+      '@pi-phoenix/backups':
+        specifier: workspace:*
+        version: link:../backups
       '@pi-phoenix/channel-telegram':
         specifier: workspace:*
         version: link:../channel-telegram
@@ -66,6 +69,15 @@ importers:
       oxlint:
         specifier: ^1.95.0
         version: 1.95.0
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/backups:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
@@ -106,6 +118,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: ^1.7.0
         version: 1.7.0
+      '@pi-phoenix/backups':
+        specifier: workspace:*
+        version: link:../backups
     devDependencies:
       '@types/node':
         specifier: ^26.6.11

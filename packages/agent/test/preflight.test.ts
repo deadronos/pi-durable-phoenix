@@ -35,10 +35,10 @@ describe("Slot Preflight Regression (#16)", () => {
   });
 
   it("keeps the slot test suite free of packages a slot does not contain", () => {
-    // A slot has packages/{core,memory,channel-telegram,agent} only. Any test importing another package's
+    // A slot has packages/{core,backups,memory,channel-telegram,agent} only. Any test importing another package's
     // source compiles in CI but breaks `pnpm -r typecheck` inside a slot, which is where preflight
     // runs (#63).
-    const slotPackages = new Set(["core", "memory", "channel-telegram", "agent"]);
+    const slotPackages = new Set(["core", "backups", "memory", "channel-telegram", "agent"]);
     // `../../src/...` from `test/fixtures/` stays inside this package; only a *package* that is
     // absent from a slot breaks the slot typecheck.
     const intraPackage = new Set(["src", "test"]);

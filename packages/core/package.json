@@ -12,7 +12,8 @@
   "dependencies": {
     "@earendil-works/chord": "^1.7.0",
     "@earendil-works/pi-durable": "^1.7.0",
-    "@earendil-works/pi-schema": "^1.7.0"
+    "@earendil-works/pi-schema": "^1.7.0",
+    "@pi-phoenix/backups": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

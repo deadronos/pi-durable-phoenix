@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { readAuditEvents } from "../backups.ts";
+import { readAuditEvents } from "../audit.ts";
 import { diffWorkingTreeVsGit, resolveOriginMain } from "./git.ts";
 import {
   DEPLOY_PACKAGES,

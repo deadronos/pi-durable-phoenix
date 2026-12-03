@@ -8,7 +8,7 @@ import { join } from "node:path";
  * This deliberately duplicates the layout from `packages/watchdog/src/bootstrap.ts` instead of
  * importing it. Two constraints make sharing impossible:
  *
- * - a slot contains only `packages/{core,memory,channel-telegram,agent}`, so a test that imports the
+ * - a slot contains only `packages/{core,backups,memory,channel-telegram,agent}`, so a test that imports the
  *   watchdog compiles in CI but breaks `pnpm -r typecheck` inside a slot — exactly the bug #63
  *   reported;
  * - the watchdog depends on nothing but node builtins, because it has to boot when the agent code
@@ -18,7 +18,7 @@ import { join } from "node:path";
  * this fixture, so if the slot layout changes and this copy is not updated, that test fails.
  */
 
-const SLOT_PACKAGES = ["core", "memory", "channel-telegram", "agent"] as const;
+const SLOT_PACKAGES = ["core", "backups", "memory", "channel-telegram", "agent"] as const;
 const SLOT_ROOT_FILES = ["tsconfig.base.json", ".oxlintrc.json", ".oxfmtrc.json", "AGENTS.md"];
 const SLOT_TOOLCHAIN_PACKAGES = ["@types/node", "oxfmt", "oxlint", "typescript"] as const;
 

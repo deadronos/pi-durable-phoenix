@@ -24,6 +24,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const packagesDir = resolve(here, "..", "..");
 const watchdogSrc = join(packagesDir, "watchdog", "src");
 const coreSrc = join(packagesDir, "core", "src");
+const backupsSrc = join(packagesDir, "backups", "src");
 
 /**
  * The watchdog may import exactly **one** core module: `core/src/node.ts`, core's explicit
@@ -116,7 +117,8 @@ describe("watchdog imports stay builtin-only (#139 review)", () => {
   it("keeps the allowlisted core modules free of bare value imports", () => {
     const offenders: string[] = [];
     const seen = new Set<string>();
-    const queue = [...ALLOWED_CORE_MODULES];
+    // Worker source is loaded by URL rather than import(), so include it explicitly in the graph.
+    const queue = [...ALLOWED_CORE_MODULES, join(backupsSrc, "worker.ts")];
     while (queue.length > 0) {
       const file = queue.pop() as string;
       if (seen.has(file)) continue;
@@ -129,7 +131,8 @@ describe("watchdog imports stay builtin-only (#139 review)", () => {
         if (isBuiltin(ref.specifier)) continue;
         if (isRelative(ref.specifier)) {
           const target = resolve(dirname(file), ref.specifier);
-          if (target.startsWith(coreSrc + sep)) queue.push(target);
+          if (target.startsWith(coreSrc + sep) || target.startsWith(backupsSrc + sep))
+            queue.push(target);
           continue;
         }
         offenders.push(`${label(file)}:${ref.line} imports bare specifier "${ref.specifier}"`);
@@ -137,5 +140,10 @@ describe("watchdog imports stay builtin-only (#139 review)", () => {
     }
     assert.deepEqual(offenders, []);
     assert.ok(seen.has(join(coreSrc, "control-ui.ts")), "the walk reached control-ui.ts");
+    assert.ok(
+      seen.has(join(backupsSrc, "index.ts")),
+      "the walk reached the extracted backup engine",
+    );
+    assert.ok(seen.has(join(backupsSrc, "worker.ts")), "the walk reached the backup worker");
   });
 });

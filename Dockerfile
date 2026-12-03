@@ -49,6 +49,7 @@ WORKDIR /app
 
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json .oxlintrc.json .oxfmtrc.json ./
 COPY packages/core/package.json packages/core/tsconfig.json ./packages/core/
+COPY packages/backups/package.json packages/backups/tsconfig.json ./packages/backups/
 COPY packages/memory/package.json packages/memory/tsconfig.json ./packages/memory/
 COPY packages/channel-telegram/package.json packages/channel-telegram/tsconfig.json ./packages/channel-telegram/
 COPY packages/agent/package.json packages/agent/tsconfig.json ./packages/agent/
