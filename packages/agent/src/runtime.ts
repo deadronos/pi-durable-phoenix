@@ -7,30 +7,20 @@ import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import {
   defineExtension,
   type Extension,
-  Harness,
-  hook,
+  type Harness,
   ROOT_CONVERSATION_ID,
-  ToolTask,
-  UsageDoc,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
-  appendAuditEvent,
-  ConversationPersonaDoc,
-  ConversationRoleDoc,
-  resolveCompactionSettings,
   getIpcPaths,
   PersonaManager,
-  PhoenixConfigStore,
-  readAuditEvents,
   resolvePersonasDir,
   sanitizePersonaName,
   type ToolExposurePolicy,
   type ToolUsageState,
 } from "@pi-phoenix/core";
-import { DEFAULT_SESSION_RETENTION, SessionsDoc } from "./sessions/state.ts";
 import { createMemoryExtension } from "@pi-phoenix/memory/extension";
 import { MemoryManager } from "@pi-phoenix/memory/storage";
 import { ApprovalManager, ApprovalsDoc, createApprovalExtension } from "./approvals.ts";
@@ -41,10 +31,8 @@ import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
 import { HotZone } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
-import { createBudgetGuard, usageStateToCounters } from "./budget/index.ts";
 import { createDecisionService } from "./decision-model.ts";
-import { createSubagentTask, SessionManager } from "./sessions.ts";
-import type { PhoenixSessionsApi } from "./tools/sessions.ts";
+import { createSubagentTask, type SessionManager } from "./sessions.ts";
 import { McpManager } from "./mcp.ts";
 import { PluginManager } from "./plugins.ts";
 import { createSkillsExtension, SkillManager } from "./skills.ts";
@@ -72,15 +60,26 @@ export type {
 } from "./runtime/types.ts";
 import { createApprovalsApi } from "./runtime/approvals.ts";
 import { createBackup } from "./runtime/backup.ts";
+import { createRuntimeBudgetGuard } from "./runtime/budget.ts";
+import { createRuntimeConfigStore } from "./runtime/config-store.ts";
 import { createControlUiApi } from "./runtime/control-ui.ts";
 import { createConversation } from "./runtime/conversation.ts";
 import { createControlApi } from "./runtime/control.ts";
-import { buildConversationAgentChange } from "./runtime/agent-change.ts";
+import { initRootConversation, openRuntimeHarness } from "./runtime/harness.ts";
 import { createLifecycle } from "./runtime/lifecycle.ts";
 import { createMcpApi } from "./runtime/mcp.ts";
 import { createPluginsApi } from "./runtime/plugins.ts";
-import { createSessionsApi } from "./runtime/sessions.ts";
-import { createToolingApi, createToolUsageWriter } from "./runtime/tooling.ts";
+import {
+  createRuntimeSessionManager,
+  createSessionsApi,
+  createSessionsProxy,
+  recoverSessionsOnBoot,
+} from "./runtime/sessions.ts";
+import {
+  createToolingApi,
+  createToolUsageExtension,
+  createToolUsageWriter,
+} from "./runtime/tooling.ts";
 import { createSkillsApi } from "./runtime/skills.ts";
 import { readConversationEntryText } from "./runtime/entry-text.ts";
 import { createUsage } from "./runtime/usage.ts";
@@ -99,35 +98,7 @@ export async function createPhoenixRuntime(
   mkdirSync(config.dataDir, { recursive: true });
 
   let ownerNotifier: ((text: string) => Promise<void> | void) | undefined;
-  let lastConfigRejection = "";
-  const configStore = new PhoenixConfigStore(config, {
-    onRejected: ({ errors, effective }) => {
-      // Dedupe by signature: a broken file is re-read on every mtime change, and nobody wants the
-      // same four errors every time an editor saves.
-      const signature = `${effective}|${errors.join("|")}`;
-      if (signature === lastConfigRejection) return;
-      lastConfigRejection = signature;
-      appendAuditEvent(join(config.dataDir, "deploy-history.jsonl"), {
-        timestamp: new Date().toISOString(),
-        type: "error",
-        slot: config.slot,
-        generation: config.generation,
-        summary: `Invalid phoenix.config.json (${effective === "defaults" ? "running on built-in defaults" : "keeping last valid values"}): ${errors.slice(0, 3).join("; ")}`,
-        details: { errors, effective },
-      });
-      void ownerNotifier?.(
-        [
-          "⚠️ phoenix.config.json is invalid — the edit was not applied.",
-          ...errors.slice(0, 5).map((error) => `• ${error}`),
-          "",
-          effective === "defaults"
-            ? "Running on built-in defaults (model, personas, roles and tools reverted)."
-            : "Still running the last valid configuration.",
-          "Fix the file and it reloads automatically; /status shows the current state.",
-        ].join("\n"),
-      );
-    },
-  });
+  const configStore = createRuntimeConfigStore(config, () => ownerNotifier);
   const initialBehavior = configStore.get();
   const personaManager = new PersonaManager(resolvePersonasDir(initialBehavior, config));
   const memoryDir = config.workspaceDir
@@ -152,51 +123,12 @@ export async function createPhoenixRuntime(
   let harness!: Harness;
   const auditPath = join(config.dataDir, "deploy-history.jsonl");
   const nowFn = options.now ?? Date.now;
-  const budgetGuard = createBudgetGuard({
+  const budgetGuard = createRuntimeBudgetGuard({
     harness: () => harness,
-    settings: () => configStore.get().budget,
+    configStore,
     now: nowFn,
-    usageReader: {
-      readUsage: async (context) => usageStateToCounters(await harness.usage(context)),
-      readSessionUsage: async (context) => {
-        const rows = Object.values((await harness.snapshot(SessionsDoc, context))?.sessions ?? {});
-        const entries = await Promise.all(
-          rows.map(async ({ conversationId, key }) => {
-            const usage = await harness.snapshot(UsageDoc, conversationId, context);
-            const counters = Object.values(
-              usageStateToCounters(usage ?? { models: {}, tools: {} }),
-            );
-            const total = counters.reduce(
-              (sum, item) => ({
-                tokens: sum.tokens + item.tokens,
-                usd: sum.usd + item.usd,
-              }),
-              { tokens: 0, usd: 0 },
-            );
-            return [key, total] as const;
-          }),
-        );
-        return Object.fromEntries(entries);
-      },
-    },
-    sinks: {
-      audit: (notice) => {
-        if (
-          readAuditEvents(auditPath, Number.MAX_SAFE_INTEGER).some(
-            (event) => event.details?.budgetNoticeId === notice.id,
-          )
-        ) {
-          return;
-        }
-        appendAuditEvent(auditPath, {
-          timestamp: new Date(nowFn()).toISOString(),
-          type: "budget",
-          summary: notice.text,
-          details: { budgetNoticeId: notice.id },
-        });
-      },
-      telegram: (notice) => proactiveHandler(notice.text, notice.id),
-    },
+    auditPath,
+    proactiveHandler,
   });
   const approvalManager = new ApprovalManager(() => harness, options.now);
   if (options.onApprovalRequested) {
@@ -253,20 +185,7 @@ export async function createPhoenixRuntime(
   const toolCounters: ToolUsageState = { calls: {}, nested: {}, updatedAt: 0 };
   const loopGuard = createLoopGuardExtension(configStore);
   const untrusted = createUntrustedExtension(configStore);
-
-  const toolUsageExtension = defineExtension({
-    name: "phoenix-tool-usage",
-    hooks: [
-      hook(ToolTask, {
-        beforeTool: (call) => {
-          const bucket = call.parent === undefined ? toolCounters.calls : toolCounters.nested;
-          bucket[call.name] = (bucket[call.name] ?? 0) + 1;
-          toolCounters.updatedAt = Date.now();
-          return undefined;
-        },
-      }),
-    ],
-  });
+  const toolUsageExtension = createToolUsageExtension(toolCounters);
 
   const skillsExtension = createSkillsExtension(getSkillManager);
   // Session liveness (#126): bound to the SessionManager once it exists, like `sessionsProxy`.
@@ -300,49 +219,7 @@ export async function createPhoenixRuntime(
   // The registry (and therefore the tool surface) is built before the harness exists,
   // so session tools talk to a proxy that is bound once the SessionManager is created.
   let sessionManagerRef: SessionManager | undefined;
-  const sessionsProxy: PhoenixSessionsApi = {
-    list: async () => (sessionManagerRef === undefined ? [] : sessionManagerRef.list()),
-    spawn: async (input) => {
-      if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
-      return sessionManagerRef.spawn(input);
-    },
-    spawnWarm: async (input) => {
-      if (sessionManagerRef === undefined) throw new Error("Sessions are not ready yet.");
-      return sessionManagerRef.spawnWarm(input);
-    },
-    breakLease: async (reason) =>
-      sessionManagerRef === undefined ? { released: null } : sessionManagerRef.breakLease(reason),
-    leaseStatus: async () =>
-      sessionManagerRef === undefined
-        ? { holder: null, expiresAt: 0 }
-        : sessionManagerRef.leaseStatus(),
-    pruneSessions: async (pruneOptions) =>
-      sessionManagerRef === undefined
-        ? { plan: { archive: [], delete: [], protected: [] }, applied: false }
-        : sessionManagerRef.pruneSessions(pruneOptions),
-    // The caller's conversation must survive this hop: dropping it made every steer look like an
-    // owner turn, which is the forgery the #128 review found (#130 re-review).
-    steer: async (key, message, fromConversationId) =>
-      sessionManagerRef === undefined
-        ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.steer(key, message, fromConversationId),
-    continue: async (key) =>
-      sessionManagerRef === undefined
-        ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.continueSession(key),
-    sendMessage: async (input) =>
-      sessionManagerRef === undefined
-        ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.sendMessage(input),
-    readInbox: async (input) =>
-      sessionManagerRef === undefined
-        ? { key: null, messages: [] }
-        : sessionManagerRef.readInbox(input),
-    close: async (key, closeOptions) =>
-      sessionManagerRef === undefined
-        ? { ok: false, error: "Sessions are not ready yet." }
-        : sessionManagerRef.close(key, closeOptions),
-  };
+  const sessionsProxy = createSessionsProxy(() => sessionManagerRef);
   // Tool exposure policy (#64): compiled into `deferred`/removal flags once, at registry build.
   // Editing `tools.defer`/`tools.without` therefore takes effect on the next boot, not on reload.
   const toolPolicy = (): ToolExposurePolicy => {
@@ -388,54 +265,15 @@ export async function createPhoenixRuntime(
   const mcpManager = new McpManager(registry, configStore);
   await mcpManager.reload();
 
-  harness = await Harness.open(
+  harness = await openRuntimeHarness({
     storage,
-    {
-      models,
-      registry,
-      now: options.now,
-      settings: () => {
-        const b = configStore.get();
-        const model = (options.models ?? defaultModels()).getModel(
-          b.model.provider,
-          b.model.modelId,
-        );
-        const compaction = resolveCompactionSettings(
-          b.harness.compaction,
-          model?.contextWindow ?? 0,
-        );
-        return {
-          steeringMode: b.harness.steeringMode,
-          followUpMode: b.harness.followUpMode,
-          afterFailedRun: "continue",
-          retry: b.harness.retry,
-          compaction: compaction.settings,
-        };
-      },
-      env: execution.resolve,
-      conversationCreated: async (tx, conversation) => {
-        // Propagate parent conversation role & persona into subagents and forks
-        const parentId = conversation.owner?.conversationId ?? conversation.parent?.conversationId;
-        if (parentId !== undefined) {
-          const parentRole = await tx.doc(ConversationRoleDoc, parentId);
-          const childRole = await tx.doc(ConversationRoleDoc, conversation.id);
-          childRole.role = parentRole.role;
-          childRole.userId = parentRole.userId;
-
-          const parentPersona = await tx.doc(ConversationPersonaDoc, parentId);
-          const childPersona = await tx.doc(ConversationPersonaDoc, conversation.id);
-          childPersona.name = parentPersona.name;
-        }
-      },
-      onReport: (report) => {
-        console.error("[pi-phoenix] harness report:", report.kind, report.error);
-        if (report.kind === "storage_failed" && options.onStorageFailed !== undefined) {
-          queueMicrotask(options.onStorageFailed);
-        }
-      },
-    },
-    BACKGROUND_CONTEXT,
-  );
+    models,
+    registry,
+    configStore,
+    execution,
+    now: options.now,
+    onStorageFailed: options.onStorageFailed,
+  });
   skillManager = new SkillManager({
     harness,
     skillsDir: config.workspaceDir
@@ -467,42 +305,16 @@ export async function createPhoenixRuntime(
   registry.install(
     defineExtension({ name: "phoenix-control-ui-chat", tasks: [controlUiChatTask] }),
   );
-  const sessionManager = new SessionManager({
+  const sessionManager = createRuntimeSessionManager({
     harness,
     registry,
     subagentTask,
-    defaultPersona: initialBehavior.personas.defaultPersona,
-    ownerUserId: config.allowedTelegramUserId,
-    defaultModel: {
-      provider: initialBehavior.model.provider,
-      modelId: initialBehavior.model.modelId,
-    },
-    stagingDir: config.stagingDir,
-    ...(options.now === undefined ? {} : { now: options.now }),
-    supervisor: () => configStore.get().sessions?.supervisor,
-    defaultBudgetTokens: options.defaultBudgetTokens ?? null,
-    defaultUsdBudget: options.defaultUsdBudget ?? null,
-    auditPath: join(config.dataDir, "deploy-history.jsonl"),
-    // #158: per-session checkouts, rooted in the writable workspace and outside the clone so a
-    // worktree never shows up in the shared checkout's `git status`.
-    ...(config.workspaceDir === undefined
-      ? {}
-      : {
-          worktrees: {
-            rootDir: join(config.workspaceDir, "worktrees"),
-            workspaceDir: config.workspaceDir,
-          },
-        }),
-    retention: () => {
-      const retention = configStore.get().sessions?.retention;
-      if (retention === undefined) return DEFAULT_SESSION_RETENTION;
-      return {
-        archiveAfterDays: retention.archiveAfterDays,
-        deleteAfterDays: retention.deleteAfterDays,
-        maxSessions: retention.maxSessions,
-        keep: retention.keep ?? DEFAULT_SESSION_RETENTION.keep,
-      };
-    },
+    initialBehavior,
+    config,
+    configStore,
+    now: options.now,
+    defaultBudgetTokens: options.defaultBudgetTokens,
+    defaultUsdBudget: options.defaultUsdBudget,
   });
   sessionManagerRef = sessionManager;
   sessionActivityRef = {
@@ -510,47 +322,9 @@ export async function createPhoenixRuntime(
       sessionManager.noteActivity(conversationId, delta, uncertainTool),
     noteMessage: async (conversationId) => sessionManager.noteActivity(conversationId),
   };
-  const root = await harness.root(BACKGROUND_CONTEXT, {
-    agent: buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
-  });
+  const root = await initRootConversation({ harness, initialBehavior, config });
 
-  await root.configure(
-    buildConversationAgentChange(initialBehavior, config.stagingDir, "owner"),
-    BACKGROUND_CONTEXT,
-  );
-
-  await harness.commit(async (tx) => {
-    const roleDoc = await tx.doc(ConversationRoleDoc, ROOT_CONVERSATION_ID);
-    roleDoc.role = "owner";
-    roleDoc.userId = config.allowedTelegramUserId;
-
-    const personaDoc = await tx.doc(ConversationPersonaDoc, ROOT_CONVERSATION_ID);
-    if (!personaDoc.name) {
-      personaDoc.name = initialBehavior.personas.defaultPersona;
-    }
-  }, BACKGROUND_CONTEXT);
-
-  await sessionManager.ensureMain(ROOT_CONVERSATION_ID);
-  await sessionManager.normalizePhases();
-  // #126: anything still busy belongs to a process that is gone — say so before it is forgotten.
-  await sessionManager.sweepOrphanedSessions().catch((error: unknown) => {
-    console.error("[pi-phoenix] Session boot sweep failed:", error);
-  });
-  // #158: an orphaned worktree is a silent disk-filler; reclaim what is clean, report what is not.
-  await sessionManager.sweepWorktrees().catch((error: unknown) => {
-    console.error("[pi-phoenix] Worktree boot sweep failed:", error);
-  });
-  await sessionManager.recoverReports();
-  // Retention runs at boot (idempotent, non-fatal) so the store cannot grow unbounded.
-  const pruneResult = await sessionManager.pruneSessions().catch(() => undefined);
-  if (
-    pruneResult !== undefined &&
-    pruneResult.plan.archive.length + pruneResult.plan.delete.length > 0
-  ) {
-    console.log(
-      `[pi-phoenix] Session retention: archived ${String(pruneResult.plan.archive.length)}, deleted ${String(pruneResult.plan.delete.length)}.`,
-    );
-  }
+  await recoverSessionsOnBoot(sessionManager);
 
   cronManager = new CronManager(harness, cronBundle.cronTask);
   // Materialize the approvals document at boot: `observeDoc()` cannot watch a document that does
