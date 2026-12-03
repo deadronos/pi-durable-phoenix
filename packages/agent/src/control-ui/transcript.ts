@@ -16,7 +16,7 @@ import {
   stripOriginMarker,
   textOf,
 } from "@pi-phoenix/core";
-import { sourceOf } from "./control-ui-provenance.ts";
+import { sourceOf } from "./provenance.ts";
 
 const TEXT_LIMIT = 4_096;
 // A second bounded window supplies provenance for replies whose prompt is just outside the page.

@@ -9,8 +9,8 @@ import {
   type ControlUiSessionSnapshot,
   MAIN_SESSION_KEY,
 } from "@pi-phoenix/core";
-import { usageTotals } from "./sessions.ts";
-import { publicSessionKey } from "./control-ui-session-keys.ts";
+import { usageTotals } from "../sessions.ts";
+import { publicSessionKey } from "./session-keys.ts";
 
 const TEXT_LIMIT = 4_096;
 const safeText = (text: string): string => redactAndClamp(text, TEXT_LIMIT);

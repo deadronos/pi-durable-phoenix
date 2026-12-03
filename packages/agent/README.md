@@ -4,7 +4,7 @@ The Pi Durable agent runtime, bundled extensions, durable session/delegation sta
 
 ## Ownership
 
-- **Runtime composition** (`src/index.ts`, `src/runtime.ts`, `src/runtime/*`) — Boots the Pi Durable harness, wires `@pi-phoenix/memory` (paths, backups, ordered shutdown), manages conversations, Control UI projection/chat (`src/control-ui-*.ts`), backups, heartbeats, and boot-notice recovery.
+- **Runtime composition** (`src/index.ts`, `src/runtime.ts`, `src/runtime/*`) — Boots the Pi Durable harness, wires `@pi-phoenix/memory` (paths, backups, ordered shutdown), manages conversations, Control UI admission, chat, and projection (`src/control-ui/*`), backups, heartbeats, and boot-notice recovery.
 - **Sessions & delegation** (`src/sessions.ts`, `src/sessions/*`, `src/worktrees.ts`) — Owns durable session docs (`SessionsDoc`, `SessionLeaseDoc`, `SubagentReportsDoc`), subagent task admission/steering/closure, inter-session messaging (`message-policy.ts`), supervisor nudge/reclaim policy (`supervisor-policy.ts`), and per-session git worktrees.
 - **Tools & authorization** (`src/tools/*`, `src/approvals.ts`, `src/untrusted.ts`) — Builds the tool registry with exposure policy, enforces the `beforeTool` role/approval gate (`roles.ts`), fences untrusted tool output in `afterTool`, and provides deploy, session, and messaging tools.
 - **Bundled extensions** (`src/cron.ts`, `src/cron-task.ts`, `src/skills.ts`, `src/budget/*`, `src/desktop/*`, `src/decision-model.ts`, `src/mcp.ts`) — Durable cron/heartbeat scheduling, skills, periodic usage budgets, shared headless desktop controller/tools, decision-model provider adapters, and MCP stdio bridge.

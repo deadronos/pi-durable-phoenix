@@ -14,7 +14,7 @@ import {
   SWAP_EXIT_CODE,
 } from "@pi-phoenix/core";
 
-import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui-adapter.ts";
+import { createControlUiAdapter, type ControlUiAdapter } from "./control-ui/adapter.ts";
 import {
   createExitPlan,
   createFatalHandler,

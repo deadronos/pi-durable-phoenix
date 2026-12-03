@@ -1,15 +1,11 @@
+import { ControlUiPromptDoc } from "./prompt-doc.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type Conversation, LiveDoc } from "@earendil-works/pi-durable";
-import {
-  ControlUiPromptDoc,
-  pruneControlUiPrompts,
-  type PhoenixBehaviorConfig,
-  type UserRole,
-} from "@pi-phoenix/core";
+import { pruneControlUiPrompts, type PhoenixBehaviorConfig, type UserRole } from "@pi-phoenix/core";
 import { SessionsDoc } from "../sessions/state.ts";
-import { findPublicSession } from "../control-ui-projection.ts";
+import { findPublicSession } from "./projection.ts";
 import type { BudgetGuard } from "../budget/index.ts";
-import { type createControlUiChatTask } from "../control-ui-chat-task.ts";
+import { type createControlUiChatTask } from "./chat-task.ts";
 import type { PhoenixRuntime } from "../runtime.ts";
 
 /**

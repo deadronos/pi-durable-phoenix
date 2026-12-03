@@ -1,8 +1,6 @@
 // This module is imported by `packages/watchdog` (dashboard renderer and control proxy), so it must
-// stay free of *value* imports outside node builtins and type-only relative imports — the watchdog
-// has to boot and serve the dashboard when the agent's dependency tree is broken. In particular the
-// `defineDoc` value import that used to live here is gone: `ControlUiPromptDoc` moved to
-// `control-ui-prompt-doc.ts`, which only the agent imports (#139 review).
+// stay free of *value* imports outside node builtins and type-only relative imports. The watchdog
+// has to boot and serve the dashboard when the agent's dependency tree is broken.
 import type {
   SessionKind,
   SessionModelRef,

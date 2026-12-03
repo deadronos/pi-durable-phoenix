@@ -1,3 +1,4 @@
+import { ControlUiPromptDoc } from "./prompt-doc.ts";
 import type { Context } from "@earendil-works/chord/context";
 import {
   type ConversationId,
@@ -10,14 +11,13 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   type ControlUiPromptMode,
-  ControlUiPromptDoc,
   type ControlUiPromptRecord,
   pruneControlUiPrompts,
   type UserRole,
   withOriginMarker,
 } from "@pi-phoenix/core";
 
-import { originEntry, promptOrigin } from "./control-ui-provenance.ts";
+import { originEntry, promptOrigin } from "./provenance.ts";
 
 export type ControlUiChatInput = {
   sessionKey: string;

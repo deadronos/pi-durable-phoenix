@@ -179,7 +179,7 @@ describe("Control proxy stream timeout (#118)", () => {
   it("assumes the agent's real SSE heartbeat and tolerates several missed ones", () => {
     const proxy = readFileSync(new URL("../src/agent-control-proxy.ts", import.meta.url), "utf8");
     const adapter = readFileSync(
-      new URL("../../agent/src/control-ui-adapter.ts", import.meta.url),
+      new URL("../../agent/src/control-ui/adapter.ts", import.meta.url),
       "utf8",
     );
 

@@ -4,7 +4,7 @@ import {
   type ControlUiPendingApproval,
   redactAndClamp,
 } from "@pi-phoenix/core";
-import type { PendingApproval } from "./approvals.ts";
+import type { PendingApproval } from "../approvals.ts";
 
 const TEXT_LIMIT = 4_096;
 const LABEL_LIMIT = 256;

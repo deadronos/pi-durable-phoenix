@@ -29,7 +29,7 @@ import {
 import { SessionsDoc } from "../sessions/state.ts";
 import type { BudgetGuard } from "../budget/index.ts";
 import type { CronManager } from "../cron.ts";
-import { originEntry, promptOrigin } from "../control-ui-provenance.ts";
+import { originEntry, promptOrigin } from "../control-ui/provenance.ts";
 import type { HotZone } from "../hotzone.ts";
 import type { PhoenixRuntime, PromptOptions } from "../runtime.ts";
 import type { SkillManager } from "../skills.ts";

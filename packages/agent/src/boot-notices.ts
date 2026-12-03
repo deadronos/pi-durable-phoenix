@@ -8,7 +8,7 @@ import {
   type Harness,
 } from "@earendil-works/pi-durable";
 import { withOriginMarker } from "@pi-phoenix/core";
-import { originEntry } from "./control-ui-provenance.ts";
+import { originEntry } from "./control-ui/provenance.ts";
 
 export type BootNotice = {
   id: string;

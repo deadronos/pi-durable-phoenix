@@ -1,3 +1,4 @@
+import { ControlUiPromptDoc } from "../src/control-ui/prompt-doc.ts";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +23,6 @@ import {
   type AgentConfig,
   CONTROL_UI_PROMPT_KEEP_SETTLED,
   type ControlUiPromptRecord,
-  ControlUiPromptDoc,
   ConversationRoleDoc,
   MAIN_SESSION_KEY,
   type UserRole,
@@ -32,8 +32,8 @@ import {
   type ControlUiChatCheckpoint,
   type ControlUiChatInput,
   createControlUiChatTask,
-} from "../src/control-ui-chat-task.ts";
-import { originOf } from "../src/control-ui-provenance.ts";
+} from "../src/control-ui/chat-task.ts";
+import { originOf } from "../src/control-ui/provenance.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {

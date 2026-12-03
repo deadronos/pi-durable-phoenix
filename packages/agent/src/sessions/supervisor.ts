@@ -12,7 +12,7 @@ import {
   type MessageOrigin,
 } from "@pi-phoenix/core";
 
-import { originEntry } from "../control-ui-provenance.ts";
+import { originEntry } from "../control-ui/provenance.ts";
 import type { SessionManager } from "../sessions.ts";
 
 import { isActive, LEASE_TTL_MS, releaseLease } from "./lease.ts";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { promptOrigin } from "../src/control-ui-provenance.ts";
+import { promptOrigin } from "../src/control-ui/provenance.ts";
 
 it("infers the channel from the request-id convention and defaults to 'system', not Telegram", () => {
   assert.deepEqual(promptOrigin("web:abc", "owner"), { source: "browser", role: "owner" });

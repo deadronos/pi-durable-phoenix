@@ -17,7 +17,7 @@ import type {
   ToolExposure,
 } from "@pi-phoenix/core";
 import type { ApprovalManager, ApprovalRequest, PendingApproval } from "../approvals.ts";
-import { createControlUiProjection } from "../control-ui-projection.ts";
+import { createControlUiProjection } from "../control-ui/projection.ts";
 import type {
   ControlUiPromptRecord,
   ControlUiPromptRequest,
