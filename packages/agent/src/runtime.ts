@@ -11,6 +11,7 @@ import {
   hook,
   ROOT_CONVERSATION_ID,
   ToolTask,
+  UsageDoc,
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -24,8 +25,10 @@ import {
   getIpcPaths,
   PersonaManager,
   PhoenixConfigStore,
+  readAuditEvents,
   resolvePersonasDir,
   sanitizePersonaName,
+  SessionsDoc,
   type ToolExposurePolicy,
   type ToolUsageState,
 } from "@pi-phoenix/core";
@@ -39,7 +42,7 @@ import { createControlUiChatTask } from "./control-ui-chat-task.ts";
 import { createControlUiProjection } from "./control-ui-projection.ts";
 import { HotZone } from "./hotzone.ts";
 import { createSessionActivityExtension, type SessionActivityApi } from "./session-activity.ts";
-import { createBudgetGuard } from "./budget/guard.ts";
+import { createBudgetGuard, usageStateToCounters } from "./budget/index.ts";
 import { createDecisionService } from "./decision-model.ts";
 import { createSubagentTask, SessionManager } from "./sessions.ts";
 import type { PhoenixSessionsApi } from "./tools/sessions.ts";
@@ -148,22 +151,53 @@ export async function createPhoenixRuntime(
 
   let cronManager!: CronManager;
   let harness!: Harness;
+  const auditPath = join(config.dataDir, "deploy-history.jsonl");
+  const nowFn = options.now ?? Date.now;
   const budgetGuard = createBudgetGuard({
     harness: () => harness,
     settings: () => configStore.get().budget,
-    now: options.now ?? Date.now,
-    auditPath: join(config.dataDir, "deploy-history.jsonl"),
-    // #158: per-session checkouts, rooted in the writable workspace and outside the clone so a
-    // worktree never shows up in the shared checkout's `git status`.
-    ...(config.workspaceDir === undefined
-      ? {}
-      : {
-          worktrees: {
-            rootDir: join(config.workspaceDir, "worktrees"),
-            workspaceDir: config.workspaceDir,
-          },
-        }),
-    telegram: proactiveHandler,
+    now: nowFn,
+    usageReader: {
+      readUsage: async (context) => usageStateToCounters(await harness.usage(context)),
+      readSessionUsage: async (context) => {
+        const rows = Object.values((await harness.snapshot(SessionsDoc, context))?.sessions ?? {});
+        const entries = await Promise.all(
+          rows.map(async ({ conversationId, key }) => {
+            const usage = await harness.snapshot(UsageDoc, conversationId, context);
+            const counters = Object.values(
+              usageStateToCounters(usage ?? { models: {}, tools: {} }),
+            );
+            const total = counters.reduce(
+              (sum, item) => ({
+                tokens: sum.tokens + item.tokens,
+                usd: sum.usd + item.usd,
+              }),
+              { tokens: 0, usd: 0 },
+            );
+            return [key, total] as const;
+          }),
+        );
+        return Object.fromEntries(entries);
+      },
+    },
+    sinks: {
+      audit: (notice) => {
+        if (
+          readAuditEvents(auditPath, Number.MAX_SAFE_INTEGER).some(
+            (event) => event.details?.budgetNoticeId === notice.id,
+          )
+        ) {
+          return;
+        }
+        appendAuditEvent(auditPath, {
+          timestamp: new Date(nowFn()).toISOString(),
+          type: "budget",
+          summary: notice.text,
+          details: { budgetNoticeId: notice.id },
+        });
+      },
+      telegram: (notice) => proactiveHandler(notice.text, notice.id),
+    },
   });
   const approvalManager = new ApprovalManager(() => harness, options.now);
   if (options.onApprovalRequested) {

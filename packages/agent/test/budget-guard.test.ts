@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { budgetWindow, measureBudget, type BudgetCounter } from "../src/budget/accounting.ts";
+import {
+  BUDGET_EXTENSION_NAME,
+  BUDGET_TASK_KIND,
+  BudgetDoc,
+  budgetWindow,
+  createBudgetGuard,
+  measureBudget,
+  type BudgetCounter,
+  type BudgetNotice,
+} from "../src/budget/index.ts";
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -255,4 +264,182 @@ test("the hourly task deduplicates notices over restart and gates only new owner
     await runtime?.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("boot registers recovery handlers for a pending budget task even when enforcement is disabled", async () => {
+  const root = mkdtempSync(join(tmpdir(), "phoenix-budget-disabled-"));
+  const config: AgentConfig = {
+    dataDir: join(root, "data"),
+    liveDir: join(root, "live"),
+    stagingDir: join(root, "staging"),
+    slot: "blue",
+    generation: 1,
+    heartbeatIntervalMs: 500,
+    headless: true,
+    provider: "faux",
+    modelId: "faux-1",
+    telegramBotToken: "",
+    allowedTelegramUserId: 1,
+  };
+  for (const dir of [config.dataDir, config.liveDir, config.stagingDir]) mkdirSync(dir);
+  const defaults = createDefaultPhoenixConfig(config);
+  const configPath = join(config.dataDir, "phoenix.config.json");
+  const saveConfig = (enabled: boolean) =>
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        ...defaults,
+        budget: {
+          enabled,
+          monthlyUsd: 10,
+          hardStopUsd: 5,
+          notify: "both",
+          thresholds: [0.5],
+        },
+      }),
+    );
+  saveConfig(true);
+
+  let now = Date.parse("2026-03-15T12:00Z");
+  const deliveredIds: string[] = [];
+  let exerciseStatusTool = false;
+  let statusOutput = "";
+
+  const open = async () => {
+    const faux = fauxProvider({ provider: "faux", models: [{ id: "faux-1" }] });
+    faux.setResponses(
+      exerciseStatusTool
+        ? [
+            fauxAssistantMessage(fauxToolCall("budget_status", {}), { stopReason: "toolUse" }),
+            ({ messages }) => {
+              statusOutput = JSON.stringify(
+                messages.find(
+                  (message) =>
+                    message.role === "toolResult" && message.toolName === "budget_status",
+                ),
+              );
+              return fauxAssistantMessage("status checked");
+            },
+          ]
+        : [fauxAssistantMessage("allowed while disabled")],
+    );
+    const models = createModels();
+    models.setProvider(faux.provider);
+    return createPhoenixRuntime({
+      config,
+      models,
+      now: () => now,
+      onSwapRequested: () => undefined,
+      onProactiveMessage: async (_message, id) => {
+        deliveredIds.push(id);
+      },
+    });
+  };
+
+  let runtime: Awaited<ReturnType<typeof open>> | undefined;
+  async function waitForTick() {
+    assert.ok(runtime);
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const tasks = (await runtime.harness.inspect(BACKGROUND_CONTEXT)).tasks;
+      if (
+        tasks.some(
+          (task) =>
+            task.record.kind === BUDGET_TASK_KIND &&
+            task.state.kind === "sleeping" &&
+            (task.state.until ?? 0) > now,
+        )
+      )
+        return;
+      await setImmediate();
+    }
+    assert.fail("budget tick did not go to sleep");
+  }
+
+  try {
+    runtime = await open();
+    await waitForTick();
+
+    // Seed spend above hardStopUsd and a pending notice as if we crashed before delivery.
+    await runtime.harness.commit(async (tx) => {
+      const usage = await tx.doc(UsageDoc, ROOT_CONVERSATION_ID);
+      usage.models["faux/faux-1"] = {
+        input: 8_000,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        totalTokens: 8_000,
+        cost: { input: 8, output: 0, cacheRead: 0, cacheWrite: 0, total: 8 },
+      };
+      const budget = await tx.doc(BudgetDoc);
+      budget.pending.push({
+        id: "budget:pending-before-disable",
+        text: "Pending notice from before disable",
+        notify: "both",
+      });
+    }, BACKGROUND_CONTEXT);
+
+    // Disable enforcement, advance clock past sleep deadline, and restart.
+    await runtime.close();
+    runtime = undefined;
+    saveConfig(false);
+    now += 3_600_000;
+    runtime = await open();
+    await waitForTick();
+
+    // Recovery delivered the previously committed pending notice once and cleared it,
+    // without generating new threshold notices for the disabled spend.
+    assert.deepEqual(deliveredIds, ["budget:pending-before-disable"]);
+    const state = await runtime.harness.snapshot(BudgetDoc, BACKGROUND_CONTEXT);
+    assert.equal(state?.pending.length, 0);
+    assert.equal(state?.sample, null);
+    assert.equal(
+      readAuditEvents(join(config.dataDir, "deploy-history.jsonl")).filter(
+        (event) => event.details?.budgetNoticeId === "budget:pending-before-disable",
+      ).length,
+      1,
+    );
+
+    // Hard stop is not enforced when disabled.
+    assert.equal(await runtime.prompt("turn while disabled"), "allowed while disabled");
+
+    // budget_status reports disabled.
+    await runtime.close();
+    runtime = undefined;
+    exerciseStatusTool = true;
+    runtime = await open();
+    assert.equal(await runtime.prompt("check status"), "status checked");
+    assert.match(statusOutput, /Budget guard is disabled\./);
+  } finally {
+    await runtime?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("budget extension uses host-supplied usage reader and notification sinks", () => {
+  const auditNotices: BudgetNotice[] = [];
+  const telegramNotices: BudgetNotice[] = [];
+  const guard = createBudgetGuard({
+    harness: () => {
+      throw new Error("not used in registration check");
+    },
+    settings: () => ({ enabled: false, monthlyUsd: 10 }),
+    now: () => Date.parse("2026-03-15T12:00Z"),
+    usageReader: {
+      readUsage: async () => ({ paid: counter(100, 5) }),
+    },
+    sinks: {
+      audit: (notice) => {
+        auditNotices.push(notice);
+      },
+      telegram: (notice) => {
+        telegramNotices.push(notice);
+      },
+    },
+  });
+
+  assert.equal(guard.extension.name, BUDGET_EXTENSION_NAME);
+  assert.equal(guard.extension.tasks?.length, 1);
+  assert.equal(guard.extension.tools?.[0]?.name, "budget_status");
+  assert.equal(auditNotices.length, 0);
+  assert.equal(telegramNotices.length, 0);
 });

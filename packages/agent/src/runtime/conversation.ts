@@ -27,7 +27,7 @@ import {
   type UserRole,
   withOriginMarker,
 } from "@pi-phoenix/core";
-import type { createBudgetGuard } from "../budget/guard.ts";
+import type { BudgetGuard } from "../budget/index.ts";
 import type { CronManager } from "../cron.ts";
 import { originEntry, promptOrigin } from "../control-ui-provenance.ts";
 import type { HotZone } from "../hotzone.ts";
@@ -51,7 +51,7 @@ export function createConversation(deps: {
   personaManager: PersonaManager;
   hotZone: HotZone;
   cronManager: CronManager;
-  budgetGuard: ReturnType<typeof createBudgetGuard>;
+  budgetGuard: BudgetGuard;
   getSkillManager: () => SkillManager;
   models: Models;
   writeUsageSnapshot: () => Promise<void>;

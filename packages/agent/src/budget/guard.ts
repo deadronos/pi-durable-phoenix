@@ -4,19 +4,17 @@ import {
   defineExtension,
   defineTask,
   defineTool,
+  type Extension,
   type Harness,
   ROOT_CONVERSATION_ID,
   type TaskId,
-  UsageDoc,
   type UsageState,
 } from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import {
-  appendAuditEvent,
   ConversationRoleDoc,
   isDelegatedWorkerConversation,
   type PhoenixBehaviorConfig,
-  readAuditEvents,
   redactText,
   SessionsDoc,
   serialised,
@@ -28,23 +26,52 @@ import {
   measureBudget,
 } from "./accounting.ts";
 
-type Settings = NonNullable<PhoenixBehaviorConfig["budget"]>;
-type Notice = { id: string; text: string; notify: "audit" | "telegram" | "both" };
-type Spend = { usd: number; tokens: number };
+export type BudgetSettings = NonNullable<PhoenixBehaviorConfig["budget"]>;
+export type BudgetNotice = { id: string; text: string; notify: "audit" | "telegram" | "both" };
+export type BudgetSpend = { usd: number; tokens: number };
+
+export type BudgetUsageReader = {
+  readUsage: (context: Context) => Promise<Record<string, BudgetCounter>>;
+  readSessionUsage?: (context: Context) => Promise<Record<string, BudgetSpend>>;
+};
+
+export type BudgetNotificationSinks = {
+  audit?: (notice: BudgetNotice) => Promise<void> | void;
+  telegram?: (notice: BudgetNotice) => Promise<void> | void;
+};
+
+export type BudgetGuardDeps = {
+  harness: () => Harness;
+  settings: () => BudgetSettings | undefined;
+  now: () => number;
+  usageReader: BudgetUsageReader;
+  sinks: BudgetNotificationSinks;
+};
+
+export type BudgetGuard = {
+  extension: Extension;
+  ensure: () => Promise<void>;
+  refusal: () => Promise<string | undefined>;
+};
+
 type SessionSample = {
   window: BudgetSample["window"];
-  counters: Record<string, Spend>;
-  sessionSpend: Record<string, Spend>;
+  counters: Record<string, BudgetSpend>;
+  sessionSpend: Record<string, BudgetSpend>;
 };
+
 type GuardState = {
   taskId: TaskId | null;
   sample: BudgetSample | null;
   sessionSample: SessionSample | null;
   sent: string[];
-  pending: Notice[];
+  pending: BudgetNotice[];
 };
 
-const BudgetDoc = defineDoc<GuardState>({
+export const BUDGET_EXTENSION_NAME = "phoenix-budget-guard";
+export const BUDGET_TASK_KIND = "phoenix.budget-guard";
+
+export const BudgetDoc = defineDoc<GuardState>({
   kind: "phoenix.budget",
   scope: "session",
   version: 1,
@@ -56,14 +83,14 @@ const HOUR = 3_600_000;
 const usd = (value: number): string => `$${value.toFixed(2)}`;
 const count = new Intl.NumberFormat("en-US");
 const iso = (value: number): string => new Date(value).toISOString();
-const windowFor = (now: number, settings: Settings) =>
+const windowFor = (now: number, settings: BudgetSettings) =>
   budgetWindow(
     now,
     settings.timezone ?? "UTC",
     settings.period === "monthly-reset" ? settings.resetDay : 1,
   );
 
-function usageCounters(usage: UsageState): Record<string, BudgetCounter> {
+export function usageStateToCounters(usage: UsageState): Record<string, BudgetCounter> {
   const values: Record<string, BudgetCounter> = {};
   for (const kind of ["models", "tools"] as const) {
     for (const [label, value] of Object.entries(usage[kind])) {
@@ -84,7 +111,7 @@ function usageCounters(usage: UsageState): Record<string, BudgetCounter> {
   return values;
 }
 
-function statusText(sample: BudgetSample, settings: Settings): string {
+function statusText(sample: BudgetSample, settings: BudgetSettings): string {
   const { total, window } = sample;
   const useTokens = sample.unknownPricing;
   const used = useTokens ? total.tokens : total.usd;
@@ -119,12 +146,12 @@ function statusText(sample: BudgetSample, settings: Settings): string {
 
 function thresholdNotices(
   sample: BudgetSample,
-  settings: Settings,
+  settings: BudgetSettings,
   sent: readonly string[],
-): Notice[] {
+): BudgetNotice[] {
   const notify = settings.notify ?? "both";
   const prefix = `budget:${sample.window.start}:${sample.window.end}:`;
-  const results: Notice[] = [];
+  const results: BudgetNotice[] = [];
   if (sample.unknownPricing && !sent.includes(`${prefix}unknown`)) {
     results.push({ id: `${prefix}unknown`, text: statusText(sample, settings), notify });
   }
@@ -146,38 +173,17 @@ function thresholdNotices(
   return results;
 }
 
-export function createBudgetGuard(deps: {
-  harness: () => Harness;
-  settings: () => Settings | undefined;
-  now: () => number;
-  auditPath: string;
-  telegram: (text: string, id: string) => Promise<void>;
-}) {
+export function createBudgetGuard(deps: BudgetGuardDeps): BudgetGuard {
   type Checkpoint = { phase: "sample" } | { phase: "deliver"; nextAt: number };
-  const measure = async (previous: BudgetSample | null, settings: Settings, context: Context) => {
-    const counters = usageCounters(await deps.harness().usage(context));
+
+  const measure = async (
+    previous: BudgetSample | null,
+    settings: BudgetSettings,
+    context: Context,
+  ) => {
+    const counters = await deps.usageReader.readUsage(context);
     const now = deps.now();
     return measureBudget(previous, counters, windowFor(now, settings), now);
-  };
-
-  const sessionUsage = async (context: Context) => {
-    const harness = deps.harness();
-    const rows = Object.values((await harness.snapshot(SessionsDoc, context))?.sessions ?? {});
-    const entries = await Promise.all(
-      rows.map(async ({ conversationId, key }) => {
-        const usage = await harness.snapshot(UsageDoc, conversationId, context);
-        const counters = Object.values(usageCounters(usage ?? { models: {}, tools: {} }));
-        const total = counters.reduce(
-          (sum, item) => ({
-            tokens: sum.tokens + item.tokens,
-            usd: sum.usd + item.usd,
-          }),
-          { tokens: 0, usd: 0 },
-        );
-        return [key, total] as const;
-      }),
-    );
-    return Object.fromEntries(entries);
   };
 
   const checkSessionRollup = async (
@@ -185,7 +191,7 @@ export function createBudgetGuard(deps: {
     sample: BudgetSample,
     context: Context,
   ) => {
-    const counters = await sessionUsage(context);
+    const counters = (await deps.usageReader.readSessionUsage?.(context)) ?? {};
     if (
       previous?.window.start !== sample.window.start ||
       previous.window.end !== sample.window.end
@@ -206,7 +212,7 @@ export function createBudgetGuard(deps: {
   };
 
   const task = defineTask<null, Checkpoint, null>({
-    name: "phoenix.budget-guard",
+    name: BUDGET_TASK_KIND,
     version: 1,
     initial: () => ({ phase: "sample" }),
     phases: {
@@ -250,20 +256,12 @@ export function createBudgetGuard(deps: {
         const state = await runtime.snapshot(BudgetDoc, context);
         for (const notice of state?.pending ?? []) {
           try {
-            if (
-              notice.notify !== "telegram" &&
-              !readAuditEvents(deps.auditPath, Number.MAX_SAFE_INTEGER).some(
-                (event) => event.details?.budgetNoticeId === notice.id,
-              )
-            ) {
-              appendAuditEvent(deps.auditPath, {
-                timestamp: iso(deps.now()),
-                type: "budget",
-                summary: notice.text,
-                details: { budgetNoticeId: notice.id },
-              });
+            if (notice.notify !== "telegram") {
+              await deps.sinks.audit?.(notice);
             }
-            if (notice.notify !== "audit") await deps.telegram(notice.text, notice.id);
+            if (notice.notify !== "audit") {
+              await deps.sinks.telegram?.(notice);
+            }
             await runtime.commit(async (tx) => {
               const stored = await tx.doc(BudgetDoc);
               stored.pending = stored.pending.filter(({ id }) => id !== notice.id);
@@ -303,7 +301,7 @@ export function createBudgetGuard(deps: {
   });
 
   const extension = defineExtension({
-    name: "phoenix-budget-guard",
+    name: BUDGET_EXTENSION_NAME,
     tasks: [task],
     tools: [
       defineTool({
