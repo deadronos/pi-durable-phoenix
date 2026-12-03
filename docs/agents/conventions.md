@@ -8,7 +8,7 @@
   - `rewriteRelativeImportExtensions: true` — Use explicit `.ts` extensions on relative imports (e.g., `import { foo } from "./foo.ts"`).
   - `strict: true` and `noUncheckedIndexedAccess: true` — Guard array/record indexing.
 - **Formatting & Linting:** Run `pnpm check` (`tsc --noEmit`, `oxlint`, `oxfmt --check .`) before committing. Use `pnpm fmt` to auto-format.
-- **Zero-dependency Watchdog:** Keep `packages/watchdog` dependent only on Node built-ins (`node:*`) so supervisor startup and recovery never break due to third-party packages.
+- **Zero-dependency Watchdog:** Keep `packages/watchdog` free of third-party runtime dependencies — only Node built-ins (`node:*`), its own files, and `packages/core/src/node.ts` (via relative path) — so supervisor startup and recovery never break due to `node_modules`.
 
 ## Filesystem & State Safety
 

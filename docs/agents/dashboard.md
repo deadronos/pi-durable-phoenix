@@ -70,7 +70,7 @@ that run on a timer stay bounded (#118):
 - **Control proxy** — the streaming inactivity timeout is eight agent heartbeats (2 min) instead of 45 s,
   so a live stream is not cut because a heartbeat was late.
 
-The existing `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups`, `/api/auth/opencode`, `/api/config`, `/api/actions/*` endpoints are **unchanged**. The browser consumes these exact APIs as before; the new shell simply organizes their display.
+The operational endpoints — `/healthz`, `/api/status`, `/api/events` (SSE), `/api/usage`, `/api/audit`, `/api/backups` (+ `GET /api/backups/:name`), `/api/auth/opencode` (+ `POST /api/auth/opencode/cli`), `/api/config`, and `/api/actions/*` (`swap`, `restart`, `rollback`, `backup`) — are served by modular route handlers under `packages/watchdog/src/dashboard-routes/` (`status-events.ts`, `operations.ts`, `credentials-config.ts`, `backup-audit.ts`, `types.ts`). The browser consumes these exact APIs; the shell simply organizes their display.
 
 ### Browser Presentation State
 
@@ -129,8 +129,7 @@ fields shown here and does not forward the dashboard token or upstream response 
 | `/api/control/v1/sessions/:encodedKey/transcript` | `/v1/sessions/:encodedKey/transcript` | `limit`, `before`     |
 | `/api/control/v1/events`                          | `/v1/events`                          | `session`             |
 
-A session row carries `continuable` (#141) alongside `wedged`: `true` means a `failed` row stopped at
-its tool-round cap and `subagent_continue` can start a fresh run on the same context. A refused
+A session row carries `continuable` (#141) alongside `wedged`: `true` means a `failed` or `interrupted` row (e.g., stopped at its tool-round cap or boot-swept across a restart) can be resumed via `subagent_continue` on the same context (`sessionIsContinuable()`). A refused
 resume writes nothing (the worker accounting reset is gated on the budget, lease and concurrency
 checks), and `close()` retries once when a resume moves the row under it. It is an
 additive field on purpose — a new `state` value would be rejected by the validators baked into the

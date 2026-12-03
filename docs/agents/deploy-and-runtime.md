@@ -43,9 +43,9 @@ Check the reported slot and generation against the activation output. Watchdog c
   that stops at the 4,000-file cap is reported as `⚠️ tree scan capped at 4000 files`. Timestamps are
   UTC by default; `/deploy` no longer hardcodes `Europe/Berlin`.
 - **Requests are bounded at 64 KiB** (`MAX_REQUEST_BYTES`): an oversized `rebuild-request.json` is recorded as `rejected` and left in place instead of being parsed.
-- The host broker remains a standalone `node deploy/host-deploy-broker.ts` entrypoint. Request parsing and digest handling live in `deploy/broker/request.ts`, the host lock in `deploy/broker/lock.ts`, and Compose execution and health checks in `deploy/broker/compose.ts`; `host-deploy-broker.ts` remains the orchestration and CLI composition root. The helper files are host checkout siblings and are loaded directly by Node, not bundled into the container image or agent slots. Its atomic JSON writer stays local to the broker; failed temp writes and renames remove only that write's temp file.
+- The host broker remains a standalone `node deploy/host-deploy-broker.ts` entrypoint (see `deploy/com.pi-phoenix.deploy-broker.plist.example` for launchd and `PHOENIX_REPO_ROOT` / `PHOENIX_BROKER_DIR` / `PHOENIX_BROKER_ALLOW_REFS` overrides). Request parsing and digest handling live in `deploy/broker/request.ts`, the host lock in `deploy/broker/lock.ts`, Compose execution and health checks in `deploy/broker/compose.ts`, and atomic file I/O/types in `deploy/broker/{files,types,index}.ts`; `host-deploy-broker.ts` remains the orchestration and CLI composition root. The helper files are host checkout siblings and are loaded directly by Node, not bundled into the container image or agent slots. Its atomic JSON writer stays local to the broker (`deploy/broker/files.ts`); failed temp writes and renames remove only that write's temp file.
 - Host approvals run one deploy at a time via `phoenix-broker/deploy-active`. The lock records its owner PID; a lock whose PID is gone (host crash, `SIGKILL`) is recovered automatically on the next `--approve`, and an in-progress deploy is still refused. Only a lock directory with no owner file and a fresh mtime is treated as held.
-- **Recovery is one critical section** (`deploy-active.recovery`), because two brokers recovering the same dead lock used to delete each other's fresh lock — two deploys at once. A contender that arrives mid-recovery retries instead of stealing; the stale lock is moved aside with `rename` and inspected (`deploy-active.stolen-<uuid>`, removed immediately unless it turns out to be live, in which case it is put back); ownership is verified by reading `owner.json` back; `release()` only removes a lock that still names its own PID. See `docs/agents/architecture.md` and `packages/watchdog/test/deploy-lock-race.test.ts`. If recovery ever looks wedged, `deploy-active.recovery` is safe to inspect; a lock whose recorded PID is dead is reclaimed on the next `--approve`.
+- **Recovery is one critical section** (`deploy-active.recovery`), because two brokers recovering the same dead lock used to delete each other's fresh lock — two deploys at once. A contender that arrives mid-recovery retries instead of stealing; the stale lock is moved aside with `rename` and inspected (`deploy-active.stolen-<uuid>`, removed immediately unless it turns out to be live, in which case it is put back); ownership is verified by reading `owner.json` back; `release()` only removes a lock that still names its own PID. See `docs/agents/deployment-architecture.md` and `packages/watchdog/test/deploy-lock-race.test.ts`. If recovery ever looks wedged, `deploy-active.recovery` is safe to inspect; a lock whose recorded PID is dead is reclaimed on the next `--approve`.
 - With slot updates enabled, the broker preserves the previous slot, stages the new agent while the service is stopped, and checks readiness for the activated slot and generation. On failure it restores the prior slot and image, then waits for the restored worker before reporting a rollback.
 - Readiness requires a fresh heartbeat from the live worker in the expected slot and generation.
   An unreadable heartbeat fails readiness immediately. The watchdog gives an established worker
@@ -277,7 +277,7 @@ not as a sandbox.
 
 ```bash
 ssh -L 5901:127.0.0.1:5901 <host>
-vncviewer 127.0.0.1:5901                   # password: /app/runtime/data/desktop/vnc.pass
+vncviewer 127.0.0.1:5901                   # password: /app/runtime/data/desktop/vnc-password.txt
 ```
 
 With the Tailscale overlay the `ports:` publish is reset to empty, so that host port does not exist.
@@ -359,10 +359,12 @@ Both live outside `packages/agent`, so a **swap is not enough**; the path is:
    `main`.
 2. Call `phoenix_request_rebuild({ ref: "<40-char sha>" })`. This writes a request to the file-based
    broker queue (`/app/runtime/broker`, the bind-mounted `./.phoenix-broker`).
-3. The owner approves it in Telegram; the host-side `deploy/host-deploy-broker.ts` then, in the host
-   checkout of this repo: verifies the SHA is an ancestor of `origin/main`, requires a **clean**
-   working tree, ff-merges, runs `docker compose build phoenix`, then
-   `docker compose up -d --no-build --force-recreate phoenix`.
+3. The owner approves the request in Telegram (which queues `rebuild-request.json`), and then runs
+   `node deploy/host-deploy-broker.ts --approve <id> <digest>` on the host. In the host checkout of
+   this repo, the broker verifies the SHA is an ancestor of `origin/main`, requires a **clean**
+   working tree, ff-merges, runs `docker compose build phoenix`, stages/activates the new slot while
+   `phoenix` is stopped (when `resyncSlots !== false`), runs
+   `docker compose up -d --no-build --force-recreate phoenix`, and verifies worker readiness.
 4. Because the broker runs `docker compose` **in this repo**, a committed `ports:`/`environment:`/
    `volumes:` change is applied by that same run — that is how the 5901 VNC mapping arrives. There is
    no separate overlay to request; the compose file _is_ the overlay.
@@ -447,7 +449,7 @@ providers in the shared `auth.json` are left alone.
 **Hydration is boot-scoped.** `loadAgentConfig()` calls `hydrateOpenCodeKey()` and writes **nothing**
 to disk; the boot `resolve`/`disagree` audit events come from `recordBootCredentialAudit(config)`,
 called once at the boot site (`packages/agent/src/index.ts`). Keeping them apart matters because a
-config load that also wrote a file would follow `PHOENIX_DATA_DIR` defaults it merely derived., which copies the
+config load that also wrote a file would follow `PHOENIX_DATA_DIR` defaults it merely derived. `hydrateOpenCodeKey()` copies the
 winning key into `process.env.OPENCODE_API_KEY` once. A key removed from `auth.json` therefore does
 _not_ break the running process — it keeps using the value it already has — and the failure appears
 at the **next restart**, an hour or a day later. Re-saving through the dashboard is enough because
@@ -568,7 +570,7 @@ mind:
 
 ### Baked diagnostics tooling (#55)
 
-`deploy/apt-packages.txt` ships the build/run essentials (`git curl wget jq rg gh sudo procps less btop`) plus a diagnostics tier that exists purely so failures are _observable_:
+`Dockerfile` (`git`, `curl`, etc.) and `deploy/apt-packages.txt` (`jq`, `rg`, `gh`, `sudo`, `procps`, `less`, `btop`, `xxd`, etc.) ship the build/run essentials plus a diagnostics tier that exists purely so failures are _observable_:
 
 - `sqlite3` — read `agent.sqlite` / sessions / `deploy-history.jsonl` neighbours without node one-liners.
 - `iproute2` (`ss`, `ip`), `lsof`, `strace`, `psmisc`, `netcat-openbsd`, `iputils-ping` — ports, sockets, fds, hung processes.

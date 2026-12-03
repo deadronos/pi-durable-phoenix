@@ -13,10 +13,12 @@ Minimal entrypoint for coding agents. Read only the linked docs relevant to your
 Read the relevant file before editing that area:
 
 - [docs/agents/tech-stack.md](docs/agents/tech-stack.md) — Runtime, TypeScript 7, Oxlint/Oxfmt, pnpm workspace, key libraries
-- [docs/agents/architecture.md](docs/agents/architecture.md) — Package layout, Blue/Green slots, IPC files, watchdog, deploy broker (see [docs/DESIGN.md](docs/DESIGN.md) for deep design)
+- [docs/agents/architecture.md](docs/agents/architecture.md) — Package layout, Blue/Green slots, IPC files, watchdog, deploy broker (see [docs/agents/architecture-map.md](docs/agents/architecture-map.md) for diagrams)
+- [docs/agents/sessions.md](docs/agents/sessions.md) — Session ownership, durable task phases, supervisor, messaging, worktrees, Control UI projections
+- [docs/agents/dashboard.md](docs/agents/dashboard.md) — Watchdog Control UI architecture, routes, SSE/WebSocket proxies, auth/CSP guards
 - [docs/agents/conventions.md](docs/agents/conventions.md) — Strict TS rules, atomic I/O, testing, branching/PR workflow
 - [docs/agents/pi-durable-alignment.md](docs/agents/pi-durable-alignment.md) — **Read before adding a mechanism**: what Pi Durable already provides, what it deliberately does not, extend-vs-invent rules, PR questions
-- [docs/agents/deploy-and-runtime.md](docs/agents/deploy-and-runtime.md) — Docker/Tailscale builds, slot resync, `NODE_ENV` gotchas, `/deploy` drift checks
+- [docs/agents/deploy-and-runtime.md](docs/agents/deploy-and-runtime.md) — Docker/Tailscale builds, slot resync, `NODE_ENV` gotchas, `/deploy` drift checks (see [docs/agents/deployment-architecture.md](docs/agents/deployment-architecture.md) for deploy lock & broker details)
 - [docs/agents/learnings/README.md](docs/agents/learnings/README.md) — Per-topic timestamped learnings (`toolchain.md`, `runtime.md`, `deploy.md`)
 
 ## Standing Rules
