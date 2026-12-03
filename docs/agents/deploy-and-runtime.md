@@ -24,6 +24,10 @@ copies its source and manifests with the other agent packages. Keep its entry in
 inventory so live, staging, image, and origin trees compare the same package set; the bootstrap test
 guards both the slot contents and the Docker manifest copy.
 
+Existing slots marked `.seeded` are left untouched by ordinary bootstrap, so adding a package to the
+seed list does not retrofit those slots. Use the supported staged deploy to seed the candidate slot,
+or the explicit force-resync path when intentionally replacing both slots.
+
 ## Host Deploy Broker (`deploy/host-deploy-broker.ts`)
 
 - The agent container has no Docker socket. Its bind-mounted queue `./.phoenix-broker` carries requests and results. The Watchdog supervises crashes inside the same container, where the agent user has passwordless sudo.
