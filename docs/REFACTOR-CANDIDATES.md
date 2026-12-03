@@ -9,4 +9,3 @@ None — all tracked large source files from the 2026-12-02 pass are now under 5
 ## Remaining minor follow-ups
 
 - **Host broker atomic writer:** `deploy/broker/files.ts` intentionally keeps its own `writeJsonAtomic` so the host-side broker stays standalone without importing workspace packages.
-- **Large test files:** `packages/agent/test/session-supervisor.test.ts`, `packages/watchdog/test/dashboard.test.ts`, `packages/agent/test/sessions.test.ts`, and `packages/agent/test/session-continue.test.ts` can be split opportunistically alongside future behavior changes.
