@@ -47,9 +47,7 @@
             "description": "Skip preflight checks (only for testing rollback recovery; default false)."
           }
         },
-        "required": [
-          "reason"
-        ],
+        "required": ["reason"],
         "additionalProperties": false
       }
     },
@@ -73,10 +71,7 @@
             "description": "Stage and try an agent slot from the new image while preserving the previous slot (default true)."
           }
         },
-        "required": [
-          "ref",
-          "reason"
-        ],
+        "required": ["ref", "reason"],
         "additionalProperties": false
       }
     },
@@ -102,9 +97,7 @@
             "maximum": 3600
           }
         },
-        "required": [
-          "prompt"
-        ],
+        "required": ["prompt"],
         "additionalProperties": false
       }
     },
@@ -140,10 +133,7 @@
             "maximum": 60000
           }
         },
-        "required": [
-          "to",
-          "message"
-        ],
+        "required": ["to", "message"],
         "additionalProperties": false
       }
     },
@@ -214,9 +204,7 @@
             "description": "Give the session its own git worktree under <workspace>/worktrees/<slug> and run it there (default false). Use it for any session that writes a repo: the write lease serialises writes but not branch switches or test runs, so two sessions on one checkout collide. The worktree is removed on close, and kept (and reported) when it still holds uncommitted work."
           }
         },
-        "required": [
-          "task"
-        ],
+        "required": ["task"],
         "additionalProperties": false
       }
     },
@@ -236,10 +224,7 @@
             "description": "What the subagent should do differently."
           }
         },
-        "required": [
-          "key",
-          "message"
-        ],
+        "required": ["key", "message"],
         "additionalProperties": false
       }
     },
@@ -255,9 +240,7 @@
             "description": "Session key of a paused session, e.g. agent:main:subagent-batch4-perf (phoenix_sessions lists `continuable`)."
           }
         },
-        "required": [
-          "key"
-        ],
+        "required": ["key"],
         "additionalProperties": false
       }
     },
@@ -277,9 +260,7 @@
             "description": "Short reason recorded as the session summary."
           }
         },
-        "required": [
-          "key"
-        ],
+        "required": ["key"],
         "additionalProperties": false
       }
     },

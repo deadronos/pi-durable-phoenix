@@ -147,7 +147,6 @@ A subagent's final answer is delivered to the parent as a report, bounded at **4
 omitted and how to get the rest, and **every** worker's task carries `SUBAGENT_REPLY_CONTRACT`,
 which tells it to put the full report in a file and reply with a short summary naming that file.
 
-
 A Phoenix session is a conversation plus operator metadata in `SessionsDoc`
 (`packages/agent/src/sessions/state.ts`), keyed by names such
 as `agent:main:main` and `agent:main:subagent-<slug>`. The `phoenix.subagent` background task
