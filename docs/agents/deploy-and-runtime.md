@@ -47,7 +47,7 @@ or the explicit force-resync path when intentionally replacing both slots.
 
 - The host validates the request age, cooldown, allowed ref, and clean working tree. Cooldown history stays in `hostStateDir` (the host Git metadata directory, `phoenix-broker/`) and is never written to the bind-mounted queue, so nothing inside the container can rewrite it.
 - **Compose overlays are preserved.** Every `docker compose` call gets the files from `COMPOSE_FILE` as `-f` (or `composeFiles` when called as a library), in the order compose parses them. Recreating `phoenix` with only the base file would drop the Tailscale sidecar and publish host ports again (#110). Set the same `COMPOSE_FILE` for the broker process as you use manually.
-- The stable `deploy-report.ts` facade re-exports `deploy/tree.ts` (bounded scans and tree diffs), `deploy/git.ts` (Git comparison), `deploy/report.ts` (report composition), and `deploy/format.ts` (rendering); its public API is unchanged.
+- `packages/agent/src/deploy-report.ts` owns bounded tree and Git comparisons and report composition. Shared report types and `DEPLOY_PACKAGES` remain in core, and Telegram formatting stays at the channel edge. `phoenix_status` and the `/deploy` runtime projection use the agent builder; slot swaps, rebuild IPC, and host broker authorization stay at their existing host boundaries.
 - **The deploy report never hides a warning (#121).** `formatDeployReport()` renders every
   `report.warnings` entry, not only the ones that happen to coincide with drift, and a tree scan
   that stops at the 4,000-file cap is reported as `⚠️ tree scan capped at 4000 files`. Timestamps are
@@ -552,7 +552,7 @@ appends `action: "set"`, `actor: "probe"`, `fingerprint: null`, `result.state: "
 ## Key Runtime Gotchas
 
 - **`NODE_ENV=production` in Docker:** `Dockerfile` sets `ENV NODE_ENV=production`. Any `pnpm install` invoked at runtime (such as `seedSlot()` in `bootstrap.ts`) must override `NODE_ENV=development` (and unset `npm_config_production`) or pnpm will omit `devDependencies` (`oxlint`, `oxfmt`, `typescript`).
-- **No `.git` in `/app`:** The Docker image copies source files without `.git`. `deploy-report.ts` resolves git metadata from the workspace clone under `PHOENIX_WORKSPACE_DIR` (`/home/phoenix/workspace/pi-durable-phoenix`), probing one directory level down.
+- **No `.git` in `/app`:** The Docker image copies source files without `.git`. The agent's `deploy-report.ts` resolves git metadata from the workspace clone under `PHOENIX_WORKSPACE_DIR` (`/home/phoenix/workspace/pi-durable-phoenix`), probing one directory level down.
 - **Persistent volumes:** `phoenix_runtime` (`/app/runtime`), `phoenix_home` (`/home/phoenix`), `phoenix_opt` (`/opt/phoenix`), `phoenix_pnpm_store` (`/pnpm-store`). Rebuilding the image leaves the persistent slots in place. Use the staged redeploy above to update agent code and toolchain while preserving the previous slot. `bootstrap.ts --force` replaces both slots and is reserved for an intentional reset.
 - **Custom system packages:** Persist container `apt` installs in `/app/runtime/data/init.sh` (replayed by `deploy/entrypoint.sh` on boot) or add to `deploy/apt-packages.txt`. Prefer the image file for anything you want on every boot; `init.sh` costs boot time and hides the dependency.
 

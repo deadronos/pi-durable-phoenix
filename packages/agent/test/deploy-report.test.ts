@@ -8,9 +8,8 @@ import {
   buildDeployReport,
   diffTrees,
   diffWorkingTreeVsGit,
-  formatDeployReport,
   resolveOriginMain,
-} from "@pi-phoenix/core";
+} from "../src/deploy-report.ts";
 
 const PACKAGES = ["agent", "core", "memory"];
 
@@ -150,13 +149,6 @@ describe("deploy report", () => {
       assert.equal(report.history.length, 2);
       assert.equal(report.history[0]?.type, "swap");
       assert.deepEqual(report.warnings, []);
-
-      const text = formatDeployReport(report, { timeZone: "Europe/Berlin" });
-      assert.match(text, /Deploy report — slot blue \(gen 3\)/);
-      assert.match(text, /origin\/main: [0-9a-f]{7}/);
-      assert.match(text, /Slot vs image: ✅ identical/);
-      assert.match(text, /Image vs origin\/main: ✅ identical/);
-      assert.match(text, /Executing atomic swap: blue -> green/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -184,10 +176,6 @@ describe("deploy report", () => {
       assert.deepEqual(report.slotVsImage?.modified, ["packages/agent/src/index.ts"]);
       assert.equal(report.imageVsOrigin?.equal, true);
       assert.ok(report.warnings.some((warning) => warning.includes("without resyncing slots")));
-
-      const text = formatDeployReport(report);
-      assert.match(text, /Slot vs image: ❌ drift/);
-      assert.match(text, /without resyncing slots/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -255,10 +243,6 @@ describe("deploy report", () => {
       assert.equal(report.imageVsOrigin, null);
       assert.equal(report.history.length, 2);
       assert.ok(report.warnings.some((warning) => warning.includes("Image template not found")));
-
-      const text = formatDeployReport(report);
-      assert.match(text, /Image template: ⚠️ not found/);
-      assert.match(text, /Recent events:/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

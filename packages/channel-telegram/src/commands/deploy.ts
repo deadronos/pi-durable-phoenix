@@ -1,4 +1,5 @@
-import { formatDeployReport, isValidGitRef, redactText } from "@pi-phoenix/core";
+import { isValidGitRef, redactText } from "@pi-phoenix/core";
+import { formatDeployReport } from "./format-deploy-report.ts";
 import { sendChunked } from "../send.ts";
 import type { CommandDeps } from "./context.ts";
 
@@ -11,7 +12,6 @@ export function registerDeploy(deps: CommandDeps): void {
       return;
     }
     const report = await deps.runtime.deployReport();
-    // #121: the timestamp timezone is no longer a hardcoded Europe/Berlin; UTC is unambiguous.
     await sendChunked((chunk) => ctx.reply(chunk), formatDeployReport(report));
   });
 }

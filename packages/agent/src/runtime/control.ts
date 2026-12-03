@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import type { AgentConfig, DeployReport, PhoenixConfigStore } from "@pi-phoenix/core";
-import { buildDeployReport, writeRebuildRequest } from "@pi-phoenix/core";
+import { writeRebuildRequest } from "@pi-phoenix/core";
+import { buildDeployReport } from "../deploy-report.ts";
 import type { PhoenixRuntime } from "../runtime.ts";
 
 /**

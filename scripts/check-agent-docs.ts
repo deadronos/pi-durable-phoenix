@@ -46,7 +46,9 @@ export const DOC_DRIFT_RULES: readonly DocDriftRule[] = [
       p.startsWith("deploy/") ||
       p === "packages/watchdog/src/bootstrap.ts" ||
       p === "packages/core/src/deploy-report.ts" ||
-      p.startsWith("packages/core/src/deploy/"),
+      p.startsWith("packages/core/src/deploy/") ||
+      p === "packages/agent/src/deploy-report.ts" ||
+      p.startsWith("packages/agent/src/deploy/"),
     expectedDocs: ["docs/agents/deploy-and-runtime.md"],
     learningsTopics: ["docs/agents/learnings/deploy.md"],
   },

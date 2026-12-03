@@ -5,8 +5,6 @@ import { promisify } from "node:util";
 import { defineTool } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
-  buildDeployReport,
-  DEPLOY_PACKAGES,
   type DeployState,
   getIpcPaths,
   isValidGitRef,
@@ -19,6 +17,7 @@ import {
   writeJsonAtomic,
   writeRebuildRequest,
 } from "@pi-phoenix/core";
+import { buildDeployReport, DEPLOY_PACKAGES } from "../deploy-report.ts";
 
 /**
  * Operations on the *deployed runtime*: what is running (`phoenix_status`), moving code between the

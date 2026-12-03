@@ -354,7 +354,7 @@ async function probeBackup(): Promise<void> {
 }
 
 async function probeDeployDiff(): Promise<void> {
-  const { diffWorkingTreeVsGit } = await import("../packages/core/src/deploy-report.ts");
+  const { diffWorkingTreeVsGit } = await import("../packages/agent/src/deploy-report.ts");
   const packages = ["core", "memory", "agent", "channel-telegram"];
   const rev = await new Promise<string | null>((done) => {
     execFile("git", ["rev-parse", "HEAD~1"], { cwd: repoRoot }, (error, stdout) => {

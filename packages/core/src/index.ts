@@ -1,5 +1,13 @@
 export { describeThinking, resolveThinkingLevel, type ThinkingResolution } from "./thinking.ts";
 export {
+  DEPLOY_PACKAGES,
+  MAX_FILES_PER_TREE,
+  type DeployReport,
+  type DeployReportInput,
+  type OriginRef,
+  type TreeDiff,
+} from "./deploy-report.ts";
+export {
   DEFAULT_SESSION_SUPERVISOR,
   resolveSessionSupervisorConfig,
   sessionIsWedged,
@@ -130,22 +138,6 @@ export {
   type OpenCodeStoreNote,
   type OpenCodeStoreRemoval,
 } from "./opencode-credentials.ts";
-export {
-  buildDeployReport,
-  DEPLOY_PACKAGES,
-  type DeployReport,
-  type DeployReportInput,
-  diffTrees,
-  diffWorkingTreeVsGit,
-  formatDeployReport,
-  type FileScan,
-  listFilesRecursive,
-  mergeTreeDiffs,
-  scanFilesRecursive,
-  type OriginRef,
-  resolveOriginMain,
-  type TreeDiff,
-} from "./deploy-report.ts";
 export {
   type DeployState,
   getIpcPaths,
