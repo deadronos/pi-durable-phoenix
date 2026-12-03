@@ -1,11 +1,9 @@
-import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import type { ChildProcess } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appendWatchdogAudit } from "./audit-backups.ts";
 import { bootstrapSlots, isSlotSeeded } from "./bootstrap.ts";
 import { createDashboardServer, type DashboardServer } from "./dashboard.ts";
-import { projectWatchdogSnapshot, type WatchdogSnapshot } from "./watchdog-status.ts";
 import {
   type DeployState,
   getWatchdogPaths,
@@ -15,15 +13,32 @@ import {
   readJsonIfExists,
   removeFileIfExists,
   type RestartFlagPayload,
-  type RollbackNotice,
   type SlotName,
   slotDirFor,
   SWAP_EXIT_CODE,
-  type SwapSuccessNotice,
   switchCurrentSymlink,
   type WatchdogPaths,
-  writeJsonAtomic,
 } from "./state.ts";
+import { WatchdogLogStore } from "./watchdog-logs.ts";
+import {
+  isHeartbeatFresh,
+  resolveSlotEntrypoint,
+  spawnSlotChild,
+  stopChildGracefully,
+  terminateChildWithEscalation,
+  wireChildOutput,
+} from "./watchdog-process.ts";
+import { projectWatchdogSnapshot, type WatchdogSnapshot } from "./watchdog-status.ts";
+import {
+  commitHealthyBoot,
+  commitNextGeneration,
+  commitRollbackTransition,
+  commitSwapTransition,
+  computeRestartBackoffMs,
+  type ManualAction,
+  type PendingSwap,
+  resolveRollbackTarget,
+} from "./watchdog-transitions.ts";
 
 export interface WatchdogConfig {
   runtimeDir: string;
@@ -43,16 +58,6 @@ export type { WatchdogSnapshot } from "./watchdog-status.ts";
 export type WatchdogEvent =
   | { type: "status"; snapshot: WatchdogSnapshot }
   | { type: "log"; line: string; ts: number };
-
-interface PendingSwap {
-  fromSlot: SlotName;
-  toSlot: SlotName;
-  reason: string;
-  generation: number;
-}
-
-const MAX_LOG_CHARS = 24_000;
-const MAX_RECENT_LOG_LINES = 200;
 
 export class WatchdogSupervisor {
   readonly paths: WatchdogPaths;
@@ -74,20 +79,8 @@ export class WatchdogSupervisor {
   private childHealthy = false;
   private childStartedAt: number | null = null;
   private pendingSwap: PendingSwap | undefined;
-  private manualAction:
-    | { kind: "swap"; targetSlot: SlotName; reason: string }
-    | { kind: "restart" }
-    | { kind: "rollback"; reason: string }
-    | undefined;
-  private logBuffer = "";
-  private recentLogs: string[] = [];
-  /**
-   * `getSnapshot()` runs on every `/api/status` **and** on every SSE status broadcast (every few
-   * seconds), so reading `last-crash.log` there meant a synchronous disk read per subscriber per tick
-   * (#118). The file only changes when a crash is captured or an operator replaces it, which the
-   * mtime/size pair detects.
-   */
-  private crashLogCache: { text: string | null; mtimeMs: number; size: number } | undefined;
+  private manualAction: ManualAction | undefined;
+  private readonly logStore: WatchdogLogStore;
   private listeners = new Set<(event: WatchdogEvent) => void>();
   private pollTimer: NodeJS.Timeout | undefined;
   private bootTimer: NodeJS.Timeout | undefined;
@@ -121,6 +114,10 @@ export class WatchdogSupervisor {
     mkdirSync(this.paths.dataDir, { recursive: true });
     this.state = loadOrInitDeployState(this.paths);
     switchCurrentSymlink(this.paths, this.state.activeSlot);
+    this.logStore = new WatchdogLogStore({
+      lastCrashLogPath: this.paths.lastCrashLogPath,
+      onLog: (line, ts) => this.emit({ type: "log", line, ts }),
+    });
   }
 
   getDeployState(): DeployState {
@@ -137,21 +134,19 @@ export class WatchdogSupervisor {
     };
   }
 
-  private hasFreshHeartbeat(hb: HeartbeatPayload | undefined): hb is HeartbeatPayload {
-    const child = this.child;
-    return (
-      child?.pid !== undefined &&
-      child.exitCode === null &&
-      child.signalCode === null &&
-      this.childStartedAt !== null &&
-      hb?.status === "ready" &&
-      hb.pid === child.pid &&
-      hb.slot === this.state.activeSlot &&
-      hb.generation === this.state.generation &&
-      hb.ts >= this.childStartedAt &&
-      hb.ts <= Date.now() &&
-      Date.now() - hb.ts <= this.config.heartbeatStaleMs
-    );
+  private hasFreshHeartbeat(
+    hb: HeartbeatPayload | undefined,
+    now = Date.now(),
+  ): hb is HeartbeatPayload {
+    return isHeartbeatFresh({
+      child: this.child,
+      childStartedAt: this.childStartedAt,
+      activeSlot: this.state.activeSlot,
+      generation: this.state.generation,
+      heartbeat: hb,
+      heartbeatStaleMs: this.config.heartbeatStaleMs,
+      now,
+    });
   }
 
   /**
@@ -166,19 +161,18 @@ export class WatchdogSupervisor {
   getSnapshot(): WatchdogSnapshot {
     const hb = readJsonIfExists<HeartbeatPayload>(this.paths.heartbeatPath);
     const now = Date.now();
-    const lastCrashLog = this.readLastCrashLog();
     return projectWatchdogSnapshot({
       state: this.state,
       pid: this.child?.pid ?? null,
-      healthy: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb),
+      healthy: !this.stopping && this.childHealthy && this.hasFreshHeartbeat(hb, now),
       startedAt: this.childStartedAt,
       consecutiveCrashes: this.consecutiveCrashes,
       heartbeat: hb,
       pendingSwap: this.pendingSwap ?? null,
       paths: this.paths,
-      lastCrashLog,
+      lastCrashLog: this.logStore.readLastCrashLog(),
       now,
-      recentLogs: this.recentLogs,
+      recentLogs: this.logStore.getRecentLogs(),
     });
   }
 
@@ -190,66 +184,52 @@ export class WatchdogSupervisor {
   }
 
   appendExternalLog(line: string): void {
-    this.pushLogLines(line);
+    this.logStore.pushLines(line);
   }
 
-  private terminateChildWithEscalation(child: ChildProcess, timeoutMs = 5_000): void {
-    child.kill("SIGTERM");
-    const killTimer = setTimeout(() => {
-      if (this.child === child && child.exitCode === null) {
+  private terminateActiveChild(child: ChildProcess): void {
+    terminateChildWithEscalation(child, {
+      isActive: () => this.child === child,
+      onEscalate: (timeoutMs) =>
         this.log(
           `Child pid=${String(child.pid)} did not exit within ${timeoutMs}ms of SIGTERM; sending SIGKILL.`,
-        );
-        child.kill("SIGKILL");
-      }
-    }, timeoutMs);
-    killTimer.unref();
-    child.once("exit", () => clearTimeout(killTimer));
+        ),
+    });
+  }
+
+  private runOrDeferManualAction(action: ManualAction, immediate: () => void): void {
+    this.manualAction = action;
+    if (this.child !== undefined && this.child.exitCode === null) {
+      this.terminateActiveChild(this.child);
+    } else {
+      this.manualAction = undefined;
+      immediate();
+    }
   }
 
   triggerManualSwap(reason = "Manual swap from dashboard"): { targetSlot: SlotName } {
     const targetSlot = oppositeSlot(this.state.activeSlot);
     this.log(`Manual swap requested -> "${targetSlot}" (${reason}).`);
-    this.manualAction = { kind: "swap", targetSlot, reason };
-    if (this.child !== undefined && this.child.exitCode === null) {
-      this.terminateChildWithEscalation(this.child);
-    } else {
-      this.manualAction = undefined;
+    this.runOrDeferManualAction({ kind: "swap", targetSlot, reason }, () => {
       this.executeSwap(this.state.activeSlot, targetSlot, reason);
-    }
+    });
     return { targetSlot };
   }
 
   triggerManualRestart(): void {
     this.log(`Manual restart requested for slot "${this.state.activeSlot}".`);
-    this.manualAction = { kind: "restart" };
-    if (this.child !== undefined && this.child.exitCode === null) {
-      this.terminateChildWithEscalation(this.child);
-    } else {
-      this.manualAction = undefined;
-      this.state = {
-        ...this.state,
-        generation: this.state.generation + 1,
-        updatedAt: Date.now(),
-      };
-      writeJsonAtomic(this.paths.deployStatePath, this.state);
+    this.runOrDeferManualAction({ kind: "restart" }, () => {
+      this.state = commitNextGeneration(this.paths, this.state);
       this.spawnActiveSlot();
-    }
+    });
   }
 
   triggerManualRollback(reason = "Manual rollback from dashboard"): { targetSlot: SlotName } {
-    const targetSlot =
-      this.state.lastKnownGoodSlot !== this.state.activeSlot
-        ? this.state.lastKnownGoodSlot
-        : oppositeSlot(this.state.activeSlot);
+    const targetSlot = resolveRollbackTarget(this.state, this.state.activeSlot);
     this.log(`Manual rollback requested -> "${targetSlot}" (${reason}).`);
-    this.manualAction = { kind: "rollback", reason };
-    if (this.child !== undefined && this.child.exitCode === null) {
-      this.terminateChildWithEscalation(this.child);
-    } else {
-      this.manualAction = undefined;
+    this.runOrDeferManualAction({ kind: "rollback", reason }, () => {
       this.executeSwap(this.state.activeSlot, targetSlot, reason);
-    }
+    });
     return { targetSlot };
   }
 
@@ -261,25 +241,7 @@ export class WatchdogSupervisor {
   async stop(): Promise<void> {
     this.stopping = true;
     this.clearTimers();
-
-    const active = this.child;
-    if (active === undefined || active.exitCode !== null) {
-      return;
-    }
-
-    await new Promise<void>((resolveStop) => {
-      const killTimer = setTimeout(() => {
-        active.kill("SIGKILL");
-        resolveStop();
-      }, 3_000);
-      killTimer.unref();
-
-      active.once("exit", () => {
-        clearTimeout(killTimer);
-        resolveStop();
-      });
-      active.kill("SIGTERM");
-    });
+    await stopChildGracefully(this.child);
   }
 
   private emit(event: WatchdogEvent): void {
@@ -296,21 +258,9 @@ export class WatchdogSupervisor {
     this.emit({ type: "status", snapshot: this.getSnapshot() });
   }
 
-  private pushLogLines(text: string): void {
-    const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
-    const ts = Date.now();
-    for (const line of lines) {
-      this.recentLogs.push(line);
-      if (this.recentLogs.length > MAX_RECENT_LOG_LINES) {
-        this.recentLogs.shift();
-      }
-      this.emit({ type: "log", line, ts });
-    }
-  }
-
   private log(message: string): void {
     const formatted = `[watchdog] ${message}`;
-    this.pushLogLines(formatted);
+    this.logStore.pushLines(formatted);
     if (!this.config.silent) {
       console.log(formatted);
     }
@@ -331,95 +281,17 @@ export class WatchdogSupervisor {
     }
   }
 
-  private appendLog(chunk: string): void {
-    this.logBuffer += chunk;
-    if (this.logBuffer.length > MAX_LOG_CHARS) {
-      this.logBuffer = this.logBuffer.slice(-MAX_LOG_CHARS);
-    }
-    this.pushLogLines(chunk);
-  }
-
-  private captureCrashLog(header: string): void {
-    const content = `${header}\nTimestamp: ${new Date().toISOString()}\n\n${this.logBuffer.trim() || "(no output captured)"}\n`;
-    writeFileSync(this.paths.lastCrashLogPath, content, "utf8");
-    // Cache it right here: the crash is exactly when every dashboard subscriber starts polling for
-    // the log, and re-reading it on each broadcast would be the most expensive moment to do it.
-    this.crashLogCache = this.describeCrashLog(content);
-  }
-
-  /** Tail of the crash log for the snapshot; `last-crash.log` can grow with a long boot trace. */
-  private describeCrashLog(content: string): { text: string; mtimeMs: number; size: number } {
-    try {
-      const stat = statSync(this.paths.lastCrashLogPath);
-      return { text: content.slice(-8_000), mtimeMs: stat.mtimeMs, size: stat.size };
-    } catch {
-      return { text: content.slice(-8_000), mtimeMs: 0, size: 0 };
-    }
-  }
-
-  private readLastCrashLog(): string | null {
-    try {
-      const stat = statSync(this.paths.lastCrashLogPath);
-      // A 2 ms tolerance, not an exact compare. `fs` timestamps are float milliseconds, so a value
-      // that came back through a `Date` (a restore, a copy tool, a test) is truncated to whole
-      // milliseconds and compares as "different" against a native `mtimeMs` that carries a fraction.
-      // The cost of the tolerance is a 2 ms wider window in which a same-size rewrite is served
-      // stale — no real crash log write does that, and the alternative is a disk read per snapshot.
-      const cached = this.crashLogCache;
-      if (
-        cached !== undefined &&
-        cached.size === stat.size &&
-        Math.abs(cached.mtimeMs - stat.mtimeMs) <= 2
-      ) {
-        return cached.text;
-      }
-      const text = readFileSync(this.paths.lastCrashLogPath, "utf8").slice(-8_000);
-      this.crashLogCache = { text, mtimeMs: stat.mtimeMs, size: stat.size };
-      return text;
-    } catch {
-      // Missing/unreadable: there is no crash log to show, and a later file must not hit the cache.
-      this.crashLogCache = undefined;
-      return null;
-    }
-  }
-
   private executeSwap(fromSlot: SlotName, toSlot: SlotName, reason: string): void {
-    const nextGeneration = this.state.generation + 1;
-    this.pendingSwap = {
+    const committed = commitSwapTransition({
+      paths: this.paths,
+      state: this.state,
       fromSlot,
       toSlot,
       reason,
-      generation: nextGeneration,
-    };
-    this.state = {
-      ...this.state,
-      activeSlot: toSlot,
-      generation: nextGeneration,
-      updatedAt: Date.now(),
-      lastSwapReason: reason,
-      lastSwapAt: Date.now(),
-    };
-    writeJsonAtomic(this.paths.deployStatePath, this.state);
-
-    const successNotice: SwapSuccessNotice = {
-      slot: toSlot,
-      generation: nextGeneration,
-      reason,
-      swappedAt: Date.now(),
-    };
-    writeJsonAtomic(this.paths.swapSuccessNoticePath, successNotice);
-
-    this.log(
-      `Executing atomic swap: "${fromSlot}" -> "${toSlot}" (gen ${nextGeneration}): ${reason}`,
-    );
-    appendWatchdogAudit(this.paths.dataDir, {
-      timestamp: new Date().toISOString(),
-      type: "swap",
-      slot: toSlot,
-      generation: nextGeneration,
-      summary: `Swap ${fromSlot} -> ${toSlot} (gen ${nextGeneration}): ${reason}`,
-      details: { fromSlot, toSlot, reason },
+      log: (msg) => this.log(msg),
     });
+    this.pendingSwap = committed.pendingSwap;
+    this.state = committed.state;
     this.spawnActiveSlot();
   }
 
@@ -436,45 +308,26 @@ export class WatchdogSupervisor {
     switchCurrentSymlink(this.paths, activeSlot);
     this.childHealthy = false;
     this.childStartedAt = Date.now();
-    this.logBuffer = "";
+    this.logStore.resetBuffer();
 
-    const resolvedEntry = existsSync(join(liveDir, this.config.entrypoint))
-      ? this.config.entrypoint
-      : existsSync(join(liveDir, "packages/agent/src/index.ts"))
-        ? "packages/agent/src/index.ts"
-        : "src/index.ts";
-
+    const resolvedEntry = resolveSlotEntrypoint(liveDir, this.config.entrypoint);
     this.log(
       `Spawning slot="${activeSlot}" (gen ${generation}) cwd=${this.paths.currentLink} entry=${resolvedEntry}`,
     );
 
-    const child = spawn(process.execPath, [resolvedEntry], {
-      cwd: this.paths.currentLink,
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        ...this.config.extraEnv,
-        PHOENIX_SLOT: activeSlot,
-        PHOENIX_GENERATION: String(generation),
-        PHOENIX_LIVE_DIR: liveDir,
-        PHOENIX_STAGING_DIR: stagingDir,
-        PHOENIX_DATA_DIR: this.paths.dataDir,
-      },
+    const child = spawnSlotChild({
+      liveDir,
+      stagingDir,
+      activeSlot,
+      generation,
+      entrypoint: resolvedEntry,
+      currentLink: this.paths.currentLink,
+      dataDir: this.paths.dataDir,
+      extraEnv: this.config.extraEnv,
     });
     this.child = child;
     this.emitStatus();
-
-    child.stdout?.on("data", (buf: Buffer) => {
-      const text = buf.toString("utf8");
-      this.appendLog(text);
-      if (!this.config.silent) process.stdout.write(text);
-    });
-
-    child.stderr?.on("data", (buf: Buffer) => {
-      const text = buf.toString("utf8");
-      this.appendLog(text);
-      if (!this.config.silent) process.stderr.write(text);
-    });
+    wireChildOutput(child, (text) => this.logStore.appendOutput(text), this.config.silent);
 
     const spawnedPid = child.pid;
     let lastFreshHeartbeatAt = Date.now();
@@ -484,7 +337,7 @@ export class WatchdogSupervisor {
       this.log(
         `Boot grace window (${this.config.bootGraceMs}ms) expired without heartbeat from pid=${String(spawnedPid)}. Killing child.`,
       );
-      this.appendLog(
+      this.logStore.appendOutput(
         `\n[watchdog] Boot grace timeout after ${this.config.bootGraceMs}ms with no healthy heartbeat.\n`,
       );
       child.kill("SIGKILL");
@@ -503,30 +356,18 @@ export class WatchdogSupervisor {
             clearTimeout(this.bootTimer);
             this.bootTimer = undefined;
           }
-          if (this.pendingSwap !== undefined || this.state.lastKnownGoodSlot !== activeSlot) {
-            this.state.lastKnownGoodSlot = activeSlot;
-            this.state.updatedAt = Date.now();
-            writeJsonAtomic(this.paths.deployStatePath, this.state);
-            this.log(
-              `Slot "${activeSlot}" (gen ${generation}) passed health check and is now lastKnownGoodSlot.`,
-            );
-            appendWatchdogAudit(this.paths.dataDir, {
-              timestamp: new Date().toISOString(),
-              type: "boot",
-              slot: activeSlot,
-              generation,
-              summary: `Slot "${activeSlot}" (gen ${generation}) promoted to lastKnownGoodSlot`,
-            });
+          const bootResult = commitHealthyBoot({
+            paths: this.paths,
+            state: this.state,
+            activeSlot,
+            generation,
+            pendingSwap: this.pendingSwap,
+            spawnedPid,
+            log: (msg) => this.log(msg),
+          });
+          this.state = bootResult.state;
+          if (bootResult.promoted) {
             this.pendingSwap = undefined;
-          } else {
-            this.log(`Slot "${activeSlot}" (gen ${generation}) is healthy (pid=${spawnedPid}).`);
-            appendWatchdogAudit(this.paths.dataDir, {
-              timestamp: new Date().toISOString(),
-              type: "boot",
-              slot: activeSlot,
-              generation,
-              summary: `Slot "${activeSlot}" (gen ${generation}) booted healthy (pid=${spawnedPid})`,
-            });
           }
           this.emitStatus();
           return;
@@ -536,7 +377,7 @@ export class WatchdogSupervisor {
         Date.now() - lastFreshHeartbeatAt > this.config.heartbeatStaleMs
       ) {
         this.log("Heartbeat missing, invalid, or stale. Restarting.");
-        this.appendLog("\n[watchdog] Heartbeat missing, invalid, or stale.\n");
+        this.logStore.appendOutput("\n[watchdog] Heartbeat missing, invalid, or stale.\n");
         child.kill("SIGKILL");
       }
     }, this.config.heartbeatPollMs);
@@ -572,19 +413,11 @@ export class WatchdogSupervisor {
         return;
       }
       if (action.kind === "rollback") {
-        const target =
-          this.state.lastKnownGoodSlot !== exitedSlot
-            ? this.state.lastKnownGoodSlot
-            : oppositeSlot(exitedSlot);
+        const target = resolveRollbackTarget(this.state, exitedSlot);
         this.executeSwap(exitedSlot, target, action.reason);
         return;
       }
-      this.state = {
-        ...this.state,
-        generation: this.state.generation + 1,
-        updatedAt: Date.now(),
-      };
-      writeJsonAtomic(this.paths.deployStatePath, this.state);
+      this.state = commitNextGeneration(this.paths, this.state);
       this.spawnActiveSlot();
       return;
     }
@@ -605,64 +438,35 @@ export class WatchdogSupervisor {
       this.pendingSwap !== undefined || this.state.lastKnownGoodSlot !== exitedSlot;
 
     if (failedDuringBoot && canRollback) {
-      const restoreSlot = this.pendingSwap?.fromSlot ?? this.state.lastKnownGoodSlot;
-      const reason = `Slot "${exitedSlot}" failed during boot (${exitDesc}).`;
-
-      this.captureCrashLog(`[WATCHDOG ROLLBACK] ${reason}`);
-      removeFileIfExists(this.paths.swapSuccessNoticePath);
-
-      const notice: RollbackNotice = {
-        failedSlot: exitedSlot,
-        restoredSlot: restoreSlot,
-        failedGeneration: exitedGeneration,
-        reason,
-        crashLogPath: this.paths.lastCrashLogPath,
-        rolledBackAt: Date.now(),
-      };
-      writeJsonAtomic(this.paths.rollbackNoticePath, notice);
-
-      this.pendingSwap = undefined;
-      this.state = {
-        ...this.state,
-        activeSlot: restoreSlot,
-        generation: this.state.generation + 1,
-        updatedAt: Date.now(),
-      };
-      writeJsonAtomic(this.paths.deployStatePath, this.state);
-
-      this.log(
-        `ROLLBACK: switching symlink back to "${restoreSlot}" (gen ${this.state.generation}).`,
-      );
-      appendWatchdogAudit(this.paths.dataDir, {
-        timestamp: new Date().toISOString(),
-        type: "rollback",
-        slot: restoreSlot,
-        generation: this.state.generation,
-        summary: `Rollback ${exitedSlot} -> ${restoreSlot}: ${reason}`,
-        details: { failedSlot: exitedSlot, restoredSlot: restoreSlot, reason },
+      this.state = commitRollbackTransition({
+        paths: this.paths,
+        state: this.state,
+        pendingSwap: this.pendingSwap,
+        exitedSlot,
+        exitedGeneration,
+        exitDesc,
+        captureCrashLog: (header) => this.logStore.captureCrashLog(header),
+        log: (msg) => this.log(msg),
       });
+      this.pendingSwap = undefined;
       this.spawnActiveSlot();
       return;
     }
 
     // 3. Ordinary crash of lastKnownGoodSlot -> restart with capped exponential backoff
     this.consecutiveCrashes += 1;
-    this.captureCrashLog(`[WATCHDOG CRASH] Slot "${exitedSlot}" exited (${exitDesc}).`);
+    this.logStore.captureCrashLog(`[WATCHDOG CRASH] Slot "${exitedSlot}" exited (${exitDesc}).`);
     this.emitStatus();
 
-    const backoffMs = Math.min(
+    const backoffMs = computeRestartBackoffMs(
+      this.consecutiveCrashes,
+      this.config.initialBackoffMs,
       this.config.maxBackoffMs,
-      this.config.initialBackoffMs * 2 ** (this.consecutiveCrashes - 1),
     );
     this.log(`Restarting "${exitedSlot}" in ${backoffMs}ms (crash #${this.consecutiveCrashes})...`);
 
     this.restartTimer = setTimeout(() => {
-      this.state = {
-        ...this.state,
-        generation: this.state.generation + 1,
-        updatedAt: Date.now(),
-      };
-      writeJsonAtomic(this.paths.deployStatePath, this.state);
+      this.state = commitNextGeneration(this.paths, this.state);
       this.spawnActiveSlot();
     }, backoffMs);
     this.restartTimer.unref();
