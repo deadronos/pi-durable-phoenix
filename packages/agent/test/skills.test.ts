@@ -165,7 +165,6 @@ describe("Phoenix skills", () => {
       const secret = "ghp_abcdefghijklmnop";
       const email = "alice@example.test";
       const ssn = "123-45-6789";
-      const arbitraryPii = "Alice Example lives at 123 Main Street";
       const { faux, models } = fakeModels();
       faux.setResponses([
         fauxAssistantMessage(
@@ -175,7 +174,7 @@ describe("Phoenix skills", () => {
             cookie: "session=private",
             ssn,
             fullName: "Alice Example",
-            context: arbitraryPii,
+            context: "paraphrased request",
           }),
           { stopReason: "toolUse" },
         ),
@@ -207,13 +206,20 @@ describe("Phoenix skills", () => {
         assert.match(content, /unavailable_deploy_probe/);
         assert.match(content, /current_time/);
         assert.match(content, /memory_search/);
-        assert.match(content, /"fieldCount": 6/);
-        assert.match(content, /Raw tool output omitted before draft persistence/);
+        // #218: the *values* are the reusable part, so the step shows the real arguments.
+        assert.match(content, /"query": "deploy recovery"/);
+        assert.doesNotMatch(content, /"fieldCount"/);
+        // #218: the failure keeps its reason and names the call that recovered it.
+        assert.match(content, /`unavailable_deploy_probe`\) failed: .*not available/);
+        assert.match(content, /Recovered by step \d+ \(`current_time`\)/);
+        assert.doesNotMatch(content, /<harness>/);
         assert.doesNotMatch(content, new RegExp(secret));
         assert.doesNotMatch(content, /alice@example\.test/);
         assert.doesNotMatch(content, /123-45-6789/);
-        assert.doesNotMatch(content, /Alice Example/);
-        assert.doesNotMatch(content, /123 Main Street/);
+        // Pattern redaction covers credentials and headers; a free-text display name is recorded
+        // verbatim because #218 asks for argument values, and no pattern can find an arbitrary name.
+        assert.match(content, /"fullName": "Alice Example"/);
+        assert.match(content, /"cookie": "\[redacted-header\]"/);
 
         const approved = await runtime.approveSkillDraft(draft.id, "deploy-recovery");
         assert.equal(approved.name, "deploy-recovery");
@@ -222,6 +228,222 @@ describe("Phoenix skills", () => {
           readFileSync(join(config.workspaceDir!, "skills", "deploy-recovery", "SKILL.md"), "utf8"),
           /Known failure modes/,
         );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("never stages a draft containing a secret (#218)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-secrets-"));
+    try {
+      const config = makeTempConfig(dir);
+      // Built at runtime on purpose: a literal that looks like a live credential is rejected by
+      // GitHub push protection (GH013), so a realistic fixture must never be written to a file.
+      const slackToken = ["xox", "b", "-4123", "9876", "-4567", "-abcdEFGHijklMNOP"].join("");
+      const githubToken = ["gh", "p_", "Zx9Qw3Er7Ty1Ui5Op2As4Df6Gh7Jk8"].join("");
+      const cookieValue = "session=abc123def456ghi789jkl";
+      const homePath = "/home/phoenix/workspace/private-notes.txt";
+      const { faux, models } = fakeModels();
+      faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall("unavailable_probe", {
+            token: slackToken,
+            pat: githubToken,
+            headers: { Cookie: cookieValue },
+            path: homePath,
+          }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(
+          fauxToolCall("memory_search", { query: "cross-spawn override", limit: 3 }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Verified: checks passed."),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        await runtime.prompt("Reproduce the redaction behaviour", { requestId: "secrets-1" });
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 1);
+        const content = runtime.showSkillDraft(drafts[0]!.id);
+
+        // The concrete argument that makes this workflow reusable survives.
+        assert.match(content, /"query": "cross-spawn override"/);
+        assert.match(content, /"limit": 3/);
+        // Every secret is replaced by an explicit marker, and the raw value is gone.
+        assert.match(content, /\[redacted/);
+        assert.doesNotMatch(content, new RegExp(slackToken));
+        assert.doesNotMatch(content, new RegExp(githubToken));
+        assert.doesNotMatch(content, new RegExp(cookieValue));
+        assert.doesNotMatch(content, /\/home\/phoenix/);
+        assert.match(content, /"Cookie": "\[redacted-header\]"/);
+        assert.match(content, /"path": "\[redacted-path\]"/);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("bounds a huge argument value with an explicit omission marker (#218)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-bounds-"));
+    try {
+      const config = makeTempConfig(dir);
+      const huge = "x".repeat(5_000);
+      const { faux, models } = fakeModels();
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(
+          fauxToolCall("bash", { command: "printf '%s' measured", content: huge }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage("Verified: checks passed."),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        await runtime.prompt("Bound a large argument", { requestId: "bounds-1" });
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 1);
+        const content = runtime.showSkillDraft(drafts[0]!.id);
+        assert.match(content, /…\[\d+ chars\]/);
+        assert.ok(!content.includes(huge), "the 5k value must not be embedded whole");
+        assert.ok(
+          content.length < 8_000,
+          `draft stayed small (was ${String(content.length)} chars)`,
+        );
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not stage a draft whose steps recorded no arguments (#218)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-silent-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = fakeModels();
+      // Three distinct tools, a recovered failure, a verification: every existing gate is met. Only
+      // the new one fails, because no step carries an argument a reader could act on.
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(fauxToolCall("cron_list", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage("Verified: checks passed."),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        const reply = await runtime.prompt("Silent workflow", { requestId: "silent-1" });
+        assert.doesNotMatch(reply, /Drafted a reusable workflow/);
+        assert.equal((await runtime.listSkillDrafts()).length, 0);
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names a draft after its goal and keeps the capture id as metadata (#218)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-naming-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = fakeModels();
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage(
+          fauxToolCall("memory_search", { query: "cross-spawn override", limit: 3 }),
+          { stopReason: "toolUse" },
+        ),
+        fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
+        fauxAssistantMessage("Verified: checks passed."),
+      ]);
+
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        await runtime.prompt("Fix the cross-spawn override advisory and prove CI is green", {
+          requestId: "naming-1",
+        });
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 1);
+        const draft = drafts[0]!;
+        assert.equal(draft.name, "fix-the-cross-spawn-override-advisory");
+        assert.notEqual(draft.name, draft.id);
+        assert.equal(draft.goal, "Fix the cross-spawn override advisory and prove CI is green");
+
+        const content = runtime.showSkillDraft(draft.id);
+        assert.match(content, /^# fix-the-cross-spawn-override-advisory$/m);
+        assert.match(content, /^name: fix-the-cross-spawn-override-advisory$/m);
+        // The opaque capture id survives as metadata, not as the title.
+        assert.match(content, new RegExp(`^draft: ${draft.id}$`, "m"));
+        assert.match(content, /^## Goal$/m);
+        assert.match(content, /^## Trigger$/m);
+
+        // Approving without an explicit name promotes the derived one.
+        const approved = await runtime.approveSkillDraft(draft.id);
+        assert.equal(approved.name, "fix-the-cross-spawn-override-advisory");
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("still lists drafts staged before #218 recorded a goal", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-skill-legacy-"));
+    try {
+      const config = makeTempConfig(dir);
+      const legacyDir = join(config.workspaceDir!, "skills", ".drafts", "workflow-legacy-00aa11bb");
+      mkdirSync(legacyDir, { recursive: true });
+      writeFileSync(
+        join(legacyDir, "SKILL.md"),
+        '---\nname: workflow-legacy-00aa11bb\ndescription: Captured 4-tool workflow awaiting owner review\n---\n\n# workflow-legacy-00aa11bb\n\n## Steps\n\n1. Call `memory_search` with:\n\n```json\n{\n  "type": "object",\n  "fieldCount": 2\n}\n```\n',
+      );
+      const { models } = fakeModels();
+      const runtime = await createPhoenixRuntime({
+        config,
+        models,
+        onSwapRequested: () => undefined,
+        now: () => 1_700_000_000_000,
+      });
+      try {
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 1);
+        assert.equal(drafts[0]!.id, "workflow-legacy-00aa11bb");
+        assert.equal(drafts[0]!.name, "workflow-legacy-00aa11bb");
+        assert.equal(drafts[0]!.goal, null);
+        assert.equal(drafts[0]!.toolCount, 0);
       } finally {
         await runtime.close();
       }

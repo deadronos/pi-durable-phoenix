@@ -11,6 +11,8 @@ export type SkillDraftRecord = {
   createdAt: number;
   conversationId: ConversationId;
   toolCount: number;
+  /** The request that started the workflow (#218). Absent on drafts captured before that fix. */
+  goal?: string;
 };
 
 export type SkillsState = {
@@ -44,6 +46,8 @@ export interface SkillDraftSummary {
   createdAt: number;
   conversationId: ConversationId | null;
   toolCount: number;
+  /** Null for drafts staged before #218, which recorded no goal. */
+  goal: string | null;
 }
 
 export interface SkillEntrypoint {
