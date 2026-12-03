@@ -4,10 +4,9 @@ Pruned on 2026-12-03 after completing the 2026-12-02 modularization pass (dashbo
 
 ## Remaining large files (≥ 550 lines)
 
-| File                                                                          | Lines | Notes                                                                                                                                                                                        |
-| ----------------------------------------------------------------------------- | ----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Watchdog supervisor](../packages/watchdog/src/watchdog.ts)                   |   712 | Snapshot projection already extracted to `watchdog-status.ts`. Keep child exits, freshness checks, restart, and rollback transitions together until lifecycle tests warrant a further split. |
-| [Sessions browser view](../packages/watchdog/src/ui/client/views/sessions.js) |   618 | Candidate to separate transcript rendering/comparison from search and selection while keeping page history and request cancellation under one owner.                                         |
+| File                                                        | Lines | Notes                                                                                                                                                                                        |
+| ----------------------------------------------------------- | ----: | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Watchdog supervisor](../packages/watchdog/src/watchdog.ts) |   712 | Snapshot projection already extracted to `watchdog-status.ts`. Keep child exits, freshness checks, restart, and rollback transitions together until lifecycle tests warrant a further split. |
 
 ## Remaining minor follow-ups
 
