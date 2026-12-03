@@ -327,10 +327,17 @@ prune data nobody asked to prune.
 `packages/agent/src/desktop.ts` entry point re-exports the agent-local feature under
 `packages/agent/src/desktop/`: `runner.ts` owns the injected command runner, `panel.ts` owns XFCE
 panel/dock configuration, `input.ts` validates key input, `input-handler.ts` handles desktop
-operations, and `controller.ts` owns process lifecycle (`Xvfb` → `xfwm4` → `xfce4-panel` → `x11vnc`
-→ browser, started lazily on first use) and the JSONL action log. The public controller factory and
-its injected runner/default behavior remain stable. `packages/agent/src/tools/desktop.ts` exposes
-`desktop_status`, `desktop_screenshot` and `desktop_input`.
+operations, `controller.ts` owns process lifecycle (`Xvfb` → `xfwm4` → `xfce4-panel` → `x11vnc` →
+browser, started lazily on first use) and the JSONL action log, and `extension.ts` registers
+`desktop_status`, `desktop_screenshot` and `desktop_input`. The public controller factory and its
+injected runner/default behavior remain stable.
+
+The split is the bundled capability boundary (#210): the **agent** owns the desktop lifecycle and
+its tools, **core** owns the shared config/command contract, and the **watchdog** owns the
+browser-facing transport (`packages/watchdog/src/desktop-proxy.ts`: noVNC static serving, WebSocket
+upgrade checks, and proxy authorization). The watchdog never imports agent code. Desktop stays
+agent-local; a second consumer or an independent distribution is the trigger to revisit a workspace
+package.
 
 Two invariants worth keeping:
 
@@ -615,13 +622,22 @@ after enforcement is disabled, while task creation and hard-stop refusals remain
 `budget_status` to owner conversations, and the Telegram and Control UI prompt entry points share
 its admission decision.
 
-## Decision model providers (#135)
+## Decision model providers (#135, #209)
 
-Core defines the classifier contract (`DecisionModel`/`DecisionProvider`), redaction, deadline,
-enum validation and the caller-triggered fallback. `confidenceThreshold` extends that fallback from
-_error_ to _uncertainty_: below it — or with no confidence reported while it is set — the caller's
-fallback wins, so an unsure classifier means "a human decides" rather than a guess (0 disables the
-gate, the default).
+The boundary is three-way, and each side has one job:
+
+- **Core contract** (`packages/core/src/decision-model.ts`) owns redaction, the deadline, enum and
+  confidence validation, and the caller-triggered fallback. `confidenceThreshold` extends that
+  fallback from _error_ to _uncertainty_: below it — or with no confidence reported while it is set
+  — the caller's fallback wins, so an unsure classifier means "a human decides" rather than a
+  guess (0 disables the gate, the default).
+- **Agent adapters** (`packages/agent/src/decision-model.ts`, `decision-model-kev.ts`) own transport
+  and response mapping only. They do not redact or validate, so adding a provider cannot fork the
+  policy; core runs both before and after the adapter.
+- **Caller** (`packages/agent/src/cron-task.ts` for the heartbeat gate) owns the fallback choice and
+  its durable checkpoint. The heartbeat commits `HeartbeatDecisionDoc` — keyed by the scheduled tick
+  — before admitting the heartbeat. Recovery with the same `runAt` reuses the saved choice instead
+  of asking the model again; the next tick replaces the record, so storage stays bounded.
 
 The agent resolves the provider by name (`selectProvider` in `agent/src/decision-model.ts`), most
 specific first: a workspace plugin's optional `decisionProvider` export, the built-in **`kev`**
@@ -630,8 +646,12 @@ OpenAI-shaped — it posts to `/v1/systemone` with one `choice` question whose `
 caller's labels and probes `GET /v1/models` — so it cannot be served by the OpenAI adapter; adding a
 backend with a different wire protocol means adding an adapter branch, not a config key.
 
+A **second provider** is the point to revisit a workspace package (#209). One adapter is agent-local;
+two independent adapters, or a consumer that needs them outside the agent, would justify extracting
+the provider boundary. Until then the adapter stays bundled with the agent.
+
 Every failure path returns `req.fallback` with `source: "fallback"` and has its own test against a
 real `node:http` server: unreachable, non-2xx, deadline, unparsable body, out-of-enum choice, low
 confidence, and a threshold with no confidence. `packages/agent/test/fixtures/decision-model-approval-matrix.json`
-is the live 7-case approval matrix; `pnpm eval:decision-model` prints per-case choice, confidence and
+is the live 7-case approval matrix; `pnpm eval:decision` prints per-case choice, confidence and
 latency and skips when the endpoint is unreachable (CI has no `host.docker.internal`).

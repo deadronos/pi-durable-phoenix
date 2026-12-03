@@ -1,4 +1,4 @@
-import { redactText, type DecisionProvider } from "@pi-phoenix/core";
+import type { DecisionProvider } from "@pi-phoenix/core";
 
 export const KEV_DEFAULT_MODEL = "kev-latest";
 
@@ -7,8 +7,9 @@ export const KEV_DEFAULT_MODEL = "kev-latest";
  * `/v1/systemone` with a single `choice` question, answered with a label, a confidence and a
  * probability map. Health is a cheap `GET /v1/models`.
  *
- * It implements the existing `DecisionProvider` contract, so #154's redaction, deadline and
- * enum validation in `createDecisionModel` apply unchanged. Builtin-only (`fetch`): no dependency
+ * This adapter owns transport and response mapping only. Redaction, the deadline, enum validation
+ * and the caller's fallback stay in the `DecisionModel` contract (#209), so every provider gets the
+ * same policy and this file cannot drift into a second one. Builtin-only (`fetch`): no dependency
  * reaches the watchdog's import graph.
  */
 export interface KevDecisionProviderOptions {
@@ -45,15 +46,6 @@ function normaliseBase(baseUrl: string): string {
   return baseUrl.replace(/\/+$/, "");
 }
 
-function redactState(value: unknown): unknown {
-  if (typeof value === "string") return redactText(value);
-  if (Array.isArray(value)) return value.map(redactState);
-  if (typeof value !== "object" || value === null) return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [redactText(key), redactState(item)]),
-  );
-}
-
 export function createKevDecisionProvider(
   id: string,
   options: KevDecisionProviderOptions,
@@ -77,7 +69,7 @@ export function createKevDecisionProvider(
         signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          state: redactState(request.context),
+          state: request.context,
           model,
           seed,
           questions: {
@@ -95,9 +87,7 @@ export function createKevDecisionProvider(
       };
       const answer = body.answers?.[question];
       if (typeof answer !== "object" || answer === null) return undefined;
-      // Validate here as well as in the wrapper: the server constrains the label today, but a
-      // misconfigured `model`/`run` must not be able to answer with someone else's enum.
-      if (!request.choices.includes(answer.choice as string)) return undefined;
+      // Map the wire answer; the contract validates `choice` against the requested enum.
       return { choice: answer.choice, confidence: answer.confidence };
     },
     async probe(signal) {

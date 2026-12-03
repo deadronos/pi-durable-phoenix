@@ -158,10 +158,13 @@ combined global and per-session usage reads plus window and delta calculation at
 and 0.40 ms p95 over 30 warmed samples on Node 26. The timing excludes the durable commit and
 notification transport.
 
-## Optional classifier (#135)
+## Optional classifier (#135, #209)
 
 Phoenix owns the caller's fallback and validates that the classifier returned one of the
-requested choices. Provider calls are bounded and see redacted context. A heartbeat task first
-commits its choice in a task-scoped document keyed by the scheduled tick, then applies it.
-Recovery reuses that decision, and the next tick replaces it so repeated runs use bounded storage.
-The Pi Durable task and normal heartbeat admission remain responsible for scheduling and execution.
+requested choices. Provider calls are bounded and see redacted context. Provider adapters own
+transport and response mapping only, so validation and redaction stay in the contract rather than
+being re-implemented per backend. A heartbeat task first commits its choice in a task-scoped
+document keyed by the scheduled tick, then applies it. Recovery reuses that decision, and the next
+tick replaces it so repeated runs use bounded storage. The Pi Durable task and normal heartbeat
+admission remain responsible for scheduling and execution. A second provider is the trigger to
+revisit extracting the adapters as a workspace package.
