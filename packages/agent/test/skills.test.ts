@@ -12,6 +12,7 @@ import {
 } from "@earendil-works/pi-ai/providers/faux";
 import type { AgentConfig } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
+import { SkillManager } from "../src/skills.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {
   const dataDir = join(rootDir, "data");
@@ -57,6 +58,40 @@ function qualifyingSkillResponses() {
 }
 
 describe("Phoenix skills", () => {
+  it("preserves the SkillManager public method names and arities", () => {
+    const surface = Object.fromEntries(
+      [
+        "list",
+        "search",
+        "show",
+        "invoke",
+        "finishCapture",
+        "listDrafts",
+        "showDraft",
+        "approveDraft",
+        "rejectDraft",
+      ].map((name) => [
+        name,
+        (
+          Object.getOwnPropertyDescriptor(SkillManager.prototype, name)?.value as
+            | { length: number }
+            | undefined
+        )?.length,
+      ]),
+    );
+    assert.deepEqual(surface, {
+      list: 1,
+      search: 3,
+      show: 2,
+      invoke: 3,
+      finishCapture: 5,
+      listDrafts: 1,
+      showDraft: 1,
+      approveDraft: 3,
+      rejectDraft: 2,
+    });
+  });
+
   it("discovers, searches, renders prose, invokes typed entrypoints, and persists usage", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-skills-"));
     try {
@@ -226,7 +261,7 @@ describe("Phoenix skills", () => {
 
   it("reuses core's atomic writer instead of keeping a second one (#123)", () => {
     const source = readFileSync(
-      join(dirname(fileURLToPath(import.meta.url)), "../src/skills.ts"),
+      join(dirname(fileURLToPath(import.meta.url)), "../src/skills/drafts.ts"),
       "utf8",
     );
     assert.match(source, /import \{[^}]*\bwriteFileAtomic\b[^}]*\} from "@pi-phoenix\/core";/);
