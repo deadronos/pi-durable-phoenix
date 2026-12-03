@@ -2,7 +2,8 @@
 
 Five pictures, each owned by a real file. Start here when you need the shape of the system, then
 follow the file names in the captions. Prose rationale lives in
-[architecture.md](architecture.md); runtime and deploy mechanics in
+[architecture.md](architecture.md), detailed [dashboard architecture](dashboard.md), and
+[deployment architecture](deployment-architecture.md); runtime and deploy operations in
 [deploy-and-runtime.md](deploy-and-runtime.md).
 
 ## 1. Deployment topology
