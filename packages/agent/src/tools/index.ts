@@ -5,9 +5,9 @@ import {
   type ToolExposure,
   type ToolExposurePolicy,
 } from "@pi-phoenix/core";
+import { createDesktopExtension } from "../desktop.ts";
 import { customExtensions } from "./custom/index.ts";
 import { createPhoenixExtension, type PhoenixExtensionOptions } from "./lifecycle.ts";
-import { createDesktopExtension } from "./desktop.ts";
 
 /**
  * Compile a tool policy into upstream's flags: `without` drops registrations, `defer` marks them

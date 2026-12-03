@@ -1,10 +1,11 @@
 import { defineExtension, defineTool, type Extension } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { resolveDesktopConfig, type PhoenixConfigStore } from "@pi-phoenix/core";
-import { createDesktop, type Desktop } from "../desktop.ts";
+import { createDesktop } from "./controller.ts";
+import type { Desktop } from "./types.ts";
 
 /**
- * `desktop_*` tools (#78).
+ * `desktop_*` tools (#78), grouped with the desktop feature as one bundled capability (#210).
  *
  * Owner-only (see `roles.ts`): a guest who can screenshot the owner's persisted browser session can
  * read their mail. Deferred via `tools.defer` because a text-only turn never needs them.

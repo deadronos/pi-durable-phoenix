@@ -263,6 +263,23 @@ describe("kev provider", () => {
     }
   });
 
+  it("maps the wire answer without re-applying contract policy (#209)", async () => {
+    const server = await startServer((_request, response) =>
+      json(response, answer("approve", 0.99)),
+    );
+    try {
+      const provider = createKevDecisionProvider("kev", { baseUrl: server.baseUrl });
+      const raw = await provider.classify(
+        { task: request.task, choices: request.choices, context: request.context },
+        new AbortController().signal,
+      );
+      // Out-of-enum is still mapped here; `createDecisionModel` is what rejects it.
+      assert.deepEqual(raw, { choice: "approve", confidence: 0.99 });
+    } finally {
+      await server.close();
+    }
+  });
+
   it("maps choices to an ordered criteria map and sends the state as context", async () => {
     const server = await startServer((_request, response) => json(response, answer("safe", 0.9)));
     try {
