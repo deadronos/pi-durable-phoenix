@@ -32,6 +32,7 @@ describe("Control UI assets (#122)", () => {
       "function renderSnapshot(",
       "function createChatView(",
       "function createSessionsView(",
+      "function createSessionsRenderer(",
       "const sessionsView = createSessionsView(",
     ];
     const positions = order.map((marker) => {
