@@ -1,7 +1,8 @@
-import type { AuditEvent } from "../backups.ts";
+import type { AuditEvent } from "../audit.ts";
 import type { SlotName } from "../ipc.ts";
 
-export const DEPLOY_PACKAGES = ["core", "memory", "channel-telegram", "agent"] as const;
+export const DEPLOY_PACKAGES = ["core", "backups", "memory", "channel-telegram", "agent"] as const;
+
 export const MAX_FILES_PER_TREE = 4_000;
 
 export interface TreeDiff {

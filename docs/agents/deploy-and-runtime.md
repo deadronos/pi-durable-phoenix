@@ -18,6 +18,16 @@ docker exec pi-phoenix curl -fsS http://127.0.0.1:3030/healthz
 
 Check the reported slot and generation against the activation output. Watchdog can fall back to the previous slot if the candidate fails to boot. Use the same Compose files for every command in Tailscale mode. The in-container health request also works without a published port.
 
+The shared SQLite backup engine is `packages/backups` and ships in each agent slot. `Dockerfile`
+copies its `package.json` and `tsconfig.json` before the frozen workspace install, then `seedSlot()`
+copies its source and manifests with the other agent packages. Keep its entry in deploy drift
+inventory so live, staging, image, and origin trees compare the same package set; the bootstrap test
+guards both the slot contents and the Docker manifest copy.
+
+Existing slots marked `.seeded` are left untouched by ordinary bootstrap, so adding a package to the
+seed list does not retrofit those slots. Use the supported staged deploy to seed the candidate slot,
+or the explicit force-resync path when intentionally replacing both slots.
+
 ## Host Deploy Broker (`deploy/host-deploy-broker.ts`)
 
 - The agent container has no Docker socket. Its bind-mounted queue `./.phoenix-broker` carries requests and results. The Watchdog supervises crashes inside the same container, where the agent user has passwordless sudo.
@@ -383,11 +393,11 @@ the compose mapping is host `5901` → container `5900`.
 `phoenix_preflight` (and the pre-check inside `phoenix_request_swap`) runs `pnpm -r typecheck`,
 `oxlint` and `oxfmt --check` **inside the staging slot**. A slot is not the monorepo:
 
-| Present in a slot                                   | Absent from a slot               |
-| --------------------------------------------------- | -------------------------------- |
-| `packages/{core,memory,channel-telegram,agent}/src` | `packages/*/test`                |
-| `docs/`, `scripts/`, `AGENTS.md`                    | `packages/watchdog` (image code) |
-| root configs + toolchain devDeps                    | `.git`, CI workflows             |
+| Present in a slot                                           | Absent from a slot               |
+| ----------------------------------------------------------- | -------------------------------- |
+| `packages/{core,backups,memory,channel-telegram,agent}/src` | `packages/*/test`                |
+| `docs/`, `scripts/`, `AGENTS.md`                            | `packages/watchdog` (image code) |
+| root configs + toolchain devDeps                            | `.git`, CI workflows             |
 
 So preflight proves the **shipped source** compiles and lints; it cannot prove the **test suite** does.
 That gap used to be invisible: `packages/agent/test/preflight.test.ts` imported
@@ -396,7 +406,7 @@ That gap used to be invisible: `packages/agent/test/preflight.test.ts` imported
 
 Fixed by giving the test a local fixture (`packages/agent/test/slot-fixture.ts`) that seeds a
 slot-shaped workspace itself, plus a guard test asserting that no file under
-`packages/{core,memory,channel-telegram,agent}/test` imports a package a slot does not contain (relative
+`packages/{core,backups,memory,channel-telegram,agent}/test` imports a package a slot does not contain (relative
 `../../watchdog/...` and `@pi-phoenix/watchdog` both count). The fixture deliberately duplicates the
 layout from `packages/watchdog/src/bootstrap.ts` rather than sharing it, because the watchdog depends
 on nothing but node builtins — it has to boot when the agent code is broken, so it must not start

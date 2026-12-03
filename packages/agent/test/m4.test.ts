@@ -9,13 +9,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import {
-  type AgentConfig,
-  PhoenixConfigStore,
-  listBackupSets,
-  pruneBackupSets,
-  readAuditEvents,
-} from "@pi-phoenix/core";
+import { type AgentConfig, PhoenixConfigStore, readAuditEvents } from "@pi-phoenix/core";
+import { listBackupSets, pruneBackupSets } from "@pi-phoenix/backups";
 import { type ApprovalRequest, checkApprovalRequired } from "../src/approvals.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 

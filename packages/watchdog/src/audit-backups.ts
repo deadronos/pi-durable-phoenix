@@ -8,8 +8,8 @@ import {
   readSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-// `core/src/backups.ts` imports node builtins only, so the supervisor can use the *same* backup
-// implementation as the agent instead of a second one that drifts (#92). It must never import
+// `core/src/node.ts` reaches the Node-only backup package by relative path, so the supervisor can
+// use the *same* implementation as the agent instead of a second one that drifts (#92). It must never import
 // anything that pulls in pi-durable — see the watchdog boundary note in architecture.md.
 import {
   createBackupSet,

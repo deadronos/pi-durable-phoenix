@@ -1,7 +1,7 @@
 # Tech Stack
 
 - **Runtime:** Node.js `>= 22.19` (Docker image uses `node:24-trixie`). Runs TypeScript directly via Node's native type-stripping — **no build/transpile step**.
-- **Storage:** Built-in `node:sqlite` (SQLite with FTS5 in `@pi-phoenix/memory/storage` and online `VACUUM INTO` backups in `@pi-phoenix/core`). No native SQLite npm addons.
+- **Storage:** Built-in `node:sqlite` (SQLite with FTS5 in `@pi-phoenix/memory/storage` and online `VACUUM INTO` backups in `@pi-phoenix/backups`). No native SQLite npm addons.
 - **Package Manager:** `pnpm` workspace (`pnpm-workspace.yaml`, currently `12.25.1` in CI/Docker).
 - **Typechecking:** TypeScript 7 (`typescript@^7.0.2`) with `tsc --noEmit` across all workspace packages (`pnpm -r typecheck`, including `packages/watchdog/tsconfig.ui.json` for browser JS), plus a root `tsconfig.json` (`typecheck:root`) that typechecks `deploy/**/*.ts` and `scripts/**/*.ts` — no workspace tsconfig reached those before (#123). `pnpm typecheck` runs both.
 - **Linting & Formatting:**

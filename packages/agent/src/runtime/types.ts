@@ -2,7 +2,6 @@ import type { Models } from "@earendil-works/pi-ai/models";
 import type { Conversation, ConversationId, Harness, Storage } from "@earendil-works/pi-durable";
 import type {
   AgentConfig,
-  BackupEntry,
   ConfigHealth,
   DeployReport,
   OpenCodeAuthSummary,
@@ -16,6 +15,7 @@ import type {
   ThinkingResolution,
   ToolExposure,
 } from "@pi-phoenix/core";
+import type { BackupEntry } from "@pi-phoenix/backups";
 import type { ApprovalManager, ApprovalRequest, PendingApproval } from "../approvals.ts";
 import { createControlUiProjection } from "../control-ui-projection.ts";
 import type {
