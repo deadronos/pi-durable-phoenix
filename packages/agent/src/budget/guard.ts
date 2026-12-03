@@ -16,9 +16,9 @@ import {
   isDelegatedWorkerConversation,
   type PhoenixBehaviorConfig,
   redactText,
-  SessionsDoc,
   serialised,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "../sessions/state.ts";
 import {
   budgetWindow,
   type BudgetCounter,

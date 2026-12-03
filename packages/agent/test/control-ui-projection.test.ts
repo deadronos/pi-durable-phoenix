@@ -7,7 +7,8 @@ import { LiveDoc, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { MAIN_SESSION_KEY, SessionsDoc, WORKER_SESSION_KEY } from "@pi-phoenix/core";
+import { MAIN_SESSION_KEY, WORKER_SESSION_KEY } from "@pi-phoenix/core";
+import { SessionsDoc } from "../src/sessions/state.ts";
 import { ApprovalsDoc } from "../src/approvals.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 

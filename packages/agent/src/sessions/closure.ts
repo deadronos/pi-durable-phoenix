@@ -1,14 +1,10 @@
 import { removeWorktreeForImpl } from "./worktrees.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type TaskId } from "@earendil-works/pi-durable";
-import {
-  normalizeSessionPhase,
-  SessionLeaseDoc,
-  MAIN_SESSION_KEY,
-  SessionsDoc,
-} from "@pi-phoenix/core";
+import { normalizeSessionPhase, MAIN_SESSION_KEY } from "@pi-phoenix/core";
 import type { SessionManager } from "../sessions.ts";
 import { releaseLease } from "./lease.ts";
+import { SessionLeaseDoc, SessionsDoc } from "./state.ts";
 import type { SessionActionResult } from "./types.ts";
 
 export async function closeImpl(

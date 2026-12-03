@@ -8,9 +8,9 @@ import {
   ConversationRoleDoc,
   PersonaManager,
   PhoenixConfigStore,
-  SessionsDoc,
   type SessionRecord,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "../src/sessions/state.ts";
 import { createPhoenixExtension, DELEGATION_RESERVED_TOOLS } from "../src/tools/lifecycle.ts";
 
 /**

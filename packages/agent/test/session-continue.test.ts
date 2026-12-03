@@ -18,14 +18,12 @@ import {
 } from "@earendil-works/pi-durable";
 import {
   type AgentConfig,
-  decideSupervisorAction,
   MAIN_SESSION_KEY,
   type SessionRecord,
-  SessionLeaseDoc,
-  SessionsDoc,
   sessionIsContinuable,
-  SubagentReportsDoc,
 } from "@pi-phoenix/core";
+import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc } from "../src/sessions/state.ts";
+import { decideSupervisorAction } from "../src/sessions/supervisor-policy.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 /**

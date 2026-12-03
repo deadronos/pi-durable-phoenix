@@ -2,19 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId, ROOT_CONVERSATION_ID, type TaskId } from "@earendil-works/pi-durable";
 import {
   appendAuditEvent,
-  taskMayResume,
-  decideSupervisorAction,
-  formatIdleDuration,
-  nudgeText,
   resolveSessionSupervisorConfig,
-  type DurableTaskStatus,
   type SessionSupervisorConfig,
   normalizeSessionPhase,
   sessionActivityAt,
   sessionInFlightTools,
-  SessionLeaseDoc,
   type SessionRecord,
-  SessionsDoc,
   withOriginMarker,
   type MessageOrigin,
 } from "@pi-phoenix/core";
@@ -24,6 +17,14 @@ import type { SessionManager } from "../sessions.ts";
 
 import { isActive, LEASE_TTL_MS, releaseLease } from "./lease.ts";
 import { admitReport } from "./reports.ts";
+import { SessionLeaseDoc, SessionsDoc } from "./state.ts";
+import {
+  decideSupervisorAction,
+  formatIdleDuration,
+  nudgeText,
+  taskMayResume,
+  type DurableTaskStatus,
+} from "./supervisor-policy.ts";
 
 export function supervisorSettingsImpl(manager: SessionManager): SessionSupervisorConfig {
   return resolveSessionSupervisorConfig(manager.supervisorConfig());

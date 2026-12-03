@@ -16,7 +16,12 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   liveness/nudge/reclaim, `sessions/messaging.ts` the inter-session bus, and
   `sessions/{maintenance,budget,lease,reports,tools,types}.ts` the smaller pieces; every method's
   logic moved verbatim and `test/sessions-surface.test.ts` pins the pre-split export/prototype
-  surface (#122).
+  surface (#122). Since #211 the durable state moved next to those operations:
+  `sessions/state.ts` owns `SessionsDoc`, `SessionLeaseDoc`, `SubagentReportsDoc`, the lease and
+  retention decisions, and the owner-report type; `sessions/message-policy.ts` owns the
+  inter-session guardrails; `sessions/supervisor-policy.ts` owns the nudge/reclaim decision.
+  `packages/core/src/session-contract.ts` and `core/src/session-supervisor.ts` keep only the narrow
+  contract the channel and dashboard read.
   `src/runtime.ts` is being split the same way (#122 criterion 3): `runtime/status.ts` renders the
   live progress line (`formatLiveStatus`, thinking and the running-output tail), `runtime/usage.ts`
   aggregates token/cost totals, `runtime/entry-text.ts` reads assistant-entry text,
@@ -92,7 +97,8 @@ work uses durable cron.
 
 ## Sessions & Subagents
 
-A Phoenix session is a conversation plus operator metadata in `SessionsDoc`, keyed by names such
+A Phoenix session is a conversation plus operator metadata in `SessionsDoc`
+(`packages/agent/src/sessions/state.ts`), keyed by names such
 as `agent:main:main` and `agent:main:subagent-<slug>`. The `phoenix.subagent` background task
 owns newly spawned delegated conversations. It submits with a task-scoped ID, waits on
 `SubmissionSettled`, then records accounting and admits the owner's report in a harness
@@ -144,7 +150,9 @@ Neither hook is a complete signal on its own, and the design depends on knowing 
   or a deferred poll emits nothing in between. Idleness therefore needs harness evidence, not just a
   stale `lastActivityAt`.
 
-Three consumers, one policy (`decideSupervisorAction`, pure, in `core/src/session-supervisor.ts`):
+Three consumers, one policy (`decideSupervisorAction`, pure, in
+`packages/agent/src/sessions/supervisor-policy.ts`; the shared `sessionIsWedged` predicate stays in
+`core/src/session-supervisor.ts` so the channel and dashboard can render it):
 
 - **Boot sweep** — decides on the **task**, not on the absence of a driver: a durable task that is not
   `terminal` (or `missing`) can still resume and settle its row, so it is left alone; only a terminal
@@ -243,7 +251,8 @@ steer looked like an owner turn and the "must be running" refusal never ran, whi
 test drives the proxy (`runtime.sessionTools`) rather than the manager. `replyWithinMs` is capped at 60 s and a
 timeout is a normal result, so no cross-session deadlock is representable. Guardrails (hop limit 3 from
 the **furthest** inbound, 3 messages per minute per sender, 20 messages and 20k estimated tokens per
-sender, 4000 chars per message) live in one pure function (`checkMessageGate`) and refusals are
+sender, 4000 chars per message) live in one pure function (`checkMessageGate`, in
+`packages/agent/src/sessions/message-policy.ts`) and refusals are
 audited. The body is fenced with `markUntrusted(...)` and has marker-shaped lines defanged, so a child
 cannot launder a fetched page into `main` unfenced or forge a second provenance claim.
 

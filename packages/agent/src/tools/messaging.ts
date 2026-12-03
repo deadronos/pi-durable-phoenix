@@ -1,7 +1,8 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { SessionMessagesDoc, SessionsDoc } from "@pi-phoenix/core";
+import { SessionMessagesDoc } from "../sessions/message-policy.ts";
+import { SessionsDoc } from "../sessions/state.ts";
 import type { PhoenixSessionsApi, SessionIo } from "./sessions.ts";
 
 /**

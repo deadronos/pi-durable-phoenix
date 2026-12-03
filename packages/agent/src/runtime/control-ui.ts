@@ -5,8 +5,8 @@ import {
   pruneControlUiPrompts,
   type PhoenixBehaviorConfig,
   type UserRole,
-  SessionsDoc,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "../sessions/state.ts";
 import { findPublicSession } from "../control-ui-projection.ts";
 import type { BudgetGuard } from "../budget/index.ts";
 import { type createControlUiChatTask } from "../control-ui-chat-task.ts";

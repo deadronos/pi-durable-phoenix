@@ -10,7 +10,7 @@ import {
   normalizeControlUiTranscriptRequest as normalize,
   pruneControlUiPrompts,
 } from "../src/control-ui.ts";
-import { nextSessionKey } from "../src/sessions.ts";
+import { nextSessionKey } from "../src/session-contract.ts";
 
 describe("Control UI transcript requests", () => {
   it("defaults and clamps the number of entries to 1–50", () => {

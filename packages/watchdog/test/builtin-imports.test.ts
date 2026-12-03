@@ -123,8 +123,8 @@ describe("watchdog imports stay builtin-only (#139 review)", () => {
       seen.add(file);
       for (const ref of importRefs(readFileSync(file, "utf8"))) {
         // Type-only imports are erased by Node before the module ever loads, which is why
-        // `control-ui.ts` may keep `import type … from "./sessions.ts"` (and sessions.ts does use
-        // the SDK) without dragging the SDK into the supervisor.
+        // `control-ui.ts` may keep `import type … from "./session-contract.ts"` without dragging
+        // any runtime dependency into the supervisor.
         if (ref.typeOnly) continue;
         if (isBuiltin(ref.specifier)) continue;
         if (isRelative(ref.specifier)) {

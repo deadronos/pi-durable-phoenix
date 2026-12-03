@@ -1,4 +1,17 @@
-import { defineDoc, type ConversationId } from "@earendil-works/pi-durable";
+import type { ConversationId } from "@earendil-works/pi-durable";
+
+/**
+ * The shared session contract (#211).
+ *
+ * This module is the narrow surface the Telegram channel and the dashboard may depend on: session
+ * identity, the row shape they project, the pure state predicates those projections need, and the
+ * formatting of a prune plan the agent produced. Durable docs, lease/retention decisions, message
+ * guardrails and supervisor decisions live with the agent operations in
+ * `packages/agent/src/sessions/`.
+ *
+ * The watchdog reaches this module only through `control-ui.ts`'s `import type`, which Node's type
+ * stripping erases. Keep value imports here dependency-free.
+ */
 
 /** Keys follow OpenClaw's `agent:<agent>:<session>` shape so they read the same across tools. */
 export const SESSION_AGENT = "main";
@@ -37,7 +50,7 @@ export type SessionModelRef = {
   modelId: string;
 };
 
-/** One row of the durable session store (`SessionsDoc`). */
+/** One row of the durable session store (`SessionsDoc`, owned by the agent). */
 export type SessionRecord = {
   key: string;
   conversationId: ConversationId;
@@ -68,10 +81,10 @@ export type SessionRecord = {
   /**
    * "I assert this task does not write to the staging slot."
    *
-   * Read-only sessions skip the global staging write lease (sessions.ts), which is what lets several
-   * of them run at once: the lease exists to stop two *writers* colliding, and reviews/research never
-   * write. The assertion is by the caller and cannot be fully enforced — `bash` can write anything —
-   * so a read-only worker that writes anyway loses the protection the lease would have given it.
+   * Read-only sessions skip the global staging write lease, which is what lets several of them run
+   * at once: the lease exists to stop two *writers* colliding, and reviews/research never write.
+   * The assertion is by the caller and cannot be fully enforced — `bash` can write anything — so a
+   * read-only worker that writes anyway loses the protection the lease would have given it.
    */
   readOnly?: boolean;
   /** A delegated run can continue from its conversation after a cap stop or restart. */
@@ -121,17 +134,6 @@ export function sessionActivityAt(
 export function sessionInFlightTools(record: Pick<SessionRecord, "inFlightTools">): number {
   return record.inFlightTools ?? 0;
 }
-
-export const SessionsDoc = defineDoc<{
-  sessions: Record<string, SessionRecord>;
-  nextSeq: number;
-}>({
-  kind: "phoenix.sessions",
-  version: 1,
-  scope: "session",
-  initial: () => ({ sessions: {}, nextSeq: 1 }),
-  checkpointWhen: () => false,
-});
 
 /** Busy states: the only ones where a `phase` means anything. */
 export function isActiveSessionState(state: SessionState): boolean {
@@ -261,145 +263,13 @@ export function summarizeSession(record: SessionRecord): string {
     .join("\n");
 }
 
-export type SubagentReportStatus = "done" | "failed" | "interrupted";
-
-/** One finished subagent run, queued for delivery into the main session. */
-export type SubagentReport = {
-  id: string;
-  key: string;
-  status: SubagentReportStatus;
-  summary: string;
-  createdAt: number;
-  deliveredAt: number | null;
-  /**
-   * The run stopped at its tool-round cap and can be resumed (#141). The status stays `failed` so a
-   * stored report written by an older runtime reads the same, but the owner-facing line says
-   * "paused", and the next line names the tool that continues it.
-   */
-  continuable?: boolean;
-};
-
-export const SubagentReportsDoc = defineDoc<{ reports: Record<string, SubagentReport> }>({
-  kind: "phoenix.subagent_reports",
-  version: 1,
-  scope: "session",
-  initial: () => ({ reports: {} }),
-  checkpointWhen: () => false,
-});
-
-/** Single-writer lease on the staging slot, so two workers cannot clobber each other. */
-export type SessionLease = {
-  holder: string | null;
-  acquiredAt: number;
-  expiresAt: number;
-  renewedAt: number;
-};
-
-export const SessionLeaseDoc = defineDoc<{ lease: SessionLease }>({
-  kind: "phoenix.session_lease",
-  version: 1,
-  scope: "session",
-  initial: () => ({ lease: { holder: null, acquiredAt: 0, expiresAt: 0, renewedAt: 0 } }),
-  checkpointWhen: () => false,
-});
-
-export type LeaseResult = { ok: true } | { ok: false; holder: string; expiresAt: number };
-
-/** Pure lease decision, so both the manager and tests share one rule. */
-export function decideLease(lease: SessionLease, key: string, nowMs: number): LeaseResult {
-  if (lease.holder === null || lease.holder === key || lease.expiresAt <= nowMs)
-    return { ok: true };
-  return { ok: false, holder: lease.holder, expiresAt: lease.expiresAt };
-}
-
-export type SessionRetentionConfig = {
-  archiveAfterDays: number;
-  deleteAfterDays: number;
-  maxSessions: number;
-  /** Glob-ish key patterns that are never pruned, e.g. `agent:main:*`. */
-  keep: string[];
-};
-
-export const DEFAULT_SESSION_RETENTION: SessionRetentionConfig = {
-  archiveAfterDays: 14,
-  deleteAfterDays: 90,
-  maxSessions: 100,
-  keep: ["agent:main:main", "agent:main:subagent-worker"],
-};
-
+/** What a prune would do; `formatSessionPrunePlan` is the channel-facing rendering of it. */
 export type SessionPrunePlan = {
   archive: string[];
   delete: string[];
   /** Sessions excluded because they are active, protected by `keep`, or system-owned. */
   protected: string[];
 };
-
-const DAY_MS = 86_400_000;
-
-/** Compiled keep-patterns by source string: `planSessionPrune()` runs on every `/agents` tick. */
-const keepPatternCache = new Map<string, RegExp>();
-const KEEP_PATTERN_CACHE_LIMIT = 64;
-
-function matchesKeepPattern(key: string, pattern: string): boolean {
-  let regex = keepPatternCache.get(pattern);
-  if (regex === undefined) {
-    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*");
-    regex = new RegExp(`^${escaped}$`);
-    if (keepPatternCache.size >= KEEP_PATTERN_CACHE_LIMIT) {
-      const oldest = keepPatternCache.keys().next();
-      if (!oldest.done) keepPatternCache.delete(oldest.value);
-    }
-    keepPatternCache.set(pattern, regex);
-  }
-  return regex.test(key);
-}
-
-/** Pure retention decision, shared by the manager and its tests. */
-export function planSessionPrune(
-  sessions: Record<string, SessionRecord>,
-  nowMs: number,
-  config: SessionRetentionConfig = DEFAULT_SESSION_RETENTION,
-): SessionPrunePlan {
-  const archive: string[] = [];
-  const del: string[] = [];
-  const kept: string[] = [];
-
-  const candidates: SessionRecord[] = [];
-  for (const record of Object.values(sessions)) {
-    const isSystem = record.kind === "main" || record.kind === "worker";
-    const isActive = record.state === "running" || record.state === "waiting";
-    const isKept = config.keep.some((pattern) => matchesKeepPattern(record.key, pattern));
-    if (isSystem || isActive || isKept) {
-      kept.push(record.key);
-      continue;
-    }
-    candidates.push(record);
-  }
-
-  for (const record of candidates) {
-    const ageDays = (nowMs - record.updatedAt) / DAY_MS;
-    if (record.state === "archived") {
-      if (ageDays >= config.deleteAfterDays) del.push(record.key);
-      continue;
-    }
-    if (ageDays >= config.archiveAfterDays) archive.push(record.key);
-  }
-
-  // Size gate: keep at most `maxSessions` non-protected sessions, oldest first.
-  const remaining = candidates.filter(
-    (record) => !archive.includes(record.key) && !del.includes(record.key),
-  );
-  const overflow = remaining.length + archive.length - config.maxSessions;
-  if (overflow > 0) {
-    const oldest = remaining.toSorted((a, b) => a.updatedAt - b.updatedAt).slice(0, overflow);
-    for (const record of oldest) {
-      if (record.state === "archived") del.push(record.key);
-      else archive.push(record.key);
-    }
-  }
-
-  return { archive, delete: del, protected: kept };
-}
 
 export function formatSessionPrunePlan(plan: SessionPrunePlan): string {
   const lines = [

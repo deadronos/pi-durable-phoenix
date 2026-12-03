@@ -1,5 +1,6 @@
 import type { TaskId, Tx } from "@earendil-works/pi-durable";
-import { decideLease, type SessionLease, type SessionRecord } from "@pi-phoenix/core";
+import type { SessionRecord } from "@pi-phoenix/core";
+import { decideLease, type SessionLease } from "./state.ts";
 
 export const LEASE_TTL_MS = 120_000;
 export const LEASE_RECHECK_MS = 15_000;

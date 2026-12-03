@@ -17,12 +17,12 @@ import {
   SESSION_AGENT,
   type SessionModelRef,
   type SessionRecord,
-  SessionsDoc,
   slugifySessionName,
   WORKER_SESSION_KEY,
 } from "@pi-phoenix/core";
 import type { SessionManager } from "../sessions.ts";
 import { isActive } from "./lease.ts";
+import { SessionsDoc } from "./state.ts";
 import { READ_ONLY_FORBIDDEN_TOOLS, SUBAGENT_FORBIDDEN_TOOLS, toolRegistrations } from "./tools.ts";
 import type { ChatSessionInput, SpawnSessionInput } from "./types.ts";
 

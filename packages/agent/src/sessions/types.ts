@@ -1,13 +1,13 @@
 import type { ConversationId, EntryId, Harness, Registry, Tx } from "@earendil-works/pi-durable";
 import type { Context } from "@earendil-works/chord/context";
 import type {
-  SessionMessage,
   SessionModelRef,
   SessionRecord,
-  SessionRetentionConfig,
   SessionSupervisorConfigInput,
 } from "@pi-phoenix/core";
 import type { createSubagentTask } from "./subagent-task.ts";
+import type { SessionMessage } from "./message-policy.ts";
+import type { SessionRetentionConfig } from "./state.ts";
 
 export interface SessionManagerOptions {
   harness: Harness;

@@ -7,7 +7,8 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, type TaskId } from "@earendil-works/pi-durable";
-import { type AgentConfig, SessionsDoc } from "@pi-phoenix/core";
+import { type AgentConfig } from "@pi-phoenix/core";
+import { SessionsDoc } from "../src/sessions/state.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {

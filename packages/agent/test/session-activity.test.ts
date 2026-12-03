@@ -10,7 +10,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type AgentConfig, MAIN_SESSION_KEY, SessionLeaseDoc, SessionsDoc } from "@pi-phoenix/core";
+import { type AgentConfig, MAIN_SESSION_KEY } from "@pi-phoenix/core";
+import { SessionLeaseDoc, SessionsDoc } from "../src/sessions/state.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 function makeTempConfig(rootDir: string): AgentConfig {

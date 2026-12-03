@@ -21,8 +21,8 @@ import {
   type ControlUiTranscriptRequest,
   isControlUiSessionKey,
   type SessionRecord,
-  SessionsDoc,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "./sessions/state.ts";
 import { ApprovalsDoc, type PendingApproval } from "./approvals.ts";
 import type { SessionManager } from "./sessions.ts";
 import { findPublicSession, publicSessionKey } from "./control-ui-session-keys.ts";

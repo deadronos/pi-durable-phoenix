@@ -6,7 +6,8 @@ import {
   section,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import { isDelegatedWorkerConversation, roleCwd, SessionsDoc } from "@pi-phoenix/core";
+import { isDelegatedWorkerConversation, roleCwd } from "@pi-phoenix/core";
+import { SessionsDoc } from "../sessions/state.ts";
 import {
   ConversationPersonaDoc,
   ConversationRoleDoc,

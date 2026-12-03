@@ -15,7 +15,7 @@ transition that settles a session.
 
 Enforcement, in one place each:
 
-- `normalizeSessionPhase(record)` (`packages/core/src/sessions.ts`) clears a phase whose state is
+- `normalizeSessionPhase(record)` (`packages/core/src/session-contract.ts`) clears a phase whose state is
   not busy. Every terminal write path calls it — the task settle commit, the budget stop, abort,
   prune/archive, `close()`, and `SessionManager.updateState()` (so future callers are covered
   without thinking about it).
@@ -50,7 +50,7 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 
 ## Store
 
-`SessionsDoc` (`packages/core/src/sessions.ts`) is session-scoped, checkpointed never:
+`SessionsDoc` (`packages/agent/src/sessions/state.ts`) is session-scoped, checkpointed never:
 
 | field                                                       | meaning                                      |
 | ----------------------------------------------------------- | -------------------------------------------- |
@@ -61,6 +61,13 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 | `createdAt`, `updatedAt`, `lastSummary`, `lastError`        | the "what happened" trail                    |
 
 `ensureMain()` records the root conversation as `agent:main:main` at boot.
+
+Ownership (#211): the durable docs, lease and retention decisions, message guardrails and
+supervisor decisions live with the agent operations in `packages/agent/src/sessions/`
+(`state.ts`, `message-policy.ts`, `supervisor-policy.ts`). `packages/core/src/session-contract.ts`
+keeps only the shared row/identity types and pure state helpers, and
+`core/src/session-supervisor.ts` keeps the supervisor config plus `sessionIsWedged`, because the
+Telegram channel and the dashboard render those without importing agent code.
 
 ## Control UI read projection
 

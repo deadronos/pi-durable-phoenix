@@ -5,13 +5,7 @@ import {
   SubmissionSettled,
   UsageDoc,
 } from "@earendil-works/pi-durable";
-import {
-  SessionLeaseDoc,
-  SessionsDoc,
-  SubagentReportsDoc,
-  normalizeSessionPhase,
-  type SubagentReport,
-} from "@pi-phoenix/core";
+import { normalizeSessionPhase } from "@pi-phoenix/core";
 import { controlUiInputEntry } from "../control-ui-provenance.ts";
 import { budgetStopReason, usageTotals } from "./budget.ts";
 import {
@@ -23,6 +17,7 @@ import {
   releaseLease,
 } from "./lease.ts";
 import { admitReport } from "./reports.ts";
+import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc, type SubagentReport } from "./state.ts";
 import type { SubagentCheckpoint, SubagentTaskDeps } from "./types.ts";
 
 export type SubagentTaskInput = { key: string; resume?: boolean };

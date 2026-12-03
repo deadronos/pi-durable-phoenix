@@ -3,7 +3,12 @@
 // has to boot and serve the dashboard when the agent's dependency tree is broken. In particular the
 // `defineDoc` value import that used to live here is gone: `ControlUiPromptDoc` moved to
 // `control-ui-prompt-doc.ts`, which only the agent imports (#139 review).
-import type { SessionKind, SessionModelRef, SessionPhase, SessionState } from "./sessions.ts";
+import type {
+  SessionKind,
+  SessionModelRef,
+  SessionPhase,
+  SessionState,
+} from "./session-contract.ts";
 
 export const CONTROL_UI_TRANSCRIPT_LIMIT = 50;
 export const CONTROL_UI_SOCKET_NAME = "phoenix-control.sock";

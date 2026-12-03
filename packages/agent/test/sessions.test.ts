@@ -13,13 +13,8 @@ import {
   type TaskId,
   type TaskRuntime,
 } from "@earendil-works/pi-durable";
-import {
-  type AgentConfig,
-  MAIN_SESSION_KEY,
-  SessionLeaseDoc,
-  SessionsDoc,
-  SubagentReportsDoc,
-} from "@pi-phoenix/core";
+import { type AgentConfig, MAIN_SESSION_KEY } from "@pi-phoenix/core";
+import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc } from "../src/sessions/state.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 import { createSubagentTask, SessionManager, type SubagentTaskInput } from "../src/sessions.ts";
 
