@@ -6,7 +6,7 @@ tasks already survive swaps and container rebuilds.
 
 ## `state` vs `phase` (invariant, #52)
 
-`state` is the lifecycle and is authoritative: `idle | running | waiting | done | failed | archived`.
+`state` is the lifecycle and is authoritative: `idle | running | waiting | done | failed | interrupted | archived`.
 `phase` is the _live_ parked position of a busy session, and its only legal value today is
 `awaiting-run` (spawned, has not submitted yet).
 
@@ -52,13 +52,13 @@ Slugs are derived from the task text (`slugifySessionName`, ≤6 words, ≤40 ch
 
 `SessionsDoc` (`packages/agent/src/sessions/state.ts`) is session-scoped, checkpointed never:
 
-| field                                                       | meaning                                      |
-| ----------------------------------------------------------- | -------------------------------------------- |
-| `key`, `conversationId`, `parentKey`                        | identity and lineage                         |
-| `kind`: `main` / `worker` / `task` / `chat`                 | reporting and policy                         |
-| `state`: `idle` / `running` / `waiting` / `done` / `failed` | cheap listing without loading a conversation |
-| `title`, `persona`, `model`                                 | human labels and routing                     |
-| `createdAt`, `updatedAt`, `lastSummary`, `lastError`        | the "what happened" trail                    |
+| field                                                                                    | meaning                                      |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------- |
+| `key`, `conversationId`, `parentKey`                                                     | identity and lineage                         |
+| `kind`: `main` / `worker` / `task` / `chat`                                              | reporting and policy                         |
+| `state`: `idle` / `running` / `waiting` / `done` / `failed` / `interrupted` / `archived` | cheap listing without loading a conversation |
+| `title`, `persona`, `model`                                                              | human labels and routing                     |
+| `createdAt`, `updatedAt`, `lastSummary`, `lastError`                                     | the "what happened" trail                    |
 
 `ensureMain()` records the root conversation as `agent:main:main` at boot.
 

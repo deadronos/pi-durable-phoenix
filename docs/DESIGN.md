@@ -1,5 +1,13 @@
 # `pi-phoenix` — Architecture & Design Document
 
+> [!NOTE]
+> **Historical design record (M1–M3).** This document captures the original Blue/Green Watchdog design and early milestone layout. For the current architecture, package boundaries, sessions, dashboard, and deployment details, see:
+>
+> - [docs/agents/architecture.md](agents/architecture.md) & [docs/agents/architecture-map.md](agents/architecture-map.md)
+> - [docs/agents/sessions.md](agents/sessions.md)
+> - [docs/agents/dashboard.md](agents/dashboard.md)
+> - [docs/agents/deployment-architecture.md](agents/deployment-architecture.md) & [docs/agents/deploy-and-runtime.md](agents/deploy-and-runtime.md)
+
 `pi-phoenix` is a self-hosted, always-on personal AI agent built on **`@earendil-works/pi-durable`**, **`grammy`** (Telegram long polling), and an isolated **Blue/Green Watchdog supervisor**.
 
 It is designed so the agent can **safely modify its own TypeScript source code, install packages, add new tools, and switch to the new version**—without mutating the running process, losing conversation state, or stranding itself on a broken build.

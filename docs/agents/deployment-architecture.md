@@ -16,7 +16,7 @@ The Watchdog runs the active agent from `runtime/current` (symlink to `runtime/s
 
 ## Deploy lock (#110)
 
-`acquireDeployLock()` in `deploy/host-deploy-broker.ts` admits one deploy at a time. `mkdir` is the
+`acquireDeployLock()` in `deploy/broker/lock.ts` (re-exported by `deploy/host-deploy-broker.ts`) admits one deploy at a time. `mkdir` is the
 atomic primitive, but a directory cannot tell a crashed deploy from a running one, so the owner PID
 is written inside it and a lock whose owner is gone is recovered.
 

@@ -6,7 +6,7 @@ Zero-external-dependency supervisor, Blue/Green slot bootstrapper, and HTTP/SSE 
 
 - **Process supervision** (`src/watchdog.ts`, `src/watchdog-status.ts`, `src/state.ts`) — Supervises the active agent slot, tracks heartbeats, handles crash restarts, slot swaps, and rollbacks, and projects supervisor snapshots.
 - **Blue/Green slot bootstrap** (`src/bootstrap.ts`) — Atomically seeds and activates Blue/Green slots from `/app` (copying `packages/{core,memory,channel-telegram,agent}`, `docs/`, `scripts/`, and `AGENTS.md`).
-- **Control UI dashboard** (`src/dashboard.ts`, `src/dashboard-routes/*`, `src/dashboard-ui*.ts`, `src/desktop-proxy.ts`) — Serves the dependency-free dashboard, SSE event stream, operational/config/backup/auth routes, allowlisted session read proxy, and noVNC/WebSocket desktop proxy.
+- **Control UI dashboard** (`src/dashboard.ts`, `src/dashboard-routes/*`, `src/dashboard-ui*.ts`, `src/ui/*`, `src/desktop-proxy.ts`) — Serves the dependency-free dashboard, SSE event stream, operational/config/backup/auth routes, allowlisted session read proxy, and noVNC/WebSocket desktop proxy.
 
 ## Strict Import Boundary
 
