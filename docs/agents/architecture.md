@@ -213,6 +213,13 @@ calling the sink twice. Web-origin Shared Main turns are mirrored to the
 owner Telegram chat as `web:<requestId>:input` and `web:<requestId>:output` after redaction;
 independent chats and Telegram-origin turns are not mirrored.
 
+Control UI read projections are split by responsibility: `control-ui-transcript.ts` owns transcript
+paging and cursor generation, `control-ui-session-projection.ts` owns session/snapshot shaping,
+`control-ui-live.ts` owns live activity and approval projections, and `control-ui-session-keys.ts`
+owns public-key aliasing. `control-ui-projection.ts` resolves the selected key to a durable
+conversation and composes those projections; its public keys, payloads, and paging cursors stay
+stable across reconnects.
+
 The SSE stream emits `snapshot`, `session`, and `transcript` events and sends heartbeat comments every
 15 seconds. `session.live.approvals` lists only approvals whose tool task belongs to the selected
 conversation; the session-wide approvals document is watched once per stream, not read per tick, so
