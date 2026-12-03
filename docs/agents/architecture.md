@@ -705,6 +705,11 @@ OpenAI-shaped — it posts to `/v1/systemone` with one `choice` question whose `
 caller's labels and probes `GET /v1/models` — so it cannot be served by the OpenAI adapter; adding a
 backend with a different wire protocol means adding an adapter branch, not a config key.
 
+For a minimal plugin registration example and its loader contract, see
+[`decision-model-providers.md`](decision-model-providers.md). The integration test
+`packages/agent/test/decision-model.test.ts` loads a workspace plugin and exercises provider
+selection through the normal heartbeat path.
+
 A **second provider** is the point to revisit a workspace package (#209). One adapter is agent-local;
 two independent adapters, or a consumer that needs them outside the agent, would justify extracting
 the provider boundary. Until then the adapter stays bundled with the agent.

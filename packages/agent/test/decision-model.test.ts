@@ -153,7 +153,13 @@ test("the heartbeat loads a workspace provider and runs normally when that provi
     const updated = instance.runtime.configStore.update((prev) => ({
       ...prev,
       heartbeat: { enabled: true, intervalMs: 60_000, deliverToTelegram: false },
-      decisionModel: { enabled: true, provider: "test", hooks: { cronGate: true } },
+      decisionModel: {
+        enabled: true,
+        provider: "test",
+        // The plugin loader's provider takes precedence over a same-id endpoint configuration.
+        providers: { test: { baseUrl: "http://127.0.0.1:1", model: "unused" } },
+        hooks: { cronGate: true },
+      },
     }));
     assert.equal(updated.ok, true);
     await instance.runtime.cronManager.syncHeartbeatJob(
