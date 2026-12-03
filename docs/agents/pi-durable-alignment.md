@@ -65,7 +65,7 @@ In order of preference:
 - Where does the operator see it (telegram, `/status`, dashboard, `/agents`)?
 - If it invents a mechanism: why is the upstream shape insufficient — concretely?
 
-## 5. Where presentation belongs
+## 5. Where presentation and packaging belong
 
 Formatting is Phoenix policy, but keep it at the channel edge and read only intrinsic state:
 
@@ -77,6 +77,16 @@ Formatting is Phoenix policy, but keep it at the channel edge and read only intr
   `model.thinkingLevel` decides whether reasoning is _generated_. Do not conflate them.
 - `runtime.prompt()` is the interactive-turn boundary (cron, wake-ups and subagent reports go
   through durable tasks), so it is the one place allowed to append display-only text.
+- **Channel adapters stay concrete:** keep Telegram commands, formatting, and delivery receipts in
+  `@pi-phoenix/channel-telegram`. Do not invent a shared channel interface until a second adapter
+  supplies concrete requirements.
+- **Choose the lightest extension mechanism:** start durable agent features as boot-registered
+  bundled extensions (`defineExtension` in `packages/agent/src/`); use the hot-loaded plugin loader
+  (`plugins.ts` / `hotzone.ts` via `registry.install`) for runtime-reloaded operator tools; extract
+  a workspace package (`packages/*`) only when a second consumer or independent lifecycle needs it
+  (and update `Dockerfile`, `bootstrap.ts`, and `DEPLOY_PACKAGES` in the same PR — see
+  [architecture.md](architecture.md#package-channel--plugin-boundaries-212)). Approval enforcement,
+  boot recovery, and deployment orchestration always stay with the host.
 
 ## 6c. Untrusted content: a fence in an `afterTool` hook
 
