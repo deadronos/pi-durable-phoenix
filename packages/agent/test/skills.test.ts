@@ -305,10 +305,9 @@ describe("Phoenix skills", () => {
       faux.setResponses([
         fauxAssistantMessage(fauxToolCall("missing_probe", {}), { stopReason: "toolUse" }),
         fauxAssistantMessage(fauxToolCall("current_time", {}), { stopReason: "toolUse" }),
-        fauxAssistantMessage(
-          fauxToolCall("bash", { command: "printf '%s' measured", content: huge }),
-          { stopReason: "toolUse" },
-        ),
+        fauxAssistantMessage(fauxToolCall("bash", { command: "pnpm test", content: huge }), {
+          stopReason: "toolUse",
+        }),
         fauxAssistantMessage("Verified: checks passed."),
       ]);
 
@@ -329,6 +328,11 @@ describe("Phoenix skills", () => {
           content.length < 8_000,
           `draft stayed small (was ${String(content.length)} chars)`,
         );
+        // #218: the command that proved the result, not "the turn said it worked".
+        assert.match(content, /^## Verification$/m);
+        // The tool ran in an empty staging dir, so the command failed; the citation says so.
+        assert.match(content, /- Step 3 ran `pnpm test` \(failed\)\./);
+        assert.match(content, /- The turn reported: Verified: checks passed\./);
       } finally {
         await runtime.close();
       }
@@ -472,7 +476,13 @@ describe("Phoenix skills", () => {
         });
         const replies = await Promise.all([first, second]);
         assert.ok(replies.every((reply) => reply.includes("Drafted a reusable workflow")));
-        assert.equal((await runtime.listSkillDrafts()).length, 2);
+        const drafts = await runtime.listSkillDrafts();
+        assert.equal(drafts.length, 2);
+        // #218: each capture takes the goal of *its* submission range, so the names stay distinct.
+        assert.deepEqual(drafts.map((draft) => draft.name).toSorted(), [
+          "first-workflow",
+          "second-workflow",
+        ]);
       } finally {
         await runtime.close();
       }
