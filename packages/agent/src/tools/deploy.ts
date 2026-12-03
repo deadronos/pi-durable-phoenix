@@ -6,6 +6,7 @@ import { defineTool } from "@earendil-works/pi-durable";
 import { bool, int, obj, opt, str } from "@earendil-works/pi-schema";
 import {
   buildDeployReport,
+  DEPLOY_PACKAGES,
   type DeployState,
   getIpcPaths,
   isValidGitRef,
@@ -132,7 +133,7 @@ export function syncLiveToStaging(liveDir: string, stagingDir: string): { copied
       copied.push(rootEntry);
     }
 
-    for (const pkg of ["core", "channel-telegram", "agent"]) {
+    for (const pkg of DEPLOY_PACKAGES) {
       const srcPkg = join(resolvedLive, "packages", pkg);
       const dstPkg = join(resolvedStaging, "packages", pkg);
       if (!existsSync(srcPkg)) continue;
@@ -234,7 +235,7 @@ export function createDeployTools(options: DeployToolOptions) {
   const phoenixPreflight = defineTool({
     name: "phoenix_preflight",
     description:
-      "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap. Covers packages/{core,channel-telegram,agent}/src only — a slot contains no test directories and no packages/watchdog, so test-suite and watchdog type errors surface in CI, not here (#63).",
+      "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap. Covers packages/{core,memory,channel-telegram,agent}/src only — a slot contains no test directories and no packages/watchdog, so test-suite and watchdog type errors surface in CI, not here (#63).",
     parameters: obj({}),
     replay: "safe",
     execute: async () => {

@@ -3,7 +3,6 @@ import type { Conversation, ConversationId } from "@earendil-works/pi-durable";
 import type {
   BackupEntry,
   DeployReport,
-  MemoryManager,
   OpenCodeAuthSummary,
   PersonaManager,
   PhoenixConfigStore,
@@ -12,6 +11,7 @@ import type {
   ThinkingResolution,
   ToolExposure,
 } from "@pi-phoenix/core";
+import type { MemoryManager } from "@pi-phoenix/memory/storage";
 import type { Bot } from "grammy";
 import type { SessionSummaryPayload } from "./format/session-blocks.ts";
 

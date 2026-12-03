@@ -26,7 +26,7 @@ import type {
 import type { CronManager } from "../cron.ts";
 import type { HotZoneStatus } from "../hotzone.ts";
 import type { McpManager, McpServerStatus } from "../mcp.ts";
-import type { MemoryManager } from "@pi-phoenix/core";
+import type { MemoryManager } from "@pi-phoenix/memory/storage";
 import type { PluginLoadResult, PluginManager } from "../plugins.ts";
 import type { ChatSessionInput, SessionContinueResult, SessionManager } from "../sessions.ts";
 import type { SkillDraftSummary, SkillInvocation, SkillManager, SkillSummary } from "../skills.ts";

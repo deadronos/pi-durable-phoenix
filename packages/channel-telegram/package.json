@@ -13,6 +13,7 @@
     "@earendil-works/chord": "^1.7.0",
     "@earendil-works/pi-durable": "^1.7.0",
     "@pi-phoenix/core": "workspace:*",
+    "@pi-phoenix/memory": "workspace:*",
     "grammy": "^1.48.0"
   },
   "devDependencies": {

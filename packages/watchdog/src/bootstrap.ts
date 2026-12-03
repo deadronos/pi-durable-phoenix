@@ -32,7 +32,7 @@ export interface BootstrapOptions {
 
 export const SLOT_SEEDED_MARKER = ".seeded";
 
-const SLOT_PACKAGES = ["core", "channel-telegram", "agent"] as const;
+const SLOT_PACKAGES = ["core", "memory", "channel-telegram", "agent"] as const;
 const SLOT_TOOLCHAIN_PACKAGES = ["@types/node", "oxfmt", "oxlint", "typescript"] as const;
 
 const SLOT_WORKSPACE_YAML = `packages:

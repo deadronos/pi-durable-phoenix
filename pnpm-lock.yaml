@@ -53,6 +53,9 @@ importers:
       '@pi-phoenix/core':
         specifier: workspace:*
         version: link:../core
+      '@pi-phoenix/memory':
+        specifier: workspace:*
+        version: link:../memory
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -78,6 +81,9 @@ importers:
       '@pi-phoenix/core':
         specifier: workspace:*
         version: link:../core
+      '@pi-phoenix/memory':
+        specifier: workspace:*
+        version: link:../memory
       grammy:
         specifier: ^1.48.0
         version: 1.48.0
@@ -94,6 +100,22 @@ importers:
       '@earendil-works/chord':
         specifier: ^1.7.0
         version: 1.7.0(ws@8.23.1)
+      '@earendil-works/pi-durable':
+        specifier: ^1.7.0
+        version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.1)
+      '@earendil-works/pi-schema':
+        specifier: ^1.7.0
+        version: 1.7.0
+    devDependencies:
+      '@types/node':
+        specifier: ^26.6.11
+        version: 26.6.11
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+
+  packages/memory:
+    dependencies:
       '@earendil-works/pi-durable':
         specifier: ^1.7.0
         version: 1.7.0(@smithy/signature-v4@5.7.5)(google-auth-library@10.9.1)(ws@8.23.1)

@@ -10,7 +10,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type AgentConfig, MemoryManager } from "@pi-phoenix/core";
+import { type AgentConfig, createBackupSet } from "@pi-phoenix/core";
+import { MemoryManager } from "@pi-phoenix/memory/storage";
 import { isWithinQuietHours, nextScheduleTimeMs, validateScheduleExpression } from "../src/cron.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
@@ -123,6 +124,16 @@ describe("M2: Durable Cron, Heartbeat & FTS5 Memory", () => {
       const readBack = mem.readNote("memory/2026-11-30.md", 1, 20);
       assert.match(readBack.text, /DeepSeek/);
       assert.deepEqual(mem.listFiles(), ["memory/2026-11-30.md", "MEMORY.md"]);
+
+      // Verify backup coverage of memory.sqlite produced by @pi-phoenix/memory (#207).
+      const backupsDir = join(dir, "backups");
+      const set = createBackupSet(
+        [{ label: "memory", path: mem.dbPath, kind: "sqlite" }],
+        backupsDir,
+      );
+      const memoryBackup = set.files.find((file) => file.name.startsWith("memory-"));
+      assert.ok(memoryBackup !== undefined, "backup set must include memory.sqlite");
+      assert.ok(existsSync(memoryBackup.path));
 
       mem.close();
     } finally {

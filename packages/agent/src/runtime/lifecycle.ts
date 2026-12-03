@@ -19,7 +19,7 @@ import type { createBudgetGuard } from "../budget/guard.ts";
 import type { CronManager } from "../cron.ts";
 import type { createExecutionEnvironments } from "../execution-env.ts";
 import type { McpManager } from "../mcp.ts";
-import type { MemoryManager } from "@pi-phoenix/core";
+import type { MemoryManager } from "@pi-phoenix/memory/storage";
 import { guardedStep } from "../process-guard.ts";
 import type { PhoenixRuntime } from "../runtime.ts";
 import type { SessionManager } from "../sessions.ts";
