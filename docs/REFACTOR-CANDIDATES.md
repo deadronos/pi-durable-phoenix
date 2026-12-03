@@ -1,13 +1,10 @@
 # Refactor candidates
 
-Pruned on 2026-12-03 after completing the 2026-12-02 modularization pass (dashboard client/styles/routes, deploy broker, Phoenix config, sessions lifecycle, skills, deploy report, OpenCode auth, Control UI projection, cron, memory package extraction, and shared atomic I/O / config-rules / bounded-bytes / `readJson` helpers).
+Pruned on 2026-12-03 after completing the 2026-12-02 modularization pass (dashboard client/styles/routes, deploy broker, Phoenix config, sessions lifecycle, skills, deploy report, OpenCode auth, Control UI projection, cron, memory package extraction, shared atomic I/O / config-rules / bounded-bytes / `readJson` helpers, plus #220 `watchdog.ts`, #221 `runtime.ts`, and #222 `sessions.js`).
 
 ## Remaining large files (≥ 550 lines)
 
-| File                                                                          | Lines | Notes                                                                                                                                                |
-| ----------------------------------------------------------------------------- | ----: | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [Agent runtime](../packages/agent/src/runtime.ts)                             |   664 | Composition root over `runtime/*`. Defer further splitting unless startup wiring develops a cohesive feature-specific block.                         |
-| [Sessions browser view](../packages/watchdog/src/ui/client/views/sessions.js) |   618 | Candidate to separate transcript rendering/comparison from search and selection while keeping page history and request cancellation under one owner. |
+None — all tracked large source files from the 2026-12-02 pass are now under 550 lines.
 
 ## Remaining minor follow-ups
 

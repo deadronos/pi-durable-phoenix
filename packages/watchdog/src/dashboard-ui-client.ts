@@ -44,6 +44,8 @@ export const CONTROL_UI_CLIENT_PARTS = [
   "client/views/chat.js",
   // Sessions view factory.
   "client/views/sessions.js",
+  // Sessions validation, comparison, and rendering helpers.
+  "client/views/sessions-render.js",
   // Element table, view construction, first route, bootstrap.
   "client/wiring.js",
 ] as const;
