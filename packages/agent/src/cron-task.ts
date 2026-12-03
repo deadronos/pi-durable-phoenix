@@ -18,7 +18,7 @@ import {
   withOriginMarker,
 } from "@pi-phoenix/core";
 
-import { originEntry } from "./control-ui-provenance.ts";
+import { originEntry } from "./control-ui/provenance.ts";
 
 // The schedule grammar lives in core (#117) so the tool, the task and the docs cannot disagree;
 // these re-exports keep `../src/cron.ts` the import path the agent tests already use.

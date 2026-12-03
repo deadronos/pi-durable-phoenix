@@ -22,17 +22,17 @@ import {
   isControlUiSessionKey,
   type SessionRecord,
 } from "@pi-phoenix/core";
-import { SessionsDoc } from "./sessions/state.ts";
-import { ApprovalsDoc, type PendingApproval } from "./approvals.ts";
-import type { SessionManager } from "./sessions.ts";
-import { findPublicSession, publicSessionKey } from "./control-ui-session-keys.ts";
-import { buildSnapshot } from "./control-ui-session-projection.ts";
-import { conversationApprovals, projectControlUiLive } from "./control-ui-live.ts";
-import { readTranscript, transcriptPage, TRANSCRIPT_CONTEXT } from "./control-ui-transcript.ts";
+import { SessionsDoc } from "../sessions/state.ts";
+import { ApprovalsDoc, type PendingApproval } from "../approvals.ts";
+import type { SessionManager } from "../sessions.ts";
+import { findPublicSession, publicSessionKey } from "./session-keys.ts";
+import { buildSnapshot } from "./session-projection.ts";
+import { conversationApprovals, projectControlUiLive } from "./live.ts";
+import { readTranscript, transcriptPage, TRANSCRIPT_CONTEXT } from "./transcript.ts";
 
-export { findPublicSession } from "./control-ui-session-keys.ts";
-export { projectControlUiSessions } from "./control-ui-session-projection.ts";
-export { projectControlUiLive, conversationApprovals } from "./control-ui-live.ts";
+export { findPublicSession } from "./session-keys.ts";
+export { projectControlUiSessions } from "./session-projection.ts";
+export { projectControlUiLive, conversationApprovals } from "./live.ts";
 
 type ControlUiEvent =
   | { type: "snapshot"; data: ControlUiSessionSnapshot }

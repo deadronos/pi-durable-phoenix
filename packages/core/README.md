@@ -10,7 +10,7 @@ Shared contracts, pure policy helpers, and storage/IPC utilities consumed across
 ## Ownership
 
 - **IPC & atomic I/O** (`src/ipc.ts`) — Slot, heartbeat, swap, and rebuild path/JSON contracts plus `writeFileAtomic` / `writeJsonAtomic`.
-- **Control UI contracts** (`src/control-ui.ts`, `src/control-ui-prompt-doc.ts`) — Shared snapshot, session projection, and chat wire types (`ControlUiPromptDoc` is kept in `src/control-ui-prompt-doc.ts` and excluded from `src/node.ts` so `@pi-phoenix/watchdog` never imports `@earendil-works/pi-durable`).
+- **Control UI contracts** (`src/control-ui.ts`) — Shared snapshot, session projection, and chat wire types. The durable `ControlUiPromptDoc` lives in `packages/agent/src/control-ui/prompt-doc.ts` with the agent-owned chat implementation.
 - **Config & rules** (`src/phoenix-config*.ts`) — Closed-set schema validation, recursive section defaults, file-backed store, and dependency-free rules shared with the dashboard.
 - **Redaction** (`src/redact.ts`) — Secret pattern matching, offset-based masking, and config-tree credential scrubbing.
 - **Audit history** (`src/audit.ts`) — Shared audit event types and JSONL append/read helpers used by agent runtime and deploy reporting.

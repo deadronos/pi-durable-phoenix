@@ -12,8 +12,8 @@ import {
   normalizeControlUiTranscriptRequest,
   redactText,
 } from "@pi-phoenix/core";
-import type { ControlUiEventSink } from "./control-ui-projection.ts";
-import type { PhoenixRuntime } from "./runtime.ts";
+import type { ControlUiEventSink } from "./projection.ts";
+import type { PhoenixRuntime } from "../runtime.ts";
 
 const REQUEST_LIMIT = 64 * 1024;
 const EVENT_HEARTBEAT_MS = 15_000;

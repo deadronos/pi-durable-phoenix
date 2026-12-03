@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { it, type TestContext } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { CONTROL_UI_SOCKET_NAME, MAIN_SESSION_KEY, type SessionRecord } from "@pi-phoenix/core";
-import { type ControlUiEventSink } from "../src/control-ui-projection.ts";
+import { type ControlUiEventSink } from "../src/control-ui/projection.ts";
 
 const encodedMain = encodeURIComponent(MAIN_SESSION_KEY);
 
@@ -87,7 +87,7 @@ async function fixture(t: TestContext) {
       };
     },
   };
-  const { createControlUiAdapter } = await import("../src/control-ui-adapter.ts");
+  const { createControlUiAdapter } = await import("../src/control-ui/adapter.ts");
   return {
     dataDir,
     runtime,
@@ -338,7 +338,7 @@ it("refuses to take over a live adapter socket", async (t) => {
 it("rejects a content-length that is not a non-negative integer", async () => {
   // Node's HTTP parser refuses such a header on the wire, so the guard is proven on the decision
   // the adapter makes: `NaN` must never read as "no body" (#112).
-  const { declaredContentLength } = await import("../src/control-ui-adapter.ts");
+  const { declaredContentLength } = await import("../src/control-ui/adapter.ts");
   // The bug this guards against: `Number("abc")` is NaN, and `NaN > 0` is false, so a malformed
   // header read as "no body".
   assert.equal(Number("abc") > 0, false);

@@ -23,7 +23,7 @@ import { summarizeUsage } from "../src/runtime/usage.ts";
  * `runtime.ts` was split into `runtime/*.ts` (#122 criterion 3). This fixture was captured from the
  * *unmodified* 1,895-line file before the first edit, and pins:
  *
- * - the module's exported names (a missing re-export breaks `index.ts`, `control-ui-adapter.ts`
+ * - the module's exported names (a missing re-export breaks `index.ts`, `control-ui/adapter.ts`
  *   and every test),
  * - every member of the object `createPhoenixRuntime` returns, with its arity — the factory is the
  *   only place those members are created, so a delegator that quietly loses a parameter fails here

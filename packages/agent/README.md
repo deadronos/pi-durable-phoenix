@@ -4,7 +4,7 @@ The Pi Durable agent runtime, bundled extensions, durable session/delegation sta
 
 ## Ownership
 
-- **Runtime composition** (`src/index.ts`, `src/runtime.ts`, `src/runtime/*`) — Boots the Pi Durable harness, wires `@pi-phoenix/memory` (paths, backups, ordered shutdown), manages conversations, Control UI projection/chat (`src/control-ui-*.ts`), backups, heartbeats, and boot-notice recovery.
+- **Runtime composition** (`src/index.ts`, `src/runtime.ts`, `src/runtime/*`) — Boots the Pi Durable harness, wires `@pi-phoenix/memory` (paths, backups, ordered shutdown), manages conversations, Control UI admission, chat, and projection (`src/control-ui/*`), backups, heartbeats, and boot-notice recovery.
 - **Sessions & delegation** (`src/sessions.ts`, `src/sessions/*`, `src/worktrees.ts`) — Owns durable session docs (`SessionsDoc`, `SessionLeaseDoc`, `SubagentReportsDoc`), subagent task admission/steering/closure, inter-session messaging (`message-policy.ts`), supervisor nudge/reclaim policy (`supervisor-policy.ts`), and per-session git worktrees.
 - **Tools & authorization** (`src/tools/*`, `src/approvals.ts`, `src/untrusted.ts`) — Builds the tool registry with exposure policy, enforces the `beforeTool` role/approval gate (`roles.ts`), fences untrusted tool output in `afterTool`, and provides deploy, session, and messaging tools.
 - **Deploy drift reporting** (`src/deploy-report.ts`, `src/deploy/`) — Owns bounded tree and Git comparisons and report assembly. Telegram formatting stays in the channel package; slot swaps, rebuild IPC, and host broker authorization remain at their host boundaries.

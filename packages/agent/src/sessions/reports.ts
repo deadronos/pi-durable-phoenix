@@ -1,6 +1,6 @@
 import type { ConversationHandle, SubmissionDraft, Tx } from "@earendil-works/pi-durable";
 import { withOriginMarker, type MessageOrigin } from "@pi-phoenix/core";
-import { originEntry } from "../control-ui-provenance.ts";
+import { originEntry } from "../control-ui/provenance.ts";
 import { SubagentReportsDoc, type SubagentReport } from "./state.ts";
 
 /**

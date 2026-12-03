@@ -13,7 +13,7 @@ const UNAVAILABLE = "Agent control adapter unavailable";
 const BODY_LIMIT = 64 * 1024;
 /**
  * The agent's Control UI SSE adapter sends a heartbeat every 15 s (`EVENT_HEARTBEAT_MS` in
- * `packages/agent/src/control-ui-adapter.ts`). An inactivity timeout only has to catch a *dead*
+ * `packages/agent/src/control-ui/adapter.ts`). An inactivity timeout only has to catch a *dead*
  * upstream, so it sits at eight heartbeats: a stream that is alive but late (a busy event loop, a
  * few lost heartbeats) must not be cut, which is what a 45 s value risked (#118).
  */

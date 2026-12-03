@@ -6,7 +6,7 @@ import {
   UsageDoc,
 } from "@earendil-works/pi-durable";
 import { normalizeSessionPhase } from "@pi-phoenix/core";
-import { controlUiInputEntry } from "../control-ui-provenance.ts";
+import { controlUiInputEntry } from "../control-ui/provenance.ts";
 import { budgetStopReason, usageTotals } from "./budget.ts";
 import {
   COMPLETED,
