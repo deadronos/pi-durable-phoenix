@@ -33,7 +33,6 @@ import { readTranscript, transcriptPage, TRANSCRIPT_CONTEXT } from "./control-ui
 export { findPublicSession } from "./control-ui-session-keys.ts";
 export { projectControlUiSessions } from "./control-ui-session-projection.ts";
 export { projectControlUiLive, conversationApprovals } from "./control-ui-live.ts";
-export { readTranscript } from "./control-ui-transcript.ts";
 
 type ControlUiEvent =
   | { type: "snapshot"; data: ControlUiSessionSnapshot }

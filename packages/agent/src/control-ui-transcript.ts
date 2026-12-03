@@ -19,6 +19,7 @@ import {
 import { sourceOf } from "./control-ui-provenance.ts";
 
 const TEXT_LIMIT = 4_096;
+// A second bounded window supplies provenance for replies whose prompt is just outside the page.
 export const TRANSCRIPT_CONTEXT = CONTROL_UI_TRANSCRIPT_LIMIT;
 const safeText = (text: string): string => redactAndClamp(text, TEXT_LIMIT);
 const safeLabel = (text: string): string => redactAndClamp(text, 256);
