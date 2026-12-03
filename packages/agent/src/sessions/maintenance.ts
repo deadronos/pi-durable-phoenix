@@ -3,18 +3,15 @@ import { type ConversationId, ROOT_CONVERSATION_ID } from "@earendil-works/pi-du
 import {
   normalizeSessionPhase,
   normalizeSessionPhases,
-  planSessionPrune,
   type SessionPrunePlan,
-  SessionLeaseDoc,
-  SubagentReportsDoc,
   type SessionRecord,
-  SessionsDoc,
 } from "@pi-phoenix/core";
 
 import type { SessionManager } from "../sessions.ts";
 
 import { isActive } from "./lease.ts";
 import { reportSubmission } from "./reports.ts";
+import { planSessionPrune, SessionLeaseDoc, SubagentReportsDoc, SessionsDoc } from "./state.ts";
 
 import type { SessionIo } from "./types.ts";
 

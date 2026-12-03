@@ -23,10 +23,10 @@ import {
   resolveUserAccess,
   roleCwd,
   sanitizePersonaName,
-  SessionsDoc,
   type UserRole,
   withOriginMarker,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "../sessions/state.ts";
 import type { BudgetGuard } from "../budget/index.ts";
 import type { CronManager } from "../cron.ts";
 import { originEntry, promptOrigin } from "../control-ui-provenance.ts";

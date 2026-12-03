@@ -1,19 +1,8 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type ConversationId } from "@earendil-works/pi-durable";
 import {
-  capReplyWait,
-  checkMessageGate,
-  estimateMessageTokens,
-  hopCountFor,
-  inboxMessages,
   markUntrusted,
-  MAX_MESSAGE_HOPS,
-  MESSAGE_WINDOW_MS,
   neutralizeOriginMarkers,
-  resolveMessageTarget,
-  sentSince,
-  type SessionMessage,
-  SessionMessagesDoc,
   MAIN_SESSION_KEY,
   withOriginMarker,
   type MessageOrigin,
@@ -22,6 +11,19 @@ import {
 import { originEntry } from "../control-ui-provenance.ts";
 import type { SessionManager } from "../sessions.ts";
 
+import {
+  capReplyWait,
+  checkMessageGate,
+  estimateMessageTokens,
+  hopCountFor,
+  inboxMessages,
+  MAX_MESSAGE_HOPS,
+  MESSAGE_WINDOW_MS,
+  resolveMessageTarget,
+  sentSince,
+  type SessionMessage,
+  SessionMessagesDoc,
+} from "./message-policy.ts";
 import type { SessionIo, SessionSendResult } from "./types.ts";
 
 export async function sendMessageImpl(

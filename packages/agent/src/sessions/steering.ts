@@ -6,12 +6,9 @@ import {
   ROOT_CONVERSATION_ID,
 } from "@earendil-works/pi-durable";
 import {
-  taskMayResume,
   sessionIsContinuable,
-  SessionLeaseDoc,
   MAIN_SESSION_KEY,
   parseSessionKey,
-  SessionsDoc,
   withOriginMarker,
   type MessageOrigin,
 } from "@pi-phoenix/core";
@@ -19,6 +16,8 @@ import { originEntry } from "../control-ui-provenance.ts";
 import type { SessionManager } from "../sessions.ts";
 import { budgetStopReason } from "./budget.ts";
 import { isActive, leaseHeldByOther } from "./lease.ts";
+import { SessionLeaseDoc, SessionsDoc } from "./state.ts";
+import { taskMayResume } from "./supervisor-policy.ts";
 import type { SessionActionResult, SessionContinueResult } from "./types.ts";
 
 export async function conversationForImpl(

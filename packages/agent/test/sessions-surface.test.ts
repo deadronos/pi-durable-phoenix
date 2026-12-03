@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { SessionRecord, SubagentReport } from "@pi-phoenix/core";
+import type { SessionRecord } from "@pi-phoenix/core";
+import type { SubagentReport } from "../src/sessions/state.ts";
 import * as sessions from "../src/sessions.ts";
 import {
   budgetStopReason,

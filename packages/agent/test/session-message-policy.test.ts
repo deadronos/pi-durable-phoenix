@@ -15,9 +15,9 @@ import {
   resolveMessageTarget,
   sentSince,
   type SessionMessage,
-} from "../src/session-messages.ts";
-import { neutralizeOriginMarkers, withOriginMarker } from "../src/origin.ts";
-import { evaluateToolPermission } from "../src/roles.ts";
+} from "../src/sessions/message-policy.ts";
+import { neutralizeOriginMarkers, withOriginMarker } from "@pi-phoenix/core";
+import { evaluateToolPermission } from "@pi-phoenix/core";
 
 function message(over: Partial<SessionMessage> = {}): SessionMessage {
   return {

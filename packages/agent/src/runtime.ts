@@ -18,7 +18,6 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search";
 import {
   appendAuditEvent,
-  DEFAULT_SESSION_RETENTION,
   ConversationPersonaDoc,
   ConversationRoleDoc,
   resolveCompactionSettings,
@@ -28,10 +27,10 @@ import {
   readAuditEvents,
   resolvePersonasDir,
   sanitizePersonaName,
-  SessionsDoc,
   type ToolExposurePolicy,
   type ToolUsageState,
 } from "@pi-phoenix/core";
+import { DEFAULT_SESSION_RETENTION, SessionsDoc } from "./sessions/state.ts";
 import { createMemoryExtension } from "@pi-phoenix/memory/extension";
 import { MemoryManager } from "@pi-phoenix/memory/storage";
 import { ApprovalManager, ApprovalsDoc, createApprovalExtension } from "./approvals.ts";

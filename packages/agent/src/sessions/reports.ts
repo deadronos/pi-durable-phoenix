@@ -1,11 +1,7 @@
 import type { ConversationHandle, SubmissionDraft, Tx } from "@earendil-works/pi-durable";
-import {
-  SubagentReportsDoc,
-  withOriginMarker,
-  type MessageOrigin,
-  type SubagentReport,
-} from "@pi-phoenix/core";
+import { withOriginMarker, type MessageOrigin } from "@pi-phoenix/core";
 import { originEntry } from "../control-ui-provenance.ts";
+import { SubagentReportsDoc, type SubagentReport } from "./state.ts";
 
 export function reportSubmission(report: SubagentReport): SubmissionDraft {
   // Turn-limit reports keep their legacy stored status. Restart interruptions have their own status.

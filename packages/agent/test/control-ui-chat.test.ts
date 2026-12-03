@@ -25,9 +25,9 @@ import {
   ControlUiPromptDoc,
   ConversationRoleDoc,
   MAIN_SESSION_KEY,
-  SessionsDoc,
   type UserRole,
 } from "@pi-phoenix/core";
+import { SessionsDoc } from "../src/sessions/state.ts";
 import {
   type ControlUiChatCheckpoint,
   type ControlUiChatInput,

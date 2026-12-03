@@ -8,7 +8,8 @@ import {
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import { SessionsDoc, WORKER_SESSION_KEY } from "@pi-phoenix/core";
+import { WORKER_SESSION_KEY } from "@pi-phoenix/core";
+import { SessionsDoc } from "../../src/sessions/state.ts";
 import { createPhoenixRuntime } from "../../src/runtime.ts";
 
 /**

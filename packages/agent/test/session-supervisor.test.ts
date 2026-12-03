@@ -19,12 +19,10 @@ import {
   MAIN_SESSION_KEY,
   WORKER_SESSION_KEY,
   readAuditEvents,
-  SessionMessagesDoc,
   type SessionRecord,
-  SessionLeaseDoc,
-  SessionsDoc,
-  SubagentReportsDoc,
 } from "@pi-phoenix/core";
+import { SessionMessagesDoc } from "../src/sessions/message-policy.ts";
+import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc } from "../src/sessions/state.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 
 export function makeTempConfig(rootDir: string): AgentConfig {
