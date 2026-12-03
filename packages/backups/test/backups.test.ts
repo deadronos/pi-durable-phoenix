@@ -11,7 +11,7 @@ import {
   type BackupSource,
   listBackupSets,
   pruneBackupSets,
-} from "@pi-phoenix/core";
+} from "@pi-phoenix/backups";
 
 function makeDb(path: string, rows: number): void {
   const db = new DatabaseSync(path);

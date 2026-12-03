@@ -69,8 +69,8 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "git.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "report.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "format.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "index.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "worker.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "backups", "src", "index.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "backups", "src", "worker.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "storage.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "extension.ts")));
@@ -137,6 +137,14 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
         ),
       ),
       "Dockerfile must COPY packages/memory manifests before pnpm install",
+    );
+    assert.ok(
+      copyLines.some((line) =>
+        /^COPY\s+packages\/backups\/package\.json\s+packages\/backups\/tsconfig\.json\s+\.\/packages\/backups\/$/.test(
+          line,
+        ),
+      ),
+      "Dockerfile must COPY packages/backups manifests before pnpm install",
     );
   });
 

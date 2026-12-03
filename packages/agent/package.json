@@ -15,6 +15,7 @@
     "@earendil-works/pi-env": "^1.7.0",
     "@earendil-works/pi-mcp": "^1.7.0",
     "@earendil-works/pi-schema": "^1.7.0",
+    "@pi-phoenix/backups": "workspace:*",
     "@pi-phoenix/channel-telegram": "workspace:*",
     "@pi-phoenix/core": "workspace:*",
     "@pi-phoenix/memory": "workspace:*"

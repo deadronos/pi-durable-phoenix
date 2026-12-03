@@ -13,7 +13,7 @@ Zero-external-dependency supervisor, Blue/Green slot bootstrapper, and HTTP/SSE 
 The watchdog must boot and serve the dashboard even when agent code or `node_modules` is broken:
 
 - **Zero third-party runtime dependencies** (`package.json` has no `dependencies`).
-- **Allowed runtime imports**: Node built-ins (`node:*`), files under `packages/watchdog/src/`, and the sole cross-package value entry point `packages/core/src/node.ts` (via relative path).
+- **Allowed runtime imports**: Node built-ins (`node:*`), files under `packages/watchdog/src/`, and `packages/core/src/node.ts` (via relative path). Its backup engine import reaches `packages/backups/src/index.ts` through another relative path; the watchdog import test checks the full graph for bare runtime specifiers.
 - **Never import `@pi-phoenix/agent`** or any package outside that boundary.
 - Enforced by `packages/watchdog/test/builtin-imports.test.ts`.
 

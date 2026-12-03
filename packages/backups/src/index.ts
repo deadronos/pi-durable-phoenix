@@ -1,10 +1,8 @@
 import {
-  appendFileSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
-  readFileSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -24,19 +22,6 @@ export interface BackupEntry {
    * sources. The set builder reuses it instead of verifying the same file a second time (#116).
    */
   integrity?: SqliteIntegrityResult;
-}
-
-export interface AuditEvent {
-  timestamp: string;
-  /**
-   * `session` covers the session supervisor (#126): `details.action` is `nudge`, `reclaim` or
-   * `lease-stale`, so one audit trail carries every "a session stopped making progress" event.
-   */
-  type: "boot" | "swap" | "rollback" | "backup" | "approval" | "error" | "session" | "budget";
-  slot?: string;
-  generation?: number;
-  summary: string;
-  details?: Record<string, unknown>;
 }
 
 /**
@@ -154,36 +139,6 @@ export function pruneBackups(backupsDir: string, retainCount: number): string[] 
     }
   }
   return removed;
-}
-
-export function appendAuditEvent(auditPath: string, event: AuditEvent): void {
-  mkdirSync(join(auditPath, ".."), { recursive: true });
-  appendFileSync(auditPath, `${JSON.stringify(event)}\n`, "utf8");
-}
-
-export function readAuditEvents(auditPath: string, limit = 50): AuditEvent[] {
-  if (!existsSync(auditPath)) {
-    return [];
-  }
-  try {
-    const raw = readFileSync(auditPath, "utf8");
-    const lines = raw
-      .split("\n")
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const slice = lines.slice(-Math.max(1, limit));
-    const events: AuditEvent[] = [];
-    for (const line of slice) {
-      try {
-        events.push(JSON.parse(line) as AuditEvent);
-      } catch {
-        // Ignore malformed JSONL line
-      }
-    }
-    return events.toReversed();
-  } catch {
-    return [];
-  }
 }
 
 export interface SqliteIntegrityResult {

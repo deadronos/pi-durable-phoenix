@@ -64,8 +64,6 @@ export {
 export { textOf, thinkingOf } from "./content.ts";
 export { collectBoundedBytes } from "./bounded-bytes.ts";
 export {
-  appendAuditEvent,
-  type AuditEvent,
   type BackupEntry,
   type BackupManifestFile,
   type BackupSet,
@@ -81,9 +79,9 @@ export {
   listBackups,
   pruneBackupSets,
   pruneBackups,
-  readAuditEvents,
   type SqliteIntegrityResult,
-} from "./backups.ts";
+} from "@pi-phoenix/backups";
+export { appendAuditEvent, type AuditEvent, readAuditEvents } from "./audit.ts";
 export { type ConfigHealth, type ConfigRejection, mergeSectionDefaults } from "./phoenix-config.ts";
 export {
   isLoopGuardThresholdOrderValid,

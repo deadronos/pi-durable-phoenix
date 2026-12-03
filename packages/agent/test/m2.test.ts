@@ -10,7 +10,8 @@ import {
   fauxProvider,
   fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import { type AgentConfig, createBackupSet } from "@pi-phoenix/core";
+import { type AgentConfig } from "@pi-phoenix/core";
+import { createBackupSet } from "@pi-phoenix/backups";
 import { MemoryManager } from "@pi-phoenix/memory/storage";
 import { isWithinQuietHours, nextScheduleTimeMs, validateScheduleExpression } from "../src/cron.ts";
 import { createPhoenixRuntime } from "../src/runtime.ts";

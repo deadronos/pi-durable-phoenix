@@ -20,7 +20,7 @@
  */
 export * from "./auth-audit.ts";
 export * from "./bounded-bytes.ts";
-export * from "./backups.ts";
+export * from "../../backups/src/index.ts";
 export * from "./control-ui.ts";
 export * from "./opencode-credentials.ts";
 export { readJsonIfExists, removeFileIfExists, writeJsonAtomic } from "./ipc.ts";
