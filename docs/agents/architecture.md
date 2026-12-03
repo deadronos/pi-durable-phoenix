@@ -922,7 +922,7 @@ Skills are distinct from both tools and plugins:
 - A **plugin** is a hot-loaded module that installs extensions.
 - A **skill** is a searchable, parameterized procedure stored at `<workspace>/skills/<name>/SKILL.md`, with an optional typed `skill.ts` entrypoint loaded only when invoked.
 
-`skill_list`, `skill_search`, `skill_show`, `skill_invoke`, and `skill_drafts` expose the registry to the agent; `/skill` provides the corresponding Telegram surface. Skill files are discovered without importing executable code. Prose skills substitute `{{parameter}}` placeholders; typed entrypoints export a function or an object with `invoke()`.
+`skill_list`, `skill_search`, `skill_show`, `skill_invoke`, and `skill_drafts` expose the registry to the agent; `/skill` provides the corresponding Telegram surface. `skills.ts` preserves the `SkillManager` facade, while `skills/extension.ts` owns tool registration, `skills/parsing.ts` owns parsing and validation helpers, and `skills/drafts.ts` owns staged-draft lifecycle. Skill files are discovered without importing executable code. Prose skills substitute `{{parameter}}` placeholders; typed entrypoints export a function or an object with `invoke()`.
 
 An executable `skill.ts` is imported under its file revision (`mtimeNs:size`), so **an unchanged entrypoint resolves to the cached module**: module-level state (`let`, a memo, a `const startedAt`, a config read at module scope) persists across `skill_invoke` calls and is initialised once per process, not once per invocation. That is the fix for the module-graph leak (#117), but it is a real contract change for user code: keep module state out of skills, or key it on the invocation.
 
