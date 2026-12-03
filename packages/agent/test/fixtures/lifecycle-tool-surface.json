@@ -23,7 +23,7 @@
     },
     {
       "name": "phoenix_preflight",
-      "description": "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap. Covers packages/{core,memory,channel-telegram,agent}/src only — a slot contains no test directories and no packages/watchdog, so test-suite and watchdog type errors surface in CI, not here (#63).",
+      "description": "Run TypeScript 7 typechecking (tsc --noEmit), oxlint, and oxfmt --check on the staging slot before requesting a swap. Covers packages/{core,memory,channel-telegram,agent}/src only \u2014 a slot contains no test directories and no packages/watchdog, so test-suite and watchdog type errors surface in CI, not here (#63).",
       "replay": "safe",
       "parameters": {
         "type": "object",
@@ -47,7 +47,9 @@
             "description": "Skip preflight checks (only for testing rollback recovery; default false)."
           }
         },
-        "required": ["reason"],
+        "required": [
+          "reason"
+        ],
         "additionalProperties": false
       }
     },
@@ -71,7 +73,10 @@
             "description": "Stage and try an agent slot from the new image while preserving the previous slot (default true)."
           }
         },
-        "required": ["ref", "reason"],
+        "required": [
+          "ref",
+          "reason"
+        ],
         "additionalProperties": false
       }
     },
@@ -97,7 +102,9 @@
             "maximum": 3600
           }
         },
-        "required": ["prompt"],
+        "required": [
+          "prompt"
+        ],
         "additionalProperties": false
       }
     },
@@ -133,7 +140,10 @@
             "maximum": 60000
           }
         },
-        "required": ["to", "message"],
+        "required": [
+          "to",
+          "message"
+        ],
         "additionalProperties": false
       }
     },
@@ -155,7 +165,7 @@
     },
     {
       "name": "subagent_spawn",
-      "description": "Spawn a background subagent session (its own conversation) with a self-contained task. Returns immediately with the session key — never blocks the current turn. Subagents cannot swap or rebuild the container; reports arrive as follow-up turns.",
+      "description": "Spawn a background subagent session (its own conversation) with a self-contained task. Returns immediately with the session key \u2014 never blocks the current turn. Subagents cannot swap or rebuild the container; reports arrive as follow-up turns, truncated to 4,000 characters \u2014 every worker is told this in its brief, so require a file deliverable and a short reply.",
       "replay": null,
       "parameters": {
         "type": "object",
@@ -188,12 +198,12 @@
           },
           "maxTurns": {
             "type": "integer",
-            "description": "Maximum tool rounds (one model call plus the tools it runs) in a single run — not runs, and not tool calls. Default: no cap, so use budgetTokens/usdBudget to bound cost. A run that reaches it stops resumable (`subagent_continue`) rather than failing.",
+            "description": "Maximum tool rounds (one model call plus the tools it runs) in a single run \u2014 not runs, and not tool calls. Default: no cap, so use budgetTokens/usdBudget to bound cost. A run that reaches it stops resumable (`subagent_continue`) rather than failing.",
             "minimum": 1
           },
           "warm": {
             "type": "boolean",
-            "description": "Reuse the warm worker conversation (agent:main:subagent-worker) instead of creating a new session — cheaper, but serial."
+            "description": "Reuse the warm worker conversation (agent:main:subagent-worker) instead of creating a new session \u2014 cheaper, but serial."
           },
           "readOnly": {
             "type": "boolean",
@@ -204,7 +214,9 @@
             "description": "Give the session its own git worktree under <workspace>/worktrees/<slug> and run it there (default false). Use it for any session that writes a repo: the write lease serialises writes but not branch switches or test runs, so two sessions on one checkout collide. The worktree is removed on close, and kept (and reported) when it still holds uncommitted work."
           }
         },
-        "required": ["task"],
+        "required": [
+          "task"
+        ],
         "additionalProperties": false
       }
     },
@@ -224,7 +236,10 @@
             "description": "What the subagent should do differently."
           }
         },
-        "required": ["key", "message"],
+        "required": [
+          "key",
+          "message"
+        ],
         "additionalProperties": false
       }
     },
@@ -240,7 +255,9 @@
             "description": "Session key of a paused session, e.g. agent:main:subagent-batch4-perf (phoenix_sessions lists `continuable`)."
           }
         },
-        "required": ["key"],
+        "required": [
+          "key"
+        ],
         "additionalProperties": false
       }
     },
@@ -260,7 +277,9 @@
             "description": "Short reason recorded as the session summary."
           }
         },
-        "required": ["key"],
+        "required": [
+          "key"
+        ],
         "additionalProperties": false
       }
     },

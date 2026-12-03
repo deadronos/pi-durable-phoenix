@@ -15,6 +15,11 @@ import {
 import { MAIN_SESSION_KEY } from "@pi-phoenix/core";
 import { createPhoenixRuntime } from "../src/runtime.ts";
 import { createSubagentTask, type SubagentTaskInput } from "../src/sessions.ts";
+import {
+  boundReportSummary,
+  SUBAGENT_REPLY_CONTRACT,
+  SUBAGENT_REPORT_SUMMARY_CHARS,
+} from "../src/sessions/reports.ts";
 import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc } from "../src/sessions/state.ts";
 import { makeTempConfig } from "./sessions-test-support.ts";
 
@@ -148,7 +153,10 @@ describe("A settle that throws still reports the run (#150)", () => {
       assert.equal(report.status, "failed");
       assert.match(report.summary, /settle blew up/, "the summary names the underlying failure");
       assert.equal(report.key, f.key);
-      assert.ok(report.summary.length <= 800, "the same 800-char bound the other reporters apply");
+      assert.ok(
+        report.summary.length <= SUBAGENT_REPORT_SUMMARY_CHARS,
+        "the same bound the other reporters apply",
+      );
       assert.notEqual(report.deliveredAt, null, "the report was admitted into main");
 
       // Ordering, as the settle path has it: the admission writes before the record does, so the
@@ -229,5 +237,32 @@ describe("A settle that throws still reports the run (#150)", () => {
     } finally {
       await f.close();
     }
+  });
+});
+
+describe("report delivery contract (#234)", () => {
+  it("leaves a report that fits untouched", () => {
+    const text = "Verdict: green. 10 findings, all P2.";
+    assert.equal(boundReportSummary(text), text);
+  });
+
+  it("makes a truncation visible and says where the rest is", () => {
+    const text = "x".repeat(SUBAGENT_REPORT_SUMMARY_CHARS + 1_500);
+    const bounded = boundReportSummary(text);
+    assert.ok(bounded.length < text.length + 200, "the bound still bounds");
+    assert.ok(
+      bounded.startsWith("x".repeat(SUBAGENT_REPORT_SUMMARY_CHARS)),
+      "the kept prefix is intact",
+    );
+    // The failure this guards: a silent cut is indistinguishable from a session that stopped writing.
+    assert.match(bounded, /truncated: 1500 of \d+ chars omitted/);
+    assert.match(bounded, /session_send/);
+    assert.match(bounded, /read its conversation/);
+  });
+
+  it("tells every worker the limit inside its brief", () => {
+    assert.match(SUBAGENT_REPLY_CONTRACT, /truncated to 4,000 characters/);
+    assert.match(SUBAGENT_REPLY_CONTRACT, /Put the full report in a file/);
+    assert.match(SUBAGENT_REPLY_CONTRACT, /names that file/);
   });
 });

@@ -139,7 +139,7 @@ export function createSessionTools(sessionsApi: PhoenixSessionsApi | undefined) 
   const subagentSpawn = defineTool({
     name: "subagent_spawn",
     description:
-      "Spawn a background subagent session (its own conversation) with a self-contained task. Returns immediately with the session key — never blocks the current turn. Subagents cannot swap or rebuild the container; reports arrive as follow-up turns.",
+      "Spawn a background subagent session (its own conversation) with a self-contained task. Returns immediately with the session key — never blocks the current turn. Subagents cannot swap or rebuild the container; reports arrive as follow-up turns, truncated to 4,000 characters — every worker is told this in its brief, so require a file deliverable and a short reply.",
     parameters: obj({
       task: str({
         description:

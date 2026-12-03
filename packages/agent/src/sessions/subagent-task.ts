@@ -16,7 +16,7 @@ import {
   leaseHeldByOther,
   releaseLease,
 } from "./lease.ts";
-import { admitReport } from "./reports.ts";
+import { admitReport, boundReportSummary, taskWithDeliveryContract } from "./reports.ts";
 import { SessionLeaseDoc, SessionsDoc, SubagentReportsDoc, type SubagentReport } from "./state.ts";
 import type { SubagentCheckpoint, SubagentTaskDeps } from "./types.ts";
 
@@ -123,7 +123,9 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           } else {
             await conversation.admit(tx, {
               type: "input",
-              content: record.task,
+              // #234: the reply limit is part of the brief, not something the worker discovers
+              // after its report was already cut.
+              content: taskWithDeliveryContract(record.task),
               requestId: `subagent:${record.key}:${taskId}:${String(record.turns)}`,
               entry: controlUiInputEntry("subagent"),
               whenBusy: "followUp",
@@ -223,7 +225,9 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
               id: `${record.key}:task:${taskId}`,
               key: record.key,
               status: failed ? "failed" : "done",
-              summary: (restartNotice + (summary === "" ? "(no output)" : summary)).slice(0, 800),
+              summary: boundReportSummary(
+                restartNotice + (summary === "" ? "(no output)" : summary),
+              ),
               createdAt: now,
               deliveredAt: null,
               ...(continuable ? { continuable: true } : {}),

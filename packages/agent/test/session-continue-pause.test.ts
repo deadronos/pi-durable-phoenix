@@ -36,7 +36,22 @@ describe("A turn-limit stop is a pause, not a failure (#141)", () => {
           task: "Careful multi-step task",
           maxTurns: 1,
         });
+
         await settleTask(runtime, spawned.taskId);
+
+        // #234: the reply limit travels with the brief, so the worker can write the report to a
+        // file instead of discovering the cut after its answer has already been truncated.
+        const worker = await runtime.harness.conversation(
+          spawned.conversationId,
+          BACKGROUND_CONTEXT,
+        );
+        assert.ok(worker !== undefined);
+        const brief = (await worker.entries({}, 20, undefined, BACKGROUND_CONTEXT)).items
+          .map((entry) => JSON.stringify(entry.model))
+          .join("\n");
+        assert.match(brief, /truncated to 4,000 characters/);
+        assert.match(brief, /Put the full report in a file/);
+        assert.match(brief, /Careful multi-step task/);
 
         const paused = await waitForRecord(runtime, spawned.key, (row) => row.state !== "running");
         assert.equal(paused.state, "failed", "a pause keeps the terminal `failed` state");
