@@ -603,12 +603,17 @@ Use counts and last-used timestamps, plus pending draft metadata, live in the Pi
 - **Repo root `AGENTS.md`** (this repository): Coding-agent instructions for developing `pi-durable-phoenix`.
 - **Persona `AGENTS.md`** (`personas/<name>/AGENTS.md` inside runtime/workspace): Runtime system-prompt instructions for the personal assistant persona. Do not confuse the two.
 
-## Budget guard extension (#129)
+## Budget guard extension (#129, #208)
 
-`packages/agent/src/budget/` holds the optional Pi Durable extension and its period accounting.
-The agent supplies a live config reader, proactive Telegram enqueue, and audit path. The extension
-owns the snapshot and notice state and exposes `budget_status` to owner conversations. The
-Telegram and Control UI prompt entry points share its admission decision.
+`packages/agent/src/budget/index.ts` is the single entry point for the bundled Pi Durable budget
+extension (`phoenix-budget-guard`), combining period accounting (`accounting.ts`) and the durable
+task/tool/doc guard (`guard.ts`, task `phoenix.budget-guard`, doc `phoenix.budget`). The host
+supplies a live config reader, a usage reader (`readUsage` and optional `readSessionUsage`), and
+notification sinks (`audit` and `telegram` keyed by stable notice IDs). The extension is always
+registered at boot so `harness.resume()` can recover a pending `phoenix.budget-guard` task even
+after enforcement is disabled, while task creation and hard-stop refusals remain opt-in. It exposes
+`budget_status` to owner conversations, and the Telegram and Control UI prompt entry points share
+its admission decision.
 
 ## Decision model providers (#135)
 

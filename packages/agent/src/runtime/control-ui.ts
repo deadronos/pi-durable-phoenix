@@ -8,7 +8,7 @@ import {
   SessionsDoc,
 } from "@pi-phoenix/core";
 import { findPublicSession } from "../control-ui-projection.ts";
-import { type createBudgetGuard } from "../budget/guard.ts";
+import type { BudgetGuard } from "../budget/index.ts";
 import { type createControlUiChatTask } from "../control-ui-chat-task.ts";
 import type { PhoenixRuntime } from "../runtime.ts";
 
@@ -25,7 +25,7 @@ export function createControlUiApi(deps: {
   prepareConversation: (
     target: Conversation,
   ) => Promise<{ behavior: PhoenixBehaviorConfig; role: UserRole }>;
-  budgetGuard: ReturnType<typeof createBudgetGuard>;
+  budgetGuard: BudgetGuard;
   controlUiChatTask: ReturnType<typeof createControlUiChatTask>;
 }): Pick<PhoenixRuntime, "enqueueControlUiPrompt"> {
   const { harness, prepareConversation, budgetGuard, controlUiChatTask } = deps;

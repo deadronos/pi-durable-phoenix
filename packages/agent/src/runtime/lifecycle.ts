@@ -15,7 +15,7 @@ import {
 } from "@pi-phoenix/core";
 import type { ApprovalManager } from "../approvals.ts";
 import { type BootNotice, type createBootNoticeTask, importBootNotice } from "../boot-notices.ts";
-import type { createBudgetGuard } from "../budget/guard.ts";
+import type { BudgetGuard } from "../budget/index.ts";
 import type { CronManager } from "../cron.ts";
 import type { createExecutionEnvironments } from "../execution-env.ts";
 import type { McpManager } from "../mcp.ts";
@@ -35,7 +35,7 @@ export function createLifecycle(deps: {
   ipc: ReturnType<typeof import("@pi-phoenix/core").getIpcPaths>;
   harness: Harness;
   now?: (() => number) | undefined;
-  budgetGuard: ReturnType<typeof createBudgetGuard>;
+  budgetGuard: BudgetGuard;
   backup: ReturnType<typeof createBackup>;
   flushToolUsage: () => Promise<void>;
   writeUsageSnapshot: () => Promise<void>;
