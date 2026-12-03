@@ -65,10 +65,24 @@ describe("Watchdog Bootstrap & Host Allowlist Hardening (#12)", () => {
 
       assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "index.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "tree.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "git.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "report.ts")));
-      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "format.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy-report.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "core", "src", "deploy", "types.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "deploy-report.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "deploy", "tree.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "deploy", "git.ts")));
+      assert.ok(existsSync(join(blueDir, "packages", "agent", "src", "deploy", "report.ts")));
+      assert.ok(
+        existsSync(
+          join(
+            blueDir,
+            "packages",
+            "channel-telegram",
+            "src",
+            "commands",
+            "format-deploy-report.ts",
+          ),
+        ),
+      );
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "index.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "core", "src", "backups", "worker.ts")));
       assert.ok(existsSync(join(blueDir, "packages", "memory", "src", "index.ts")));

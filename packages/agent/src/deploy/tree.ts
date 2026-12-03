@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { MAX_FILES_PER_TREE } from "@pi-phoenix/core";
 import type { TreeDiff } from "./types.ts";
 
 export interface FileScan {
@@ -10,7 +11,6 @@ export interface FileScan {
 }
 
 const IGNORED_DIRS = new Set(["node_modules", ".git", "dist", "build", "coverage", "runtime"]);
-export const MAX_FILES_PER_TREE = 4_000;
 const MAX_HASHED_FILE_BYTES = 2 * 1024 * 1024;
 
 export function sortStrings(values: Iterable<string>): string[] {

@@ -132,7 +132,7 @@ describe("Agent Docs & Learnings Checker (#20)", () => {
 
       // An unrelated learning edit must not mask deploy drift.
       const unrelated = run([
-        "packages/core/src/deploy/git.ts",
+        "packages/agent/src/deploy/git.ts",
         "docs/agents/learnings/toolchain.md",
       ]);
       assert.ok(

@@ -15,7 +15,7 @@ Shared contracts, pure policy helpers, and storage/IPC utilities consumed across
 - **Redaction** (`src/redact.ts`) — Secret pattern matching, offset-based masking, and config-tree credential scrubbing.
 - **Backups** (`src/backups.ts`, `src/backups/`) — Coherent `VACUUM INTO` backup sets, manifests, `PRAGMA integrity_check`, retention, and audit readers.
 - **Credentials & auth audit** (`src/opencode-credentials.ts`, `src/auth-audit.ts`) — OpenCode key resolution precedence, fingerprint-only warnings, and `auth-audit.jsonl` logging.
-- **Deploy drift reporting** (`src/deploy-report.ts`, `src/deploy/`) — Bounded tree diffs, git comparisons, and `/deploy` report formatting (`DEPLOY_PACKAGES`).
+- **Deploy report contracts** (`src/deploy-report.ts`) — Shared `DeployReport` and `TreeDiff` types, the scan-cap constant, and `DEPLOY_PACKAGES` inventory used by the agent.
 - **Narrow cross-package contracts** — `session-contract.ts`, `session-supervisor.ts` (`sessionIsWedged` + config), `roles.ts`, `untrusted.ts`, `origin.ts`, `tool-policy.ts`, `thinking.ts`, `content.ts`, `bounded-bytes.ts`, `desktop.ts`, and `decision-model.ts`.
 
 ## Commands

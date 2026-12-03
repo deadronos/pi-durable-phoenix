@@ -1,5 +1,5 @@
-import { MAX_FILES_PER_TREE } from "./tree.ts";
-import type { DeployReport, TreeDiff } from "./types.ts";
+import { MAX_FILES_PER_TREE } from "@pi-phoenix/core";
+import type { DeployReport, TreeDiff } from "@pi-phoenix/core";
 
 function shortSha(commit: string): string {
   return commit.slice(0, 7);
