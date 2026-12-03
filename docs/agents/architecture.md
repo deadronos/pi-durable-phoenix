@@ -43,6 +43,46 @@ For the pictures — container topology, deploy lifecycle, the agent loop, tool 
   `src/tools/lifecycle.ts` is the composition root only (options, prompt sections, the tool gate, registration array); the tools themselves live in `tools/deploy.ts` (`phoenix_status`, `phoenix_sync_staging`, `phoenix_preflight`, `phoenix_request_swap`, `phoenix_request_rebuild`, `phoenix_queue_wakeup`), `tools/sessions.ts` (`phoenix_sessions`, `subagent_*`), and `tools/messaging.ts` (`session_send`, `session_inbox`) — a split that a fixture test pins against the pre-#122 surface.
 - `packages/watchdog` (`@pi-phoenix/watchdog`) — Zero-external-dependency supervisor (`watchdog.ts`), snapshot projection (`watchdog-status.ts`), Blue/Green slot seeder (`bootstrap.ts`), HTTP/SSE dashboard (`dashboard.ts`), and host allowlist. The dashboard keeps host, token, origin, static proxy, and upgrade checks at the server boundary; endpoint groups live in `dashboard-routes/{status-events,operations,credentials-config,backup-audit}.ts`. The dependency-free dashboard renderer composes shell, style, and client modules through `dashboard-ui.ts`, with operational endpoints and an allowlisted session read proxy. Lifecycle transitions stay in `watchdog.ts`; the status module only projects a snapshot from supervisor state. The watchdog must boot and serve the dashboard while agent code is broken. Its runtime imports are Node built-ins, its own files, and the sole cross-package value entry point, `packages/core/src/node.ts`. That entry point exposes shared code such as atomic IPC JSON helpers, backups, Control UI contracts, and OpenCode credential resolution and audit. Its transitive value imports use Node built-ins and relative paths. `ControlUiPromptDoc` lives in the agent-only `control-ui-prompt-doc.ts` so the shared Control UI contract can load without the Pi Durable SDK. `packages/watchdog/test/builtin-imports.test.ts` enforces the import boundary. Watchdog source in the image is root-owned. The container runs the agent with passwordless sudo, so this is crash supervision within a shared privilege boundary.
 
+## Package, Channel & Plugin Boundaries (#212)
+
+Each workspace package has a `README.md` summarizing its ownership and entry points. The repo-wide rules:
+
+### What `@pi-phoenix/core` owns (and the watchdog boundary)
+
+`@pi-phoenix/core` holds shared contracts and utilities consumed by more than one package:
+
+- **Shared IPC & Control UI contracts** — `ipc.ts` (slot/heartbeat/swap/rebuild paths and types) and `control-ui.ts` (snapshot, session projection, and prompt/chat wire shapes; `ControlUiPromptDoc` stays in `packages/agent/src/control-ui-prompt-doc.ts` so `core` does not pull the Pi Durable SDK into the watchdog).
+- **Atomic file helpers** — `writeFileAtomic` / `writeJsonAtomic` in `ipc.ts` (temp file in target directory, `randomUUID` name, `wx` create, cleanup on failed write/rename).
+- **Redaction** — `redact.ts` (`redactText`, `redactAndClamp`, `redactConfigSnapshot`, `formatConfigSnapshot`).
+- **Backups** — `backups.ts` / `backups/*` (`VACUUM INTO` backup sets, manifests, `PRAGMA integrity_check`, retention, and audit readers).
+- **Credential handling & auth audit** — `opencode-credentials.ts` (`resolveOpenCodeKey`, precedence across env / Phoenix store / pi fallback, fingerprint-only warnings) and `auth-audit.ts` (`auth-audit.jsonl` rotation and append).
+- **Narrow cross-package contracts** — `session-contract.ts`, `session-supervisor.ts` (`sessionIsWedged` + config), `desktop.ts`, `decision-model.ts`, `roles.ts`, `untrusted.ts`, `origin.ts`, `tool-policy.ts`, `phoenix-config*.ts`, and `deploy-report.ts` / `deploy/*`.
+
+**Watchdog Node-only import graph:** `packages/watchdog` may only import Node built-ins (`node:*`), its own files, and `packages/core/src/node.ts` (by relative path, so boot never depends on `node_modules`). Every module re-exported by `core/src/node.ts` must keep its transitive value-import graph free of bare specifiers (type-only imports are erased by Node). `packages/watchdog/test/builtin-imports.test.ts` enforces both halves.
+
+### Workspace package vs. bundled extension vs. hot-loaded plugin
+
+| Mechanism                                                                            | When to use                                                                                                                                                                        | Examples                                                                                         |
+| ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| **Workspace package** (`packages/*`)                                                 | A capability has a second consumer across packages (e.g. watchdog + agent, or channel + agent) or an independent lifecycle/distribution.                                           | `@pi-phoenix/core`, `@pi-phoenix/memory`, `@pi-phoenix/channel-telegram`, `@pi-phoenix/watchdog` |
+| **Boot-registered bundled extension** (`packages/agent/src/*` via `defineExtension`) | Default home for durable agent features: tasks, `defineDoc` state, lifecycle hooks, and built-in tools that must survive restarts and participate in boot recovery.                | Sessions, cron/heartbeat, skills, budget, desktop, approvals, untrusted fence, tool usage        |
+| **Hot-loaded plugin loader** (`packages/agent/src/plugins.ts`, `hotzone.ts`)         | Operator-authored or runtime-added tools/extensions that reload via `registry.install` without a slot swap or image rebuild. Subject to the host's role gate (default owner-only). | Local plugins in the workspace/hot zone                                                          |
+
+**Host-only responsibilities:** Approval enforcement (`beforeTool` gate in `tools/lifecycle.ts`, `roles.ts`, `approvals.ts`), boot recovery (watchdog supervision, `harness.resume()`, boot-notice import, session/worktree boot sweeps), and deployment orchestration (Blue/Green slot bootstrap/swap, preflight, host deploy broker) always stay with the host runtime and watchdog — never in hot-loaded plugins or channel adapters.
+
+### Channel adapter boundary
+
+`@pi-phoenix/channel-telegram` owns all Telegram-specific concerns: command tables (`TELEGRAM_COMMAND_GROUPS`), status/session formatting (`formatStatusLines`, `formatSessionBlocks`), inline approval buttons, the user-visible redaction/chunking choke point, and durable delivery receipts (`telegram.sqlite`). Do not extract a shared channel interface while Telegram is the only chat adapter; revisit only when a second channel adapter provides concrete requirements.
+
+### Moving or adding a workspace package
+
+Adding, renaming, or removing a workspace package is a **deployment change**, not just a TypeScript refactor. Update all four places in the same PR and verify with `pnpm check`, `pnpm docs:check`, and `pnpm test`:
+
+1. **`Dockerfile`** — add or update `COPY packages/<pkg>/package.json packages/<pkg>/tsconfig.json ./packages/<pkg>/` before `RUN pnpm install --frozen-lockfile` so workspace resolution and layer caching include the package.
+2. **Slot bootstrap (`packages/watchdog/src/bootstrap.ts`)** — ensure `seedSlot()` copies the package into Blue/Green slots (if it is agent-side; `packages/watchdog` stays image-owned) and update `packages/watchdog/test/bootstrap.test.ts`.
+3. **Deploy drift reporting (`packages/core/src/deploy/types.ts`)** — update `DEPLOY_PACKAGES` so `/deploy` drift checks compare the new package set across live slot, staging slot, image, and `origin/main`.
+4. **Boundary & preflight tests** — keep `packages/agent/test/slot-fixture.ts` and `packages/watchdog/test/builtin-imports.test.ts` aligned with the new package graph.
+
 ## Live Progress & Output Redaction
 
 - `formatLiveStatus()` (`packages/agent/src/runtime/status.ts`) turns `pi.live` into the Telegram progress line: run/compaction/approval/retry state plus the **tail of the running tool's retained output** (last 8 lines, 160 chars each, `droppedLines` summarised as `(+N earlier lines)`).
