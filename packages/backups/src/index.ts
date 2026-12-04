@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  constants,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -24,6 +26,22 @@ export interface BackupEntry {
   integrity?: SqliteIntegrityResult;
 }
 
+const VALID_STAMP_RE = /^[a-zA-Z0-9_-]+$/;
+
+function resolveStamp(stamp?: string): string {
+  const value = stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
+  if (!VALID_STAMP_RE.test(value)) {
+    throw new Error(`Invalid backup stamp "${value}": must match ${VALID_STAMP_RE.source}.`);
+  }
+  return value;
+}
+
+function validateNameSuffix(nameSuffix: string): void {
+  if (nameSuffix.includes("/") || nameSuffix.includes("\\") || nameSuffix.includes("..")) {
+    throw new Error(`Invalid backup nameSuffix "${nameSuffix}".`);
+  }
+}
+
 /**
  * Create an online SQLite snapshot using VACUUM INTO, which safely produces a
  * self-contained, defragmented copy even while WAL writers are active.
@@ -38,16 +56,17 @@ export function createSqliteBackup(
     /**
      * Appended to the produced filename so a caller can copy under a temporary name and rename into
      * place once the whole set exists (#116). Defaults to none: `listBackups()`/`stampOf()` only see
-     * names that end in `.sqlite`, so a `.tmp-<pid>` copy is invisible to every reader.
+     * names that end in `.sqlite`, so a `.tmp-<pid>-<uuid>` copy is invisible to every reader.
      */
     nameSuffix?: string;
   } = {},
 ): BackupEntry {
+  const stamp = resolveStamp(options.stamp);
+  if (options.nameSuffix !== undefined) validateNameSuffix(options.nameSuffix);
   if (!existsSync(sourceDbPath)) {
     throw new Error(`Source database does not exist: ${sourceDbPath}`);
   }
   mkdirSync(backupsDir, { recursive: true });
-  const stamp = options.stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
   const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "") || "agent";
   const filename = `${safePrefix}-${stamp}.sqlite${options.nameSuffix ?? ""}`;
   const targetPath = join(backupsDir, filename);
@@ -205,14 +224,15 @@ export function createBackupSet(
     verify?: (dbPath: string) => SqliteIntegrityResult;
   } = {},
 ): BackupSet {
+  const stamp = resolveStamp(options.stamp);
   mkdirSync(backupsDir, { recursive: true });
-  const stamp = options.stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
   const manifestPath = join(backupsDir, `backup-${stamp}.json`);
-  // Members are copied under `<name>.tmp-<pid>` and renamed into place only after every member
-  // exists (#116). A worker killed mid-copy — container stop, OOM, SIGKILL on restart — then leaves
-  // `.tmp-*` files, which `stampOf()` ignores, instead of final-named members with no manifest that
-  // used to read as a healthy set. A stamp only counts once its manifest exists (`listBackupSets()`).
-  const suffix = `.tmp-${String(process.pid)}`;
+  // Members are copied under `<name>.tmp-<pid>-<uuid>` and renamed into place only after every
+  // member exists (#116, #241). A worker killed mid-copy — container stop, OOM, SIGKILL on restart
+  // — then leaves `.tmp-*` files, which `stampOf()` ignores, instead of final-named members with no
+  // manifest that used to read as a healthy set. `randomUUID()` isolates concurrent workers sharing
+  // `process.pid`. A stamp only counts once its manifest exists (`listBackupSets()`).
+  const suffix = `.tmp-${String(process.pid)}-${randomUUID()}`;
   sweepStaleTempFiles(backupsDir);
 
   interface Member {
@@ -250,7 +270,7 @@ export function createBackupSet(
       const safeLabel = source.label.replace(/[^a-zA-Z0-9_-]/g, "") || "file";
       const name = `${safeLabel}-${stamp}${source.path.endsWith(".json") ? ".json" : ""}`;
       const tempPath = join(backupsDir, `${name}${suffix}`);
-      copyFileSync(source.path, tempPath);
+      copyFileSync(source.path, tempPath, constants.COPYFILE_EXCL);
       members.push({
         label: source.label,
         name,
@@ -292,7 +312,7 @@ export function createBackupSet(
     writeFileSync(
       tempManifestPath,
       `${JSON.stringify({ stamp, createdAt: new Date().toISOString(), files: manifestFiles }, null, 2)}\n`,
-      "utf8",
+      { encoding: "utf8", flag: "wx" },
     );
     renameSync(tempManifestPath, manifestPath);
 
@@ -337,6 +357,7 @@ export async function createBackupSetAsync(
   backupsDir: string,
   options: { stamp?: string; retainCount?: number } = {},
 ): Promise<BackupSetRun> {
+  if (options.stamp !== undefined) resolveStamp(options.stamp);
   const worker = new Worker(new URL("./worker.ts", import.meta.url), {
     workerData: {
       sources: sources.map((source) => ({ ...source })),
@@ -436,9 +457,9 @@ export function pruneBackupSets(backupsDir: string, retainCount: number): string
 const STALE_TEMP_MS = 60 * 60 * 1000;
 
 /**
- * Delete leftovers of interrupted writes: `<name>.tmp-<pid>` copies and member files of a stamp that
- * never got a manifest. Neither is visible to `listBackupSets()`, so without this they would
- * accumulate forever (#116).
+ * Delete leftovers of interrupted writes: `<name>.tmp-<pid>-<uuid>` copies and member files of a
+ * stamp that never got a manifest. Neither is visible to `listBackupSets()`, so without this they
+ * would accumulate forever (#116).
  */
 function sweepStaleTempFiles(backupsDir: string, now = Date.now()): string[] {
   let names: string[];
