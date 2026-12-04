@@ -161,12 +161,15 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
 
       afterRun: async (task, runtime, context) => {
         try {
-          // A steer admitted just before the run ended can start a follow-up in the same worker.
-          // Include that ordinary work in the staging lease lifetime as well.
-          const worker = await runtime.conversation(runtime.conversationId, context);
-          await worker?.waitForIdle(context);
+          const taskId = String(runtime.taskId);
           const current = (await runtime.snapshot(SessionsDoc, context))?.sessions[task.input.key];
           const conversationId = current?.conversationId ?? runtime.conversationId;
+          // A steer admitted just before the run ended can start a follow-up in the same worker.
+          // Include that ordinary work in the staging lease lifetime as well.
+          if (current?.taskId === taskId && isActive(current.state)) {
+            const worker = await runtime.conversation(conversationId, context);
+            await worker?.waitForIdle(context);
+          }
           const settledState = await runtime.readSignal(
             SubmissionSettled,
             task.state.checkpoint.key,
@@ -200,7 +203,6 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
           const usageState = await runtime.snapshot(UsageDoc, conversationId, context);
           const totals = usageTotals(usageState as Parameters<typeof usageTotals>[0]);
           const main = await runtime.conversation(ROOT_CONVERSATION_ID, context);
-          const taskId = String(runtime.taskId);
           let settledKey: string | undefined;
           await runtime.commit(async (tx) => {
             const sessions = await tx.doc(SessionsDoc);
@@ -278,6 +280,9 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
               // these two commits), so the report is admitted once, by its own id: a settle that got
               // as far as writing the normal report never reaches here with a fresh row anyway.
               if (reports.reports[reportId] !== undefined) return;
+              const sessions = await tx.doc(SessionsDoc);
+              const record = sessions.sessions[task.input.key];
+              if (record?.taskId !== taskId || !isActive(record.state)) return;
               const now = runtime.now();
               await admitReport(
                 tx,
@@ -301,10 +306,12 @@ export function createSubagentTask(deps: SubagentTaskDeps) {
             .commit(async (tx) => {
               const sessions = await tx.doc(SessionsDoc);
               const record = sessions.sessions[task.input.key];
-              if (record === undefined) return;
+              if (record?.taskId !== taskId || !isActive(record.state)) return;
               const lease = await tx.doc(SessionLeaseDoc);
               record.turns += 1;
               record.state = "failed";
+              record.continuable = false;
+              normalizeSessionPhase(record);
               record.lastError = `Settle failed: ${message}`.slice(0, 400);
               record.lastSummary = record.lastError;
               record.updatedAt = runtime.now();
