@@ -363,8 +363,10 @@ Three durability details came out of the same issue: `integrity_check` runs **on
 set builder reuses the result `createSqliteBackup()` already computed instead of verifying the file a
 second time), a set that fails halfway deletes the members it had already written and its manifest
 (they were otherwise invisible to `listBackupSets()` and therefore never pruned), and the manifest is
-written to `backup-<stamp>.json.tmp-<pid>` then renamed, so a reader never sees a truncated manifest
-for a set whose files exist. `stampOf()` also accepts hyphenated labels now (`pre-pr49-…`), which
+written exclusively (`wx`) to `backup-<stamp>.json.tmp-<pid>-<uuid>` then renamed (while `stamp` is
+validated against `/^[a-zA-Z0-9_-]+$/` before path construction), so a reader never sees a truncated
+manifest for a set whose files exist and concurrent workers sharing a PID never collide (#241).
+`stampOf()` also accepts hyphenated labels now (`pre-pr49-…`), which
 `createSqliteBackup()`'s own sanitizer had been producing all along; before that, such a set could
 neither be listed nor pruned.
 

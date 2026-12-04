@@ -8,6 +8,7 @@ import {
   checkSqliteIntegrity,
   createBackupSet,
   createBackupSetAsync,
+  createSqliteBackup,
   type BackupSource,
   listBackupSets,
   pruneBackupSets,
@@ -305,11 +306,19 @@ describe("backup sets (#57)", () => {
           return { ok: true, messages: ["ok"] };
         },
       });
-      assert.deepEqual(seen, [
-        `agent-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
-        `memory-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
-        `telegram-2026-12-01T21-00-00-000Z.sqlite.tmp-${String(process.pid)}`,
-      ]);
+      const tempRe = new RegExp(
+        `^(agent|memory|telegram)-2026-12-01T21-00-00-000Z\\.sqlite(\\.tmp-${String(process.pid)}-[0-9a-f-]{36})$`,
+      );
+      const suffixes = new Set<string>();
+      const prefixes: string[] = [];
+      for (const name of seen) {
+        const match = tempRe.exec(name);
+        assert.ok(match !== null, `expected per-run temp filename, got: ${name}`);
+        prefixes.push(match[1] ?? "");
+        suffixes.add(match[2] ?? "");
+      }
+      assert.deepEqual(prefixes, ["agent", "memory", "telegram"]);
+      assert.equal(suffixes.size, 1, "every member in one set shares one temp suffix");
       assert.deepEqual(
         readdirSync(f.backupsDir).filter((name) => name.includes(".tmp-")),
         [],
@@ -348,6 +357,81 @@ describe("backup sets (#57)", () => {
         listBackupSets(f.backupsDir).map((set) => set.stamp),
         ["2026-12-01T18-00-00-000Z"],
       );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #241: unsanitized options.stamp allowed path traversal out of backupsDir and SQL injection in VACUUM INTO.
+  it("rejects stamps containing path traversal or invalid characters", async () => {
+    const f = fixture();
+    try {
+      const agentDb = join(f.dir, "agent.sqlite");
+      const badStamps = [
+        "../evil",
+        "../../escape",
+        "a/b",
+        "a\\b",
+        "..\\evil",
+        "foo..bar",
+        "2026-12-01T15:00:00Z",
+        "foo'bar",
+        "foo bar",
+        "",
+      ];
+      for (const stamp of badStamps) {
+        assert.throws(
+          () => createSqliteBackup(agentDb, f.backupsDir, "agent", { stamp }),
+          /Invalid backup stamp/,
+          `createSqliteBackup must reject stamp ${JSON.stringify(stamp)}`,
+        );
+        assert.throws(
+          () => createBackupSet(f.sources, f.backupsDir, { stamp }),
+          /Invalid backup stamp/,
+          `createBackupSet must reject stamp ${JSON.stringify(stamp)}`,
+        );
+        await assert.rejects(
+          () => createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
+          /Invalid backup stamp/,
+          `createBackupSetAsync must reject stamp ${JSON.stringify(stamp)}`,
+        );
+      }
+      assert.equal(existsSync(f.backupsDir), false, "rejected stamps must not create backupsDir");
+      assert.equal(existsSync(join(f.dir, "agent-..")), false);
+      assert.equal(existsSync(join(f.dir, "evil.sqlite")), false);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  // #241: concurrent worker threads share process.pid, so per-run randomUUID() suffixes keep temp
+  // files isolated even when multiple workers snapshot under the same stamp at once.
+  it("isolates temp files across concurrent backup workers with the same stamp", async () => {
+    const f = fixture();
+    try {
+      const stamp = "2026-12-04T12-00-00-000Z";
+      const runs = await Promise.all([
+        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
+        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
+        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
+        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
+      ]);
+      for (const run of runs) {
+        assert.equal(run.mode, "worker");
+        assert.equal(run.set.stamp, stamp);
+        assert.equal(run.set.files.length, 4);
+      }
+      assert.deepEqual(
+        readdirSync(f.backupsDir).filter((name) => name.includes(".tmp-")),
+        [],
+        "no temp files should remain after concurrent worker runs finish",
+      );
+      const sets = listBackupSets(f.backupsDir);
+      assert.equal(sets.length, 1);
+      assert.equal(sets[0]?.files.length, 4);
+      for (const file of sets[0]?.files.filter((entry) => entry.name.endsWith(".sqlite")) ?? []) {
+        assert.equal(checkSqliteIntegrity(file.path).ok, true, `${file.name} should be valid`);
+      }
     } finally {
       f.cleanup();
     }
