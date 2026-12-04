@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { pipeline } from "node:stream";
 import {
   CONTROL_UI_SOCKET_NAME,
+  collectBoundedBytes,
   isControlUiRequestId,
   isControlUiSessionKey,
   normalizeControlUiTranscriptRequest,
@@ -84,6 +85,11 @@ function resolveMutationPath(path: string): string | undefined {
     : undefined;
 }
 
+function declaredContentLength(header: string | string[] | undefined): number | undefined {
+  if (header === undefined) return 0;
+  return typeof header === "string" && /^\d+$/.test(header) ? Number(header) : undefined;
+}
+
 export function createAgentControlProxy(
   dataDir: string,
   maxSseClients: number,
@@ -152,53 +158,61 @@ export function createAgentControlProxy(
       return false;
     }
     const inner = rawPath.startsWith(PREFIX + "/") ? rawPath.slice(PREFIX.length) : undefined;
-    const method = req.method === "POST" ? "POST" : "GET";
-    let path: string | undefined;
-    if (inner !== undefined) {
-      path =
-        method === "POST" ? resolveMutationPath(inner) : resolveAgentPath(inner, url.searchParams);
-    }
-    if (path === undefined) {
+    const getPath = inner !== undefined ? resolveAgentPath(inner, url.searchParams) : undefined;
+    const postPath = inner !== undefined ? resolveMutationPath(inner) : undefined;
+    if (getPath === undefined && postPath === undefined) {
       sendJson(res, 404, { error: "Not found" });
       return true;
     }
-    if (req.method !== "GET" && req.method !== "POST") {
-      res.setHeader("allow", "GET, POST");
+    const allow = [
+      ...(getPath !== undefined ? ["GET"] : []),
+      ...(postPath !== undefined ? ["POST"] : []),
+    ].join(", ");
+    if (
+      !(req.method === "GET" && getPath !== undefined) &&
+      !(req.method === "POST" && postPath !== undefined)
+    ) {
+      res.setHeader("allow", allow);
       sendJson(res, 405, { error: "Method not allowed" });
       return true;
     }
-    if (method === "GET") {
-      if (Number(req.headers["content-length"] ?? 0) > 0 || req.headers["transfer-encoding"]) {
+    const contentLength = declaredContentLength(req.headers["content-length"]);
+    if (contentLength === undefined) {
+      res.setHeader("connection", "close");
+      sendJson(res, 400, { error: "Invalid content length" });
+      return true;
+    }
+    if (req.method === "GET") {
+      if (contentLength > 0 || req.headers["transfer-encoding"] !== undefined) {
         sendJson(res, 400, { error: "Request body is not supported" });
         return true;
       }
-      forward(res, path, "GET");
+      forward(res, getPath!, "GET");
       return true;
     }
-    if (Number(req.headers["content-length"] ?? 0) > BODY_LIMIT) {
+    if (contentLength > BODY_LIMIT) {
       res.setHeader("connection", "close");
       sendJson(res, 413, { error: "Request body too large" });
       return true;
     }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let tooLarge = false;
-    req.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > BODY_LIMIT) tooLarge = true;
-      else chunks.push(chunk);
-    });
-    req.on("end", () => {
-      if (tooLarge) {
-        res.setHeader("connection", "close");
-        sendJson(res, 413, { error: "Request body too large" });
-        return;
+    const targetPath = postPath!;
+    void (async () => {
+      try {
+        const bytes = await collectBoundedBytes(req, BODY_LIMIT);
+        if (res.headersSent || res.destroyed || res.writableEnded) return;
+        if (bytes === undefined) {
+          res.setHeader("connection", "close");
+          sendJson(res, 413, { error: "Request body too large" });
+          return;
+        }
+        forward(res, targetPath, "POST", bytes);
+      } catch {
+        if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+          res.setHeader("connection", "close");
+          sendJson(res, 400, { error: "Request body could not be read" });
+        }
       }
-      forward(res, path, "POST", Buffer.concat(chunks));
-    });
-    req.on("error", () => {
-      if (!res.headersSent) sendJson(res, 400, { error: "Request body could not be read" });
-    });
+    })();
     return true;
   }
 

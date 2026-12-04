@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { describe, it } from "node:test";
+import { createAgentControlProxy } from "../src/agent-control-proxy.ts";
 import {
   closeSocketServer,
   controlProxyFixture,
@@ -38,7 +40,10 @@ describe("Watchdog control UI proxy", () => {
       (await fetch(base + "/sessions/agent:main:main/transcript", { headers })).status,
       404,
     );
-    assert.equal((await fetch(base + "/sessions", { headers, method: "PUT" })).status, 405);
+    const putSessions = await fetch(base + "/sessions", { headers, method: "PUT" });
+    assert.equal(putSessions.status, 405);
+    assert.equal(putSessions.headers.get("allow"), "GET, POST");
+    await putSessions.text();
     assert.deepEqual(requests, []);
 
     const allowed = await fetch(
@@ -122,6 +127,7 @@ describe("Watchdog control UI proxy", () => {
       body: "x".repeat(70 * 1024),
     });
     assert.equal(tooLarge.status, 413);
+    assert.equal(tooLarge.headers.get("connection"), "close");
     await tooLarge.text();
 
     assert.deepEqual(
@@ -136,6 +142,141 @@ describe("Watchdog control UI proxy", () => {
       ],
     );
     assert.deepEqual(JSON.parse(seen[0]!.body), { title: "Web planning" });
+  });
+
+  it("returns 405 for unsupported methods on known GET-only and POST-only routes", async (t) => {
+    const { dashboard } = controlProxyFixture(t);
+    const { host, port } = await dashboard.start();
+    const base = `http://${host}:${port}/api/control/v1`;
+    const headers = {
+      authorization: "Bearer control-test-token",
+      "content-type": "application/json",
+    };
+
+    for (const [path, method, expectedAllow] of [
+      ["/sessions/agent%3Amain%3Amain/prompt", "PUT", "POST"],
+      ["/sessions/agent%3Amain%3Amain/prompt", "DELETE", "POST"],
+      ["/sessions/agent%3Amain%3Amain/prompt", "GET", "POST"],
+      ["/sessions/agent%3Amain%3Amain/actions/steer", "PUT", "POST"],
+      ["/approvals/req-1", "DELETE", "POST"],
+      ["/capabilities", "POST", "GET"],
+      ["/capabilities", "PUT", "GET"],
+      ["/sessions/agent%3Amain%3Amain/transcript", "POST", "GET"],
+    ] as const) {
+      const res = await fetch(base + path, { method, headers });
+      assert.equal(res.status, 405, `${method} ${path}`);
+      assert.equal(res.headers.get("allow"), expectedAllow, `${method} ${path} Allow`);
+      await res.text();
+    }
+
+    const unknownPut = await fetch(base + "/private", { method: "PUT", headers });
+    assert.equal(unknownPut.status, 404);
+    await unknownPut.text();
+  });
+
+  it("rejects malformed content-length headers with 400 on GET and POST", () => {
+    const proxy = createAgentControlProxy("/tmp/unused-data-dir", 1, (res, status, body) => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(body));
+    });
+
+    const invoke = (method: string, path: string, headers: Record<string, string>) => {
+      let statusCode = 0;
+      let payload = "";
+      const responseHeaders = new Map<string, string>();
+      const req = Object.assign(Readable.from([]), {
+        method,
+        url: path,
+        headers,
+      }) as unknown as IncomingMessage;
+      const res = {
+        headersSent: false,
+        destroyed: false,
+        writableEnded: false,
+        setHeader(name: string, value: string) {
+          responseHeaders.set(name.toLowerCase(), value);
+        },
+        writeHead(code: number) {
+          statusCode = code;
+          return res;
+        },
+        end(chunk?: string | Buffer) {
+          if (chunk !== undefined) payload += chunk.toString();
+        },
+      } as unknown as ServerResponse;
+
+      assert.equal(proxy.handle(req, res, new URL(`http://127.0.0.1${path}`)), true);
+      return {
+        statusCode,
+        headers: responseHeaders,
+        body: JSON.parse(payload) as { error: string },
+      };
+    };
+
+    for (const badLength of ["abc", "-1", "", "1.5", "+5", "0x10", " 5", "1e3"]) {
+      for (const [method, path] of [
+        ["GET", "/api/control/v1/sessions"],
+        ["POST", "/api/control/v1/sessions/agent%3Amain%3Amain/prompt"],
+      ] as const) {
+        const result = invoke(method, path, { "content-length": badLength });
+        assert.equal(
+          result.statusCode,
+          400,
+          `${method} content-length=${JSON.stringify(badLength)}`,
+        );
+        assert.equal(result.headers.get("connection"), "close");
+        assert.equal(result.body.error, "Invalid content length");
+      }
+    }
+  });
+
+  it("aborts oversized chunked POST bodies immediately with 413 and Connection: close", async (t) => {
+    const { dashboard } = controlProxyFixture(t);
+    const { host, port } = await dashboard.start();
+    const signal = AbortSignal.timeout(4_000);
+
+    const outcome = await new Promise<{
+      status: number;
+      connection: string | undefined;
+      body: { error: string };
+    }>((resolve, reject) => {
+      const req = request(
+        {
+          host,
+          port,
+          path: "/api/control/v1/sessions",
+          method: "POST",
+          headers: {
+            authorization: "Bearer control-test-token",
+            "content-type": "application/json",
+            "transfer-encoding": "chunked",
+          },
+          signal,
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (chunk: Buffer) => chunks.push(chunk));
+          res.on("end", () => {
+            req.destroy();
+            resolve({
+              status: res.statusCode ?? 0,
+              connection: res.headers.connection,
+              body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as { error: string },
+            });
+          });
+        },
+      );
+      req.on("error", (err) => {
+        // Ignore errors after we intentionally leave the request un-ended until the server replies.
+        if (!signal.aborted) reject(err);
+      });
+      // Send > 64 KiB without calling req.end() so the test proves the proxy aborts before "end".
+      req.write("x".repeat(70 * 1024));
+    });
+
+    assert.equal(outcome.status, 413);
+    assert.equal(outcome.connection, "close");
+    assert.deepEqual(outcome.body, { error: "Request body too large" });
   });
 
   it("ends stale agent streams and accepts a fresh stream after restart", async (t) => {
