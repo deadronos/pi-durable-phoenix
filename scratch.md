@@ -31,8 +31,8 @@ Fix subagent settlement/phase invariants, durable `SessionIo` routing, concurren
 
 Prevent supervisor crashes from unhandled spawn/bind errors, validate `restart.flag`, and tighten Control UI proxy HTTP validation.
 
-- [ ] **#245** — `bug(watchdog)`: attach `child.once("error", ...)` in `spawnSlotChild()` and `startCli()`, add `.catch()` to `dashboard.start()`, and validate `flag.targetSlot` before `executeSwap()`.
-- [ ] **#246** — `bug(watchdog)`: reject malformed `content-length` with `400`, abort oversized `POST` bodies immediately with `413`, return `405` for unsupported methods on POST-only routes, fix `/desktop-foo` prefix match, and sync `docs/agents/dashboard.md`.
+- [x] **#245** — `bug(watchdog)`: attach `child.once("error", ...)` in `spawnSlotChild()` and `startCli()`, add `.catch()` to `dashboard.start()`, and validate `flag.targetSlot` before `executeSwap()`. _(Merged in PR #259)_
+- [x] **#246** — `bug(watchdog)`: reject malformed `content-length` with `400`, abort oversized `POST` bodies immediately with `413`, return `405` for unsupported methods on POST-only routes, fix `/desktop-foo` prefix match, and sync `docs/agents/dashboard.md`. _(Merged in PR #257)_
 
 **Execution note:** Both are watchdog-only and ride the next image rebuild; `#245` (`watchdog.ts`, `opencode-auth-cli.ts`) and `#246` (`agent-control-proxy.ts`, `desktop-proxy.ts`, `docs/agents/dashboard.md`) are disjoint.
 
@@ -42,7 +42,7 @@ Prevent supervisor crashes from unhandled spawn/bind errors, validate `restart.f
 
 Fix secret redaction/clamping on approval edits, long `/compact` replies, and infinite 4xx retry loops.
 
-- [ ] **#247** — `bug(telegram)`: wrap `result.summary` with `redactAndClamp` in approval callback `editMessageText`, switch `/compact` to `sendChunked`, and guard empty payloads / stop retrying permanent Telegram 4xx (`400`/`403`) errors in `drain()`.
+- [x] **#247** — `bug(telegram)`: wrap `result.summary` with `redactAndClamp` in approval callback `editMessageText`, switch `/compact` to `sendChunked`, and guard empty payloads / stop retrying permanent Telegram 4xx (`400`/`403`) errors in `drain()`. _(Merged in PR #258)_
 
 **Execution note:** Self-contained in `packages/channel-telegram` and deploys by swap.
 
@@ -52,7 +52,7 @@ Fix secret redaction/clamping on approval edits, long `/compact` replies, and in
 
 Clean up low-severity edge cases, macOS test portability, and leftover refactor artifacts.
 
-- [ ] **#248** — `bug(core,memory)`: hash serialized payload directly in `writeRebuildRequest()`, guard `process.loadEnvFile` with `env === process.env`, include `stat.size` in `PersonaManager` cache, and `mkdirSync` parent dir in `MemoryManager.writeNote()`.
-- [ ] **#249** — `chore(repo)`: `realpathSync` temp paths in `packages/agent/test/worktrees.test.ts` (fixes macOS `/var` → `/private/var` failures), delete unused `packages/core/src/backups.ts` shim, and remove duplicate `oxfmt`/`oxlint` devDependencies from `packages/agent/package.json`.
+- [x] **#248** — `bug(core,memory)`: hash serialized payload directly in `writeRebuildRequest()`, guard `process.loadEnvFile` with `env === process.env`, include `stat.size` in `PersonaManager` cache, and `mkdirSync` parent dir in `MemoryManager.writeNote()`. _(Merged in PR #256)_
+- [x] **#249** — `chore(repo)`: `realpathSync` temp paths in `packages/agent/test/worktrees.test.ts` (fixes macOS `/var` → `/private/var` failures), delete unused `packages/core/src/backups.ts` shim, and remove duplicate `oxfmt`/`oxlint` devDependencies from `packages/agent/package.json`. _(Merged in PR #255)_
 
 **Execution note:** `#248` and `#249` are small and can run in parallel or be combined.
