@@ -1,72 +1,58 @@
 # Next Recommended Issue Batches
 
-Prioritized execution batches for the review issues tracked under umbrellas #111, #115, #119, and #124. Batches are ordered by security/stability risk and to minimize merge conflicts (bugfixes and perf before structural refactors).
+Prioritized execution phases for the comprehensive review issues (#240–#249). Batches are ordered by security impact and operational risk, and grouped to minimize merge conflicts.
 
 ---
 
-## Batch 1 — P0 Security & Crash-Proofing (Umbrella #111)
+## Phase 1 — Security & Input Hardening
 
-Eliminate external attack surfaces, Watchdog supervisor crashes, secret leaks, and Tailscale deploy regressions first.
+Eliminate untrusted-content fence bypass, browser CLI flag injection, backup path traversal, and concurrent backup worker temp-file collisions.
 
-- [x] **#107** — `security(watchdog)`: enforce auth/origin/host on WebSocket upgrade, add HTTP security headers, guard `handleRequest`/stream errors, fix `desktop-proxy.ts` backpressure & 502-after-101.
-- [x] **#108** — `security(desktop)`: add `--` delimiter & keysym allowlist to `xdotool`, `mkdirSync(stateDir)` before spawning daemons, redact typed text in action log, add runner timeouts.
-- [x] **#109** — `security(redaction)`: scrub sensitive keys in `/config` (including ≤7-char VNC/MCP secrets), fix `redact.ts` occurrence/ordering/masking bugs, redact error logs.
-- [x] **#110** — `bug(deploy)`: preserve Docker Compose overlays (`COMPOSE_FILE`) in `host-deploy-broker.ts`, add PID stale-lock recovery & request byte cap, fix Tailscale/Dockerfile comments.
+- [ ] **#240** — `security(core)`: remove `isMarkedUntrusted` short-circuit in `markUntrusted()` (or gate on explicit provenance) and add `--` before browser URL in `buildBrowserArgs()`.
+- [ ] **#241** — `security(backups)`: validate `options.stamp` against `/^[a-zA-Z0-9_-]+$/`, add `randomUUID()` to temp suffixes, and write temp manifests with `{ flag: "wx" }`.
 
-**Execution note:** `#107`, `#108`, and `#110` touch disjoint packages and can be worked in parallel; `#109` is small and can run alongside.
-
-**Status: ✅ done** — one PR (#125, merge `5be368b`), reviewed by an independent read-only reviewer, which found a P1 _inside_ the fix (stale-lock recovery could hand the deploy lock to two processes; reproduced 26/40, regression test fails on the pre-fix code). Live in the image from gen 40.
+**Execution note:** `#240` (`packages/core`) and `#241` (`packages/backups`) are completely disjoint and can run in parallel.
 
 ---
 
-## Batch 2 — P0/P1 Agent Runtime & Authorization Correctness (Umbrella #115)
+## Phase 2 — Agent Session Correctness & Concurrency
 
-Fix durable task idempotency, state-loss bugs, concurrency races, and role/path boundaries.
+Fix subagent settlement/phase invariants, durable `SessionIo` routing, concurrency caps, prune races, and plugin reload serialization.
 
-- [x] **#113** — `bug(agent)`: fix `flushToolUsage` lifetime counter wipe, scope `LoopGuard` per `conversationId`, fix `showThinking: "final"` (`answer?.model?.[0]`), detach `handlePostBootNotices()` from fatal boot exit.
-- [x] **#112** — `bug(agent)`: fix `control-ui-chat-task.ts` stuck `admit` & post-commit mirror loss, wire `hotZone.reload()`/`configure()`/`withOriginMarker()` for browser prompts, scope `live.approvals` per conversation.
-- [x] **#114** — `security(roles)`: stop misclassifying browser chats/cron as subagents, add `realpathSync()` to `isWithinDir()`, gate `mcp__*`/plugin/hot tools to `owner`, fix subagent `maxTurns`/`spawnWarm`/`steer`.
+- [ ] **#242** — `bug(agent)`: read `current.conversationId` before waiting in `afterRun` (don't wait on `ROOT_CONVERSATION_ID`), and guard settle-failure catch commit with task ownership + `isActive` + `normalizeSessionPhase`.
+- [ ] **#243** — `bug(agent)`: forward `(input, io)` in `createSessionsProxy` for `sendMessage`/`readInbox` and pass `io` to `sessionKeyForConversation`.
+- [ ] **#244** — `bug(agent)`: enforce `maxConcurrent` in `spawnWarmImpl`, re-check `!isActive(record.state)` inside `pruneSessionsImpl`'s commit, and serialize `PluginManager.reload()`.
 
-**Execution note:** Land `#113` before `#112` (both touch `packages/agent/src/runtime.ts`); `#114` can run in parallel.
-
-**Status: ✅ done** — deployed on slot blue gen 42 (PR #134, merge `85cf650`). #112 shipped (#127, merge `7d0bd1a`); its review round found three P2s, including a role that was re-read inside the task and defaulted to `owner` for a guest's browser turn. #113 and #114 are implemented in PR #134, one commit per finding, each with a test that fails on the pre-fix code. Two findings were already fixed and are reported rather than re-fixed: subagent `steer` on a finished session (#130) and `spawnWarm`'s `turns`/`inFlightTools`/`nudges` reset (#130).
+**Execution note:** `#242`, `#243`, and `#244` touch mostly separate files under `packages/agent/src/sessions/` and `packages/agent/src/plugins.ts` and can be landed in one PR or sequentially.
 
 ---
 
-## Batch 3 — P1 Operator UX & Usability (Umbrella #124)
+## Phase 3 — Watchdog & Control Proxy Resilience
 
-Fix broken user-facing controls and command drift before refactoring the UI and Telegram modules.
+Prevent supervisor crashes from unhandled spawn/bind errors, validate `restart.flag`, and tighten Control UI proxy HTTP validation.
 
-- [x] **#120** — `bug(ui)`: fix Chat `<details>` tool output, independent desktop region collapse, per-session draft restoration, `<dialog>` new chat, bootstrap auto-retry, hide unwired Settings/placeholder rails, fix mobile 1-col nav & a11y.
-- [x] **#121** — `bug(telegram)`: fix broken `/rebuild` menu command, reconcile `/start`/`/status`/`/help`/`README.md`, add unknown-command & error replies, fix raw Markdown, surface suppressed `deploy-report.ts` warnings.
+- [ ] **#245** — `bug(watchdog)`: attach `child.once("error", ...)` in `spawnSlotChild()` and `startCli()`, add `.catch()` to `dashboard.start()`, and validate `flag.targetSlot` before `executeSwap()`.
+- [ ] **#246** — `bug(watchdog)`: reject malformed `content-length` with `400`, abort oversized `POST` bodies immediately with `413`, return `405` for unsupported methods on POST-only routes, fix `/desktop-foo` prefix match, and sync `docs/agents/dashboard.md`.
 
-**Execution note:** `#120` (`packages/watchdog`) and `#121` (`packages/channel-telegram` + `packages/core`) are completely disjoint and can run in parallel.
-
-**Status: ✅ merged** — PR #137, merge `b57b8c0`. `#121` deploys by swap; `#120` is watchdog code and needs the next image rebuild. The first session on this batch died at its turn limit mid-`#120`; a second session inherited the branch, audited it item by item, finished `#121`, and the review round (a third session, which also died at its limit — findings salvaged from the durable store) closed four holes: the false "README derives from the table" claim, an infinite 30 s bootstrap retry on a rejected token, auto-scroll yanking the reader mid-stream, and inline error paths bypassing redaction.
+**Execution note:** Both are watchdog-only and ride the next image rebuild; `#245` (`watchdog.ts`, `opencode-auth-cli.ts`) and `#246` (`agent-control-proxy.ts`, `desktop-proxy.ts`, `docs/agents/dashboard.md`) are disjoint.
 
 ---
 
-## Batch 4 — P1 Performance & Resource Bounds (Umbrella #119)
+## Phase 4 — Telegram Channel Reliability & Redaction
 
-Remove event-loop stalls, SQLite contention, memory/ESM leaks, and UI log thrashing.
+Fix secret redaction/clamping on approval edits, long `/compact` replies, and infinite 4xx retry loops.
 
-- [x] **#116** — `perf(storage)`: offload SQLite backups off main thread, remove duplicate `integrity_check`, fix hyphenated `stampOf()` & partial-set cleanup, add WAL/`busy_timeout`/statement caching to `memory.ts` & `delivery.ts`.
-- [x] **#117** — `perf(agent)`: key `SkillManager`/`PluginManager` ESM imports by `mtimeMs`, reject impossible cron dates (`0 0 31 2 *`), parallelize preflight/MCP/git-diff, hoist regexes & serialize `ApprovalManager.reconcile()`.
-- [x] **#118** — `perf(watchdog)`: batch SSE log appends with `requestAnimationFrame`, replace `JSON.stringify` diffing in Sessions, cache `lastCrashLog`, tail-read audit log, fix $O(N^2)$ WebSocket framing & add gzip/ETag.
+- [ ] **#247** — `bug(telegram)`: wrap `result.summary` with `redactAndClamp` in approval callback `editMessageText`, switch `/compact` to `sendChunked`, and guard empty payloads / stop retrying permanent Telegram 4xx (`400`/`403`) errors in `drain()`.
 
-**Execution note:** `#116`, `#117`, and `#118` are largely disjoint and can run in parallel once Batch 3 lands.
-
-**Status: #116 and #117 ✅ merged** — PR #138, merge `216ce40`, 495 tests. `#118` is deliberately excluded: it is watchdog code and rides the next image rebuild. The review round found no P0 but two P1s worth the round: a backup set was not atomic and the manifest was never read, so a worker killed mid-copy left members that **counted for retention and reported as healthy** (now temp-named and renamed only when complete, and a stamp without a manifest is not listed or retained); and the "4× faster memory search" measured a cold-reindex baseline the pre-fix code never ran — the real win is ~15 µs of a ~425 µs call (~4 %), which the PR now says instead.
+**Execution note:** Self-contained in `packages/channel-telegram` and deploys by swap.
 
 ---
 
-## Batch 5 — P2 Structural Modularity & CI/Docs Hardening (Umbrella #124)
+## Phase 5 — Core/Storage Edge Cases, Test Portability & Repo Hygiene
 
-Lock in stricter tooling/docs checks and pay down structural debt once active bugfixes have landed.
+Clean up low-severity edge cases, macOS test portability, and leftover refactor artifacts.
 
-- [~] **#123** — `chore(ci,docs)` _(in progress)_: enable `oxlint --deny-warnings`, extend `tsconfig.base.json` in `packages/agent`, add `shellcheck` to CI, harden `writeJsonAtomic` (`randomUUID` + `wx`), tighten `phoenix-config.ts`, consolidate `docs/agents/learnings/`.
-- [~] **#122** — `refactor(modularity)` _(criteria 1/2/4 done in #148; god-file splits open)_: extract Watchdog Control UI JS/CSS into typechecked/linted assets, deduplicate Chat/Sessions control client, split `runtime.ts`, `telegram.ts`, `sessions.ts`, and `tools/lifecycle.ts`.
+- [ ] **#248** — `bug(core,memory)`: hash serialized payload directly in `writeRebuildRequest()`, guard `process.loadEnvFile` with `env === process.env`, include `stat.size` in `PersonaManager` cache, and `mkdirSync` parent dir in `MemoryManager.writeNote()`.
+- [ ] **#249** — `chore(repo)`: `realpathSync` temp paths in `packages/agent/test/worktrees.test.ts` (fixes macOS `/var` → `/private/var` failures), delete unused `packages/core/src/backups.ts` shim, and remove duplicate `oxfmt`/`oxlint` devDependencies from `packages/agent/package.json`.
 
-**Execution note:** Land `#123` first so strict lint/TS checks protect the `#122` refactor.
-
-**Status:** `#123` ✅ merged — PR #146, merge `53b5dcf`, 587 tests, `pnpm check` now **0 warnings / 0 errors** and `learnings/` consolidated 14 → 0. The review round's P2s were fixed rather than deferred, including the one that mattered: the dashboard's config PUT accepted values the agent's schema rejects, so the editor could store a file the agent then discarded **wholesale**. `#122` is being sliced: Control UI assets first (watchdog-only), then the god-file splits (one file per PR, not one PR).
+**Execution note:** `#248` and `#249` are small and can run in parallel or be combined.
