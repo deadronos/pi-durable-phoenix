@@ -63,12 +63,6 @@ importers:
       '@types/node':
         specifier: ^26.6.11
         version: 26.6.11
-      oxfmt:
-        specifier: ^0.80.0
-        version: 0.80.0
-      oxlint:
-        specifier: ^1.95.0
-        version: 1.95.0
       typescript:
         specifier: ^7.0.2
         version: 7.0.2
