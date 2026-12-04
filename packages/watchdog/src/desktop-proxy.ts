@@ -86,7 +86,9 @@ export function handleDesktopStatic(
   url: URL,
   sendJson: (res: ServerResponse, status: number, body: { error: string }) => void,
 ): boolean {
-  if (!url.pathname.startsWith(DESKTOP_PREFIX)) return false;
+  if (url.pathname !== DESKTOP_PREFIX && !url.pathname.startsWith(`${DESKTOP_PREFIX}/`)) {
+    return false;
+  }
   if (url.pathname === WEBSOCKET_PATH) {
     // A plain GET here means the client did not upgrade; say so instead of a confusing 404.
     sendJson(res, 426, { error: "Upgrade required" });

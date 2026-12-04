@@ -233,7 +233,7 @@ desktop that only Screen Sharing could reach before.
   would have needed it.
 - **The proxy is reachability, not authentication.** The dashboard may have no token, so the RFB
   password stays the gate — which is exactly why `:3030` must stay loopback/tailnet-only.
-- **Bounded and narrow.** Only `text/html|js|css|svg|png|woff2` are served, `..` segments are rejected
+- **Bounded and narrow.** Only `.html|.js|.mjs|.css|.svg|.png|.ico|.json|.woff2|.woff|.ttf` are served, `..` segments are rejected
   _after_ decoding (`..%2f` survives WHATWG normalisation), and any upgrade path other than
   `/desktop/websockify` is destroyed. Containment is checked on `realpathSync()` results, not lexical
   paths: a symlink inside the noVNC root can point anywhere.

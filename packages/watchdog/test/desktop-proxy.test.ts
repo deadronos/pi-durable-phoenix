@@ -56,7 +56,15 @@ describe("noVNC static serving (#89)", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("serves vnc.html at /desktop/ and the client assets beside it", () => {
+  it("serves vnc.html at /desktop and /desktop/ and the client assets beside it", () => {
+    const bare = captureResponse();
+    assert.equal(
+      handleDesktopStatic(fakeRequest("/desktop"), bare.res, new URL("http://h/desktop"), sendJson),
+      true,
+    );
+    assert.equal(bare.status(), 200);
+    assert.match(bare.body(), /noVNC/);
+
     const index = captureResponse();
     assert.equal(
       handleDesktopStatic(
@@ -124,17 +132,15 @@ describe("noVNC static serving (#89)", () => {
     assert.equal(captured.status(), 426);
   });
 
-  it("leaves unrelated paths to the dashboard router", () => {
-    const captured = captureResponse();
-    assert.equal(
-      handleDesktopStatic(
-        fakeRequest("/api/status"),
-        captured.res,
-        new URL("http://h/api/status"),
-        sendJson,
-      ),
-      false,
-    );
+  it("leaves unrelated and sibling-prefix paths to the dashboard router", () => {
+    for (const path of ["/api/status", "/desktop-foo", "/desktop-foo/vnc.html"]) {
+      const captured = captureResponse();
+      assert.equal(
+        handleDesktopStatic(fakeRequest(path), captured.res, new URL(`http://h${path}`), sendJson),
+        false,
+        path,
+      );
+    }
   });
 
   it("reports where it expects noVNC", () => {
