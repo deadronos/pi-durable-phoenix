@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readlinkSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -160,7 +161,7 @@ describe("session worktrees (#158)", () => {
     const listed = await listSessionWorktrees({ repoDir: repo, rootDir: worktreesDir });
     assert.deepEqual(
       listed.map((entry) => entry.path).toSorted(),
-      [first.path, second.path].toSorted(),
+      [realpathSync(first.path), realpathSync(second.path)].toSorted(),
     );
   });
 
@@ -191,12 +192,13 @@ describe("session worktrees (#158)", () => {
       slug: "gone",
       rootDir: worktreesDir,
     });
+    const createdRealPath = realpathSync(created.path);
 
     const removal = await removeSessionWorktree({ path: created.path });
     assert.equal(removal.removed, true);
     assert.deepEqual(removal.discarded, []);
     assert.equal(existsSync(created.path), false);
-    assert.equal(git(repo, "worktree", "list", "--porcelain").includes(created.path), false);
+    assert.equal(git(repo, "worktree", "list", "--porcelain").includes(createdRealPath), false);
     assert.deepEqual(
       (await listSessionWorktrees({ repoDir: repo, rootDir: worktreesDir })).map((w) => w.path),
       [],
@@ -253,6 +255,8 @@ describe("session worktrees (#158)", () => {
       slug: "dirty-orphan",
       rootDir: worktreesDir,
     });
+    const orphanRealPath = realpathSync(orphan.path);
+    const dirtyOrphanRealPath = realpathSync(dirtyOrphan.path);
     writeFileSync(join(dirtyOrphan.path, "unpushed.md"), "work that never made it out\n");
 
     const swept = await sweepSessionWorktrees({
@@ -263,10 +267,10 @@ describe("session worktrees (#158)", () => {
 
     assert.equal(existsSync(live.path), true, "a live session's worktree is untouched");
     assert.equal(existsSync(orphan.path), false, "the orphan is reclaimed");
-    assert.deepEqual(swept.removed, [orphan.path]);
+    assert.deepEqual(swept.removed, [orphanRealPath]);
     assert.equal(existsSync(dirtyOrphan.path), true, "work is never discarded by the sweep");
     assert.equal(swept.kept.length, 1);
-    assert.equal(swept.kept[0]?.path, dirtyOrphan.path);
+    assert.equal(swept.kept[0]?.path, dirtyOrphanRealPath);
     assert.match(swept.kept[0]?.reason ?? "", /unpushed\.md/);
 
     // Forcing is possible but explicit: only a caller that has decided to lose the work gets it.
@@ -276,7 +280,7 @@ describe("session worktrees (#158)", () => {
       livePaths: [live.path],
       force: true,
     });
-    assert.deepEqual(forced.removed, [dirtyOrphan.path]);
+    assert.deepEqual(forced.removed, [dirtyOrphanRealPath]);
     assert.equal(existsSync(dirtyOrphan.path), false);
   });
 
