@@ -8,8 +8,8 @@ Prioritized execution phases for the comprehensive review issues (#240–#249). 
 
 Eliminate untrusted-content fence bypass, browser CLI flag injection, backup path traversal, and concurrent backup worker temp-file collisions.
 
-- [ ] **#240** — `security(core)`: remove `isMarkedUntrusted` short-circuit in `markUntrusted()` (or gate on explicit provenance) and add `--` before browser URL in `buildBrowserArgs()`.
-- [ ] **#241** — `security(backups)`: validate `options.stamp` against `/^[a-zA-Z0-9_-]+$/`, add `randomUUID()` to temp suffixes, and write temp manifests with `{ flag: "wx" }`.
+- [x] **#240** — `security(core)`: remove `isMarkedUntrusted` short-circuit in `markUntrusted()` (or gate on explicit provenance) and add `--` before browser URL in `buildBrowserArgs()`. _(Merged in PR #251)_
+- [x] **#241** — `security(backups)`: validate `options.stamp` against `/^[a-zA-Z0-9_-]+$/`, add `randomUUID()` to temp suffixes, and write temp manifests with `{ flag: "wx" }`. _(Merged in PR #250)_
 
 **Execution note:** `#240` (`packages/core`) and `#241` (`packages/backups`) are completely disjoint and can run in parallel.
 
