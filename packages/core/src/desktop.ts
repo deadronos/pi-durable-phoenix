@@ -154,7 +154,24 @@ export function buildX11VncArgs(config: DesktopConfig, passFile: string): string
   ];
 }
 
+/**
+ * Reject flag-shaped, empty, or control-character browser URLs (#240).
+ * Combined with `--` in `buildBrowserArgs`, a URL cannot be parsed as a Chromium CLI option.
+ */
+export function isSafeBrowserUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (trimmed === "" || trimmed.startsWith("-")) return false;
+  for (let i = 0; i < url.length; i++) {
+    const code = url.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
 export function buildBrowserArgs(config: DesktopConfig, url?: string): string[] {
+  if (url !== undefined && !isSafeBrowserUrl(url)) {
+    throw new Error(`Unsafe browser URL: ${JSON.stringify(url.slice(0, 40))}`);
+  }
   const [, width, height] = /^(\d+)x(\d+)x\d+$/.exec(config.geometry) ?? [];
   const args = [
     // Inside a container without CAP_SYS_ADMIN the user-namespace sandbox cannot initialise; the
@@ -172,7 +189,7 @@ export function buildBrowserArgs(config: DesktopConfig, url?: string): string[] 
   if (width !== undefined && height !== undefined) {
     args.push(`--window-size=${width},${height}`);
   }
-  args.push(url ?? "about:blank");
+  args.push("--", url === undefined ? "about:blank" : url.trim());
   return args;
 }
 
