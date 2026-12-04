@@ -442,12 +442,12 @@
     {
       "name": "readInbox",
       "kind": "function",
-      "arity": 1
+      "arity": 2
     },
     {
       "name": "sendMessage",
       "kind": "function",
-      "arity": 1
+      "arity": 2
     },
     {
       "name": "spawn",

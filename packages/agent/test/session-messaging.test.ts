@@ -3,11 +3,23 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import {
+  BACKGROUND_CONTEXT,
+  type Context,
+  createContextKey,
+  withContextValue,
+} from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import {
+  type ConversationId,
+  ROOT_CONVERSATION_ID,
+  type ToolExecutionApi,
+} from "@earendil-works/pi-durable";
 import { MAIN_SESSION_KEY, WORKER_SESSION_KEY, readAuditEvents } from "@pi-phoenix/core";
+import { SessionManager } from "../src/sessions.ts";
 import { SessionMessagesDoc } from "../src/sessions/message-policy.ts";
+import { SessionsDoc } from "../src/sessions/state.ts";
+import { createMessagingTools } from "../src/tools/messaging.ts";
 import {
   hangingRun,
   makeModels,
@@ -430,6 +442,160 @@ describe("Messaging provenance and untrusted fences (#128 review P0, P1)", () =>
           });
           assert.equal(refused.ok, false, `${target} must not be addressable`);
           assert.match(refused.ok === false ? refused.error : "", /not a sibling/);
+        }
+      } finally {
+        await runtime.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("SessionIo forwarding (#243)", () => {
+  it("routes tool-invoked session_send and session_inbox through api.commit and api.snapshot (#243)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-message-session-io-"));
+    try {
+      const config = makeTempConfig(dir);
+      const { faux, models } = makeModels();
+      faux.setResponses([fauxAssistantMessage("worker ready"), fauxAssistantMessage("main acked")]);
+      const runtime = await open(config, models);
+      try {
+        const sender = await runtime.spawnSubagent({ task: "send via tool api" });
+        const settled = await waitFor(async () => {
+          const current = await recordOf(runtime, sender.key);
+          return current?.state === "done" || current?.state === "failed";
+        });
+        assert.ok(settled, "sender must settle");
+        await runtime.harness.waitForIdle(BACKGROUND_CONTEXT);
+
+        const originalCommit = runtime.harness.commit.bind(runtime.harness);
+        const originalSnapshot = runtime.harness.snapshot.bind(runtime.harness);
+        const originalReadAll = SessionManager.prototype.readAll;
+        const directHarnessCommits: Context[] = [];
+        const directHarnessSnapshots: { doc: unknown; context: Context }[] = [];
+        let readAllCalls = 0;
+
+        runtime.harness.commit = ((change, context, options) => {
+          directHarnessCommits.push(context);
+          return originalCommit(change, context, options);
+        }) as typeof runtime.harness.commit;
+        runtime.harness.snapshot = ((...args: Parameters<typeof runtime.harness.snapshot>) => {
+          const context = args[args.length - 1] as Context;
+          directHarnessSnapshots.push({ doc: args[0], context });
+          return originalSnapshot(...args);
+        }) as typeof runtime.harness.snapshot;
+        const readAllStacks: string[] = [];
+        SessionManager.prototype.readAll = async function () {
+          readAllCalls += 1;
+          readAllStacks.push(new Error("readAll").stack ?? "");
+          return originalReadAll.call(this);
+        };
+
+        try {
+          const toolKey = createContextKey<string>("test.session-io");
+          const toolContext = withContextValue(toolKey, "tool-task", BACKGROUND_CONTEXT);
+          const makeToolApi = (conversationId: ConversationId) => {
+            const commits: Context[] = [];
+            const snapshots: { doc: unknown; context: Context }[] = [];
+            const api = {
+              conversationId,
+              commit: ((change, context, options) => {
+                commits.push(context);
+                return originalCommit(change, context, options);
+              }) as ToolExecutionApi["commit"],
+              snapshot: ((...args: Parameters<ToolExecutionApi["snapshot"]>) => {
+                const context = args[args.length - 1] as Context;
+                snapshots.push({ doc: args[0], context });
+                return (originalSnapshot as (...a: unknown[]) => Promise<unknown>)(...args);
+              }) as ToolExecutionApi["snapshot"],
+            } as unknown as ToolExecutionApi;
+            return { api, commits, snapshots };
+          };
+
+          const { sessionSend, sessionInbox } = createMessagingTools(runtime.sessionTools);
+          const senderSpy = makeToolApi(sender.conversationId);
+          const sendResult = await sessionSend.execute(
+            { to: "parent", message: "routed through api", replyWithinMs: 25 },
+            senderSpy.api,
+            toolContext,
+          );
+          assert.notEqual("kind" in sendResult, true);
+          if ("kind" in sendResult) return;
+          assert.notEqual(sendResult.isError, true);
+          assert.match(JSON.stringify(sendResult.output), /Sent /);
+          assert.deepEqual(senderSpy.commits, [toolContext]);
+          assert.ok(
+            senderSpy.snapshots.filter(
+              (entry) => entry.doc === SessionsDoc && entry.context === toolContext,
+            ).length >= 2,
+            "sessionKeyForConversation and readSessions must snapshot SessionsDoc via api.snapshot",
+          );
+          assert.ok(
+            senderSpy.snapshots.some(
+              (entry) => entry.doc === SessionMessagesDoc && entry.context === toolContext,
+            ),
+            "waitForReply must snapshot SessionMessagesDoc via api.snapshot",
+          );
+          assert.equal(
+            readAllCalls,
+            0,
+            `session_send must not fall back to SessionManager.readAll:\n${readAllStacks.join("\n---\n")}`,
+          );
+          assert.deepEqual(
+            directHarnessSnapshots.filter((entry) => entry.doc === SessionMessagesDoc),
+            [],
+            "session_send must not fall back to harness.snapshot for messages",
+          );
+
+          await runtime.harness.waitForIdle(BACKGROUND_CONTEXT);
+          directHarnessCommits.length = 0;
+          directHarnessSnapshots.length = 0;
+          readAllCalls = 0;
+
+          const mainSpy = makeToolApi(ROOT_CONVERSATION_ID);
+          const inboxResult = await sessionInbox.execute({}, mainSpy.api, toolContext);
+          assert.notEqual("kind" in inboxResult, true);
+          if ("kind" in inboxResult) return;
+          assert.notEqual(inboxResult.isError, true);
+          assert.match(JSON.stringify(inboxResult.output), /routed through api/);
+          assert.deepEqual(mainSpy.commits, [toolContext]);
+          assert.ok(
+            mainSpy.snapshots.some(
+              (entry) => entry.doc === SessionsDoc && entry.context === toolContext,
+            ),
+            "readInbox must pass io to sessionKeyForConversation",
+          );
+          assert.ok(
+            mainSpy.snapshots.some(
+              (entry) => entry.doc === SessionMessagesDoc && entry.context === toolContext,
+            ),
+            "readInbox must snapshot SessionMessagesDoc via api.snapshot",
+          );
+          assert.equal(
+            readAllCalls,
+            0,
+            "session_inbox must not fall back to SessionManager.readAll",
+          );
+          assert.deepEqual(
+            directHarnessCommits,
+            [],
+            "session_inbox must not fall back to harness.commit",
+          );
+          assert.deepEqual(
+            directHarnessSnapshots,
+            [],
+            "session_inbox must not fall back to harness.snapshot",
+          );
+
+          const secondRead = await sessionInbox.execute({}, mainSpy.api, toolContext);
+          assert.notEqual("kind" in secondRead, true);
+          if ("kind" in secondRead) return;
+          assert.match(JSON.stringify(secondRead.output), /No unread messages/);
+        } finally {
+          SessionManager.prototype.readAll = originalReadAll;
+          runtime.harness.commit = originalCommit;
+          runtime.harness.snapshot = originalSnapshot;
         }
       } finally {
         await runtime.close();

@@ -41,7 +41,7 @@ export async function sendMessageImpl(
     io?.snapshotMessages ??
     (async () => manager.harness.snapshot(SessionMessagesDoc, BACKGROUND_CONTEXT));
   const readSessions = io?.snapshotSessions ?? (async () => manager.readAll());
-  const fromKey = await manager.sessionKeyForConversation(input.fromConversationId);
+  const fromKey = await manager.sessionKeyForConversation(input.fromConversationId, io);
   if (fromKey === null) {
     return {
       ok: false,
@@ -182,7 +182,7 @@ export async function readInboxImpl(
   },
   io?: SessionIo,
 ): Promise<{ key: string | null; messages: SessionMessage[] }> {
-  const key = await manager.sessionKeyForConversation(input.conversationId);
+  const key = await manager.sessionKeyForConversation(input.conversationId, io);
   if (key === null) return { key: null, messages: [] };
   const commit = io?.commit ?? ((change) => manager.harness.commit(change, BACKGROUND_CONTEXT));
   const snapshotMessages =
