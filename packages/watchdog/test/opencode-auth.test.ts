@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -19,6 +20,7 @@ import {
 } from "../../core/src/opencode-credentials.ts";
 import {
   clearOpenCodeAuth,
+  createOpenCodeAuthRuntime,
   getOpenCodeAuthStatus,
   getOpenCodeAuthPath,
   saveOpenCodeAuth,
@@ -473,5 +475,55 @@ describe("#142: a probe cannot empty the live credential store", () => {
       0,
     );
     assert.equal(events.filter((event) => event.action === "clear").length, 1);
+  });
+});
+
+describe("opencode auth CLI spawn error handling (#245)", () => {
+  it("reports spawn error via onLine and clears active child state", async () => {
+    const binDir = mkdtempSync(join(tmpdir(), "phoenix-opencode-cli-err-"));
+    try {
+      // Executable file with a nonexistent interpreter passes accessSync(X_OK) so spawn emits ENOENT.
+      const fakeBin = join(binDir, "opencode");
+      writeFileSync(fakeBin, "#!/nonexistent-phoenix-interpreter\n", "utf8");
+      chmodSync(fakeBin, 0o755);
+
+      const runtime = createOpenCodeAuthRuntime({ env: { PATH: binDir } });
+      assert.equal(runtime.isCliAvailable(), true);
+
+      const lines: string[] = [];
+      const first = runtime.startCli("list", (line) => lines.push(line));
+      assert.equal(first.started, true);
+
+      const deadline = Date.now() + 3_000;
+      while (
+        Date.now() < deadline &&
+        !lines.some((l) => l.includes("Failed to start opencode CLI:"))
+      ) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      assert.ok(
+        lines.some((line) => line.includes("[opencode-auth] Failed to start opencode CLI:")),
+        `expected spawn error line, got: ${JSON.stringify(lines)}`,
+      );
+
+      // Active child state must be cleared so subsequent invocations do not return 409.
+      const retryLines: string[] = [];
+      const second = runtime.startCli("list", (line) => retryLines.push(line));
+      assert.equal(second.started, true);
+
+      const retryDeadline = Date.now() + 3_000;
+      while (
+        Date.now() < retryDeadline &&
+        !retryLines.some((l) => l.includes("Failed to start opencode CLI:"))
+      ) {
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      assert.ok(
+        retryLines.some((line) => line.includes("[opencode-auth] Failed to start opencode CLI:")),
+      );
+    } finally {
+      rmSync(binDir, { recursive: true, force: true });
+    }
   });
 });

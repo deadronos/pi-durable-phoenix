@@ -8,11 +8,11 @@ import {
   type DeployState,
   getWatchdogPaths,
   type HeartbeatPayload,
+  isValidRestartFlag,
   loadOrInitDeployState,
   oppositeSlot,
   readJsonIfExists,
   removeFileIfExists,
-  type RestartFlagPayload,
   type SlotName,
   slotDirFor,
   SWAP_EXIT_CODE,
@@ -383,7 +383,14 @@ export class WatchdogSupervisor {
     }, this.config.heartbeatPollMs);
     this.pollTimer.unref();
 
-    child.once("exit", (code, signal) => {
+    let settled = false;
+    const finishChild = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+      spawnError?: Error,
+    ): void => {
+      if (settled) return;
+      settled = true;
       if (this.child === child) {
         this.child = undefined;
         this.childStartedAt = null;
@@ -391,7 +398,20 @@ export class WatchdogSupervisor {
       this.clearTimers();
       if (this.stopping) return;
 
-      this.handleChildExit(code, signal, activeSlot, generation);
+      if (spawnError !== undefined) {
+        this.log(`Failed to spawn slot "${activeSlot}" (gen ${generation}): ${spawnError.message}`);
+        this.logStore.appendOutput(`\n[watchdog] Spawn error: ${spawnError.message}\n`);
+      }
+
+      this.handleChildExit(code, signal, activeSlot, generation, spawnError);
+    };
+
+    child.once("error", (err) => {
+      finishChild(null, null, err);
+    });
+
+    child.once("exit", (code, signal) => {
+      finishChild(code, signal);
     });
   }
 
@@ -400,8 +420,14 @@ export class WatchdogSupervisor {
     signal: NodeJS.Signals | null,
     exitedSlot: SlotName,
     exitedGeneration: number,
+    spawnError?: Error,
   ): void {
-    const exitDesc = signal !== null ? `signal ${signal}` : `exit code ${String(code)}`;
+    const exitDesc =
+      spawnError !== undefined
+        ? `spawn error: ${spawnError.message}`
+        : signal !== null
+          ? `signal ${signal}`
+          : `exit code ${String(code)}`;
     this.log(`Slot "${exitedSlot}" (gen ${exitedGeneration}) exited with ${exitDesc}.`);
 
     // 0. Operator-initiated dashboard action
@@ -424,11 +450,16 @@ export class WatchdogSupervisor {
 
     // 1. Intentional blue/green swap request from agent tool
     if (code === SWAP_EXIT_CODE) {
-      const flag = readJsonIfExists<RestartFlagPayload>(this.paths.restartFlagPath);
-      if (flag !== undefined) {
-        removeFileIfExists(this.paths.restartFlagPath);
+      const flag = readJsonIfExists<unknown>(this.paths.restartFlagPath);
+      removeFileIfExists(this.paths.restartFlagPath);
+      if (isValidRestartFlag(flag)) {
         this.executeSwap(exitedSlot, flag.targetSlot, flag.reason);
         return;
+      }
+      if (flag !== undefined) {
+        this.log(
+          "Ignoring malformed restart.flag payload on swap exit; falling back to crash recovery.",
+        );
       }
     }
 
@@ -497,16 +528,32 @@ if (isMain) {
   const dashboardHost = process.env.PHOENIX_DASHBOARD_HOST?.trim() || "127.0.0.1";
   let dashboard: DashboardServer | undefined;
 
+  let shuttingDown = false;
+  const shutdown = (exitCode: number) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void Promise.allSettled([supervisor.stop(), dashboard?.stop()]).then(() =>
+      process.exit(exitCode),
+    );
+  };
+
   if (dashboardPort > 0) {
     dashboard = createDashboardServer(supervisor, { host: dashboardHost, port: dashboardPort });
-    void dashboard.start().then((addr) => {
-      console.log(`[watchdog] Dashboard listening at http://${addr.host}:${addr.port}`);
-    });
+    void dashboard
+      .start()
+      .then((addr) => {
+        console.log(`[watchdog] Dashboard listening at http://${addr.host}:${addr.port}`);
+      })
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error(`[watchdog] Dashboard failed to start: ${message}`);
+        shutdown(1);
+      });
   }
 
   const handleSignal = (sig: NodeJS.Signals) => {
     console.log(`[watchdog] Received ${sig}, shutting down...`);
-    void Promise.all([supervisor.stop(), dashboard?.stop()]).finally(() => process.exit(0));
+    shutdown(0);
   };
 
   process.on("SIGINT", () => handleSignal("SIGINT"));

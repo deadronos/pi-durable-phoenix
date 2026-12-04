@@ -107,16 +107,23 @@ export async function stopChildGracefully(
   }
 
   await new Promise<void>((resolveStop) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(killTimer);
+      child.off("exit", finish);
+      child.off("error", finish);
+      resolveStop();
+    };
     const killTimer = setTimeout(() => {
       child.kill("SIGKILL");
-      resolveStop();
+      finish();
     }, timeoutMs);
     killTimer.unref();
 
-    child.once("exit", () => {
-      clearTimeout(killTimer);
-      resolveStop();
-    });
+    child.once("exit", finish);
+    child.once("error", finish);
     child.kill("SIGTERM");
   });
 }

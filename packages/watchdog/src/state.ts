@@ -124,8 +124,16 @@ export function switchCurrentSymlink(paths: WatchdogPaths, slot: SlotName): void
   renameSync(tmpLink, paths.currentLink);
 }
 
-function isSlotName(value: unknown): value is SlotName {
+export function isSlotName(value: unknown): value is SlotName {
   return value === "blue" || value === "green";
+}
+
+export function isValidRestartFlag(value: unknown): value is RestartFlagPayload {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return isSlotName(candidate.targetSlot) && typeof candidate.reason === "string";
 }
 
 /**
