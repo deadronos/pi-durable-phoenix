@@ -51,6 +51,7 @@ const DEFAULT_HEARTBEAT_TEMPLATE = [
 ].join("\n");
 interface CachedFile {
   mtimeMs: number;
+  size: number;
   content: string;
 }
 
@@ -121,7 +122,7 @@ export class PersonaManager {
   }
 
   /**
-   * Read a persona Markdown file with mtime-based caching so unchanged content
+   * Read a persona Markdown file with mtime- and size-based caching so unchanged content
    * produces byte-identical prompt sections and preserves provider prompt caches.
    */
   readPersonaFile(
@@ -135,9 +136,9 @@ export class PersonaManager {
     }
 
     try {
-      const mtimeMs = statSync(filePath).mtimeMs;
+      const stat = statSync(filePath);
       const cached = this.cache.get(filePath);
-      if (cached !== undefined && cached.mtimeMs === mtimeMs) {
+      if (cached !== undefined && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
         return cached.content || undefined;
       }
 
@@ -147,7 +148,7 @@ export class PersonaManager {
           ? `${raw.slice(0, MAX_SECTION_CHARS)}\n\n...(truncated ${raw.length - MAX_SECTION_CHARS} chars)`
           : raw;
 
-      this.cache.set(filePath, { mtimeMs, content });
+      this.cache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, content });
       return content || undefined;
     } catch {
       return undefined;

@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -15,6 +23,7 @@ function buildDefaults(): PhoenixBehaviorConfig {
 
 import {
   createDefaultPhoenixConfig,
+  loadAgentConfig,
   mergeSectionDefaults,
   type PhoenixBehaviorConfig,
   PhoenixConfigStore,
@@ -418,6 +427,84 @@ describe("decision model config (#135)", () => {
       assert.notEqual(consumerView.decisionModel?.enabled, true);
       assert.equal(consumerView.decisionModel?.confidenceThreshold ?? 0, 0, "gate off by default");
     } finally {
+      t.cleanup();
+    }
+  });
+});
+
+describe("loadAgentConfig env isolation (#248)", () => {
+  it("does not mutate global process.env via .env when a custom env object is passed", () => {
+    const t = tempConfigDir();
+    const prevCwd = process.cwd();
+    const envVar = "PHOENIX_TEST_CUSTOM_ENV_248";
+    const prevValue = process.env[envVar];
+    try {
+      mkdirSync(t.dataDir, { recursive: true });
+      writeFileSync(join(t.dir, ".env"), `${envVar}=should_not_leak\n`, "utf8");
+      delete process.env[envVar];
+      process.chdir(t.dir);
+
+      const customEnv: NodeJS.ProcessEnv = {
+        PHOENIX_HEADLESS: "1",
+        PHOENIX_DATA_DIR: t.dataDir,
+        OPENCODE_API_KEY: "sk-test-custom-env-248",
+      };
+      const cfg = loadAgentConfig(customEnv);
+      assert.equal(cfg.headless, true);
+      assert.equal(process.env[envVar], undefined);
+      assert.equal(customEnv[envVar], undefined);
+    } finally {
+      process.chdir(prevCwd);
+      if (prevValue === undefined) {
+        delete process.env[envVar];
+      } else {
+        process.env[envVar] = prevValue;
+      }
+      t.cleanup();
+    }
+  });
+
+  it("loads .env into process.env when called with default process.env", () => {
+    const t = tempConfigDir();
+    const prevCwd = process.cwd();
+    const keys = [
+      "PHOENIX_TEST_DEFAULT_ENV_248",
+      "PHOENIX_HEADLESS",
+      "PHOENIX_DATA_DIR",
+      "OPENCODE_API_KEY",
+    ] as const;
+    const prevValues = new Map<string, string | undefined>(
+      keys.map((key) => [key, process.env[key]]),
+    );
+    try {
+      mkdirSync(t.dataDir, { recursive: true });
+      writeFileSync(
+        join(t.dir, ".env"),
+        [
+          "PHOENIX_TEST_DEFAULT_ENV_248=loaded_from_dotenv",
+          "PHOENIX_HEADLESS=1",
+          `PHOENIX_DATA_DIR=${t.dataDir}`,
+          "OPENCODE_API_KEY=sk-test-default-env-248",
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      for (const key of keys) {
+        delete process.env[key];
+      }
+      process.chdir(t.dir);
+
+      const cfg = loadAgentConfig();
+      assert.equal(cfg.headless, true);
+      assert.equal(process.env.PHOENIX_TEST_DEFAULT_ENV_248, "loaded_from_dotenv");
+    } finally {
+      process.chdir(prevCwd);
+      for (const [key, value] of prevValues) {
+        if (value === undefined) {
+          delete process.env[key];
+        } else {
+          process.env[key] = value;
+        }
+      }
       t.cleanup();
     }
   });
