@@ -140,6 +140,7 @@ export async function maybeCompactImpl(
 export async function pruneSessionsImpl(
   manager: SessionManager,
   options: { dryRun?: boolean } = {},
+  hooks: { afterPlan?: () => void | Promise<void> } = {},
 ): Promise<{
   plan: SessionPrunePlan;
   applied: boolean;
@@ -147,25 +148,33 @@ export async function pruneSessionsImpl(
   const sessions = await manager.readAll();
   const plan = planSessionPrune(sessions, Date.now(), manager.retention());
   if (options.dryRun === true) return { plan, applied: false };
+  await hooks.afterPlan?.();
 
   await manager.harness.commit(async (tx) => {
     const doc = await tx.doc(SessionsDoc);
     const now = Date.now();
     for (const key of plan.archive) {
       const record = doc.sessions[key];
-      if (record !== undefined) {
+      if (record !== undefined && !isActive(record.state)) {
         record.state = "archived";
         normalizeSessionPhase(record);
         record.updatedAt = now;
       }
     }
+    const deletedKeys = new Set<string>();
     for (const key of plan.delete) {
-      delete doc.sessions[key];
+      const record = doc.sessions[key];
+      if (record !== undefined && !isActive(record.state)) {
+        delete doc.sessions[key];
+        deletedKeys.add(key);
+      }
     }
-    // Reports of deleted sessions go too, so the queue cannot grow on ghosts.
-    const reportsDoc = await tx.doc(SubagentReportsDoc);
-    for (const [id, report] of Object.entries(reportsDoc.reports)) {
-      if (plan.delete.includes(report.key)) delete reportsDoc.reports[id];
+    if (deletedKeys.size > 0) {
+      // Reports of deleted sessions go too, so the queue cannot grow on ghosts.
+      const reportsDoc = await tx.doc(SubagentReportsDoc);
+      for (const [id, report] of Object.entries(reportsDoc.reports)) {
+        if (deletedKeys.has(report.key)) delete reportsDoc.reports[id];
+      }
     }
   }, BACKGROUND_CONTEXT);
   return { plan, applied: true };
