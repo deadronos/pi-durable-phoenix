@@ -56,15 +56,15 @@ export function createSessionsProxy(
         ? { ok: false, error: "Sessions are not ready yet." }
         : manager.continueSession(key);
     },
-    sendMessage: async (input) => {
+    sendMessage: async (input, io) => {
       const manager = getSessionManager();
       return manager === undefined
         ? { ok: false, error: "Sessions are not ready yet." }
-        : manager.sendMessage(input);
+        : manager.sendMessage(input, io);
     },
-    readInbox: async (input) => {
+    readInbox: async (input, io) => {
       const manager = getSessionManager();
-      return manager === undefined ? { key: null, messages: [] } : manager.readInbox(input);
+      return manager === undefined ? { key: null, messages: [] } : manager.readInbox(input, io);
     },
     close: async (key, closeOptions) => {
       const manager = getSessionManager();
