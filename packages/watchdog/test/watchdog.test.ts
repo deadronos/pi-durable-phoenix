@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -10,9 +11,12 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   getWatchdogPaths,
   readJsonIfExists,
@@ -33,11 +37,17 @@ async function waitFor(predicate: () => boolean, timeoutMs = 5_000, stepMs = 40)
 
 function writeHealthyMockAgent(
   slotDir: string,
-  options?: { triggerSwapTo?: "blue" | "green" },
+  options?: { triggerSwapTo?: "blue" | "green"; restartFlagJson?: string },
 ): void {
   mkdirSync(join(slotDir, "src"), { recursive: true });
+  const flagPayloadExpr =
+    options?.restartFlagJson !== undefined
+      ? JSON.stringify(options.restartFlagJson)
+      : options?.triggerSwapTo !== undefined
+        ? `JSON.stringify({ targetSlot: ${JSON.stringify(options.triggerSwapTo)}, reason: "Test swap", requestedAt: Date.now() })`
+        : undefined;
   const swapCode =
-    options?.triggerSwapTo !== undefined
+    flagPayloadExpr !== undefined
       ? `
       const swapMarker = join(dataDir, "did-swap.marker");
       if (!existsSync(swapMarker)) {
@@ -45,7 +55,7 @@ function writeHealthyMockAgent(
         setTimeout(() => {
           writeFileSync(
             join(dataDir, "restart.flag"),
-            JSON.stringify({ targetSlot: ${JSON.stringify(options.triggerSwapTo)}, reason: "Test swap", requestedAt: Date.now() }),
+            ${flagPayloadExpr},
           );
           process.exit(42);
         }, 180);
@@ -245,6 +255,166 @@ describe("Crash-log caching (#118)", () => {
       assert.equal(supervisor.getSnapshot().lastCrashLog, "after delete\n");
     } finally {
       supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("WatchdogSupervisor error handling (#245)", () => {
+  it("rolls back cleanly when spawning the target swap slot emits a ChildProcess error", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-wd-spawn-rollback-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    // Blue is healthy and triggers swap to green, but slots/green does not exist -> ENOENT on spawn cwd.
+    writeHealthyMockAgent(paths.blueDir, { triggerSwapTo: "green" });
+
+    const supervisor = new WatchdogSupervisor({
+      runtimeDir,
+      bootGraceMs: 1_500,
+      heartbeatPollMs: 40,
+      heartbeatStaleMs: 1_500,
+      silent: true,
+    });
+
+    try {
+      supervisor.start();
+
+      await waitFor(() => existsSync(paths.rollbackNoticePath));
+      await waitFor(() => {
+        const state = supervisor.getDeployState();
+        return state.activeSlot === "blue" && state.generation >= 3;
+      });
+
+      const notice = readJsonIfExists<RollbackNotice>(paths.rollbackNoticePath);
+      assert.equal(notice?.failedSlot, "green");
+      assert.equal(notice?.restoredSlot, "blue");
+      assert.match(notice?.reason ?? "", /spawn error:/);
+
+      const crashLog = readFileSync(paths.lastCrashLogPath, "utf8");
+      assert.match(crashLog, /\[watchdog\] Spawn error:/);
+    } finally {
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("records crash and backs off when spawning the active slot emits a ChildProcess error", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-wd-spawn-err-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    // Neither slot dir exists -> dangling `current` symlink -> spawn emits ENOENT.
+    const supervisor = new WatchdogSupervisor({
+      runtimeDir,
+      initialBackoffMs: 60,
+      maxBackoffMs: 120,
+      silent: true,
+    });
+
+    try {
+      supervisor.start();
+
+      await waitFor(() => supervisor.getSnapshot().process.consecutiveCrashes >= 1);
+      const crashLog = readFileSync(paths.lastCrashLogPath, "utf8");
+      assert.match(crashLog, /\[watchdog\] Spawn error:/);
+    } finally {
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores malformed restart.flag payloads on SWAP_EXIT_CODE instead of calling executeSwap", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-wd-bad-flag-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    writeHealthyMockAgent(paths.blueDir, {
+      restartFlagJson: JSON.stringify({
+        targetSlot: "invalid-slot",
+        reason: 123,
+        requestedAt: Date.now(),
+      }),
+    });
+    writeHealthyMockAgent(paths.greenDir);
+
+    const supervisor = new WatchdogSupervisor({
+      runtimeDir,
+      bootGraceMs: 1_500,
+      heartbeatPollMs: 40,
+      heartbeatStaleMs: 1_500,
+      initialBackoffMs: 40,
+      maxBackoffMs: 80,
+      silent: true,
+    });
+
+    try {
+      supervisor.start();
+
+      await waitFor(
+        () =>
+          supervisor.getSnapshot().process.healthy &&
+          supervisor.getDeployState().generation >= 2 &&
+          supervisor
+            .getSnapshot()
+            .recentLogs.some((line) => line.includes("Ignoring malformed restart.flag payload")),
+      );
+
+      assert.equal(supervisor.getDeployState().activeSlot, "blue");
+      assert.equal(existsSync(paths.restartFlagPath), false);
+      assert.equal(existsSync(paths.swapSuccessNoticePath), false);
+    } finally {
+      await supervisor.stop();
+      rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs dashboard.start() failure and exits cleanly when dashboard port is already in use", async () => {
+    const runtimeDir = mkdtempSync(join(tmpdir(), "phoenix-wd-dash-bind-"));
+    const paths = getWatchdogPaths(runtimeDir);
+    for (const slotDir of [paths.blueDir, paths.greenDir]) {
+      mkdirSync(join(slotDir, "packages/agent/src"), { recursive: true });
+      writeFileSync(join(slotDir, ".seeded"), "1");
+      writeFileSync(
+        join(slotDir, "packages/agent/src/index.ts"),
+        `process.on("SIGTERM", () => process.exit(0));\nsetInterval(() => {}, 10_000);\n`,
+      );
+    }
+
+    const blocker = createServer((_req, res) => res.end("busy"));
+    await new Promise<void>((resolveListen) => {
+      blocker.listen(0, "127.0.0.1", () => resolveListen());
+    });
+
+    try {
+      const { port } = blocker.address() as AddressInfo;
+      const watchdogEntry = resolve(dirname(fileURLToPath(import.meta.url)), "../src/watchdog.ts");
+
+      const result = await new Promise<{ code: number | null; stderr: string }>(
+        (resolveProc, rejectProc) => {
+          const proc = spawn(process.execPath, [watchdogEntry], {
+            env: {
+              ...process.env,
+              PHOENIX_RUNTIME_DIR: runtimeDir,
+              PHOENIX_DASHBOARD_HOST: "127.0.0.1",
+              PHOENIX_DASHBOARD_PORT: String(port),
+            },
+            stdio: ["ignore", "pipe", "pipe"],
+          });
+          let stderr = "";
+          const timer = setTimeout(() => {
+            proc.kill("SIGKILL");
+            rejectProc(new Error(`watchdog.ts did not exit on bind failure. stderr=${stderr}`));
+          }, 5_000);
+          proc.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          proc.once("exit", (code) => {
+            clearTimeout(timer);
+            resolveProc({ code, stderr });
+          });
+        },
+      );
+
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /\[watchdog\] Dashboard failed to start:/);
+      assert.equal(result.stderr.includes("UnhandledPromiseRejection"), false);
+    } finally {
+      await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()));
       rmSync(runtimeDir, { recursive: true, force: true });
     }
   });

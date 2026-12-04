@@ -98,13 +98,26 @@ export function createOpenCodeAuthRuntime(
       }
     };
 
-    child.stdout?.on("data", forward);
-    child.stderr?.on("data", forward);
-    child.once("exit", (code) => {
+    let finished = false;
+    const cleanup = () => {
       clearTimeout(timeout);
       if (activeCliChild === child) {
         activeCliChild = undefined;
       }
+    };
+
+    child.stdout?.on("data", forward);
+    child.stderr?.on("data", forward);
+    child.once("error", (err) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      onLine(`[opencode-auth] Failed to start opencode CLI: ${err.message}`);
+    });
+    child.once("exit", (code) => {
+      if (finished) return;
+      finished = true;
+      cleanup();
       onLine(`[opencode-auth] Process exited with code ${String(code)}.`);
     });
 

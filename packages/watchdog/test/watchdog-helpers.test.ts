@@ -8,6 +8,7 @@ import {
   type DeployState,
   getWatchdogPaths,
   type HeartbeatPayload,
+  isValidRestartFlag,
   readJsonIfExists,
   type RollbackNotice,
   type SwapSuccessNotice,
@@ -226,6 +227,34 @@ describe("watchdog transitions", () => {
       assert.ok(logs.length >= 3);
     } finally {
       rmSync(runtimeDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("isValidRestartFlag (#245)", () => {
+  it("accepts payloads with valid targetSlot and string reason", () => {
+    assert.equal(
+      isValidRestartFlag({ targetSlot: "blue", reason: "Deploy", requestedAt: 123 }),
+      true,
+    );
+    assert.equal(isValidRestartFlag({ targetSlot: "green", reason: "" }), true);
+  });
+
+  it("rejects non-objects, invalid targetSlot, and non-string reason", () => {
+    const invalid: unknown[] = [
+      undefined,
+      null,
+      "green",
+      42,
+      [],
+      {},
+      { targetSlot: "purple", reason: "bad slot" },
+      { targetSlot: "green" },
+      { targetSlot: "green", reason: 123 },
+      { targetSlot: "blue", reason: null },
+    ];
+    for (const candidate of invalid) {
+      assert.equal(isValidRestartFlag(candidate), false);
     }
   });
 });
