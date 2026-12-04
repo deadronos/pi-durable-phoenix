@@ -19,9 +19,9 @@ Eliminate untrusted-content fence bypass, browser CLI flag injection, backup pat
 
 Fix subagent settlement/phase invariants, durable `SessionIo` routing, concurrency caps, prune races, and plugin reload serialization.
 
-- [ ] **#242** — `bug(agent)`: read `current.conversationId` before waiting in `afterRun` (don't wait on `ROOT_CONVERSATION_ID`), and guard settle-failure catch commit with task ownership + `isActive` + `normalizeSessionPhase`.
-- [ ] **#243** — `bug(agent)`: forward `(input, io)` in `createSessionsProxy` for `sendMessage`/`readInbox` and pass `io` to `sessionKeyForConversation`.
-- [ ] **#244** — `bug(agent)`: enforce `maxConcurrent` in `spawnWarmImpl`, re-check `!isActive(record.state)` inside `pruneSessionsImpl`'s commit, and serialize `PluginManager.reload()`.
+- [x] **#242** — `bug(agent)`: read `current.conversationId` before waiting in `afterRun` (don't wait on `ROOT_CONVERSATION_ID`), and guard settle-failure catch commit with task ownership + `isActive` + `normalizeSessionPhase`. _(Merged in PR #253)_
+- [x] **#243** — `bug(agent)`: forward `(input, io)` in `createSessionsProxy` for `sendMessage`/`readInbox` and pass `io` to `sessionKeyForConversation`. _(Merged in PR #254)_
+- [x] **#244** — `bug(agent)`: enforce `maxConcurrent` in `spawnWarmImpl`, re-check `!isActive(record.state)` inside `pruneSessionsImpl`'s commit, and serialize `PluginManager.reload()`. _(Merged in PR #252)_
 
 **Execution note:** `#242`, `#243`, and `#244` touch mostly separate files under `packages/agent/src/sessions/` and `packages/agent/src/plugins.ts` and can be landed in one PR or sequentially.
 
