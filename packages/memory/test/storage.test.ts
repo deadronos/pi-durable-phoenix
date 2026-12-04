@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -245,6 +254,55 @@ describe("memory index (#116)", () => {
         reopened.close();
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("MemoryManager.writeNote (#248)", () => {
+  it("creates missing parent directories for long_term and daily notes", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-memory-mkdir-"));
+    const dataDir = join(dir, "data");
+    const memoryDir = join(dir, "memory");
+    const nestedLongTerm = join(dir, "personas", "alice", "MEMORY.md");
+    const manager = new MemoryManager({
+      dataDir,
+      memoryDir,
+      getLongTermMemoryPath: () => nestedLongTerm,
+    });
+    try {
+      assert.equal(existsSync(join(dir, "personas", "alice")), false);
+
+      const longTermWrite = manager.writeNote({
+        target: "long_term",
+        heading: "Preferences",
+        content: "Alice prefers concise deployment notes.",
+        date: new Date("2026-12-04T12:30:00.000Z"),
+      });
+      assert.equal(longTermWrite.relativePath, "MEMORY.md");
+      assert.equal(existsSync(nestedLongTerm), true);
+      assert.match(
+        readFileSync(nestedLongTerm, "utf8"),
+        /Alice prefers concise deployment notes\./,
+      );
+      assert.equal(manager.search("concise deployment notes").length, 1);
+
+      rmSync(memoryDir, { recursive: true, force: true });
+      assert.equal(existsSync(memoryDir), false);
+
+      const dailyWrite = manager.writeNote({
+        target: "daily",
+        content: "Daily note recreated missing directory.",
+        date: new Date("2026-12-04T12:45:00.000Z"),
+      });
+      assert.equal(dailyWrite.relativePath, "memory/2026-12-04.md");
+      assert.equal(existsSync(dailyWrite.absPath), true);
+      assert.match(
+        readFileSync(dailyWrite.absPath, "utf8"),
+        /Daily note recreated missing directory\./,
+      );
+    } finally {
+      manager.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

@@ -7,7 +7,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 
 export interface MemorySearchHit {
@@ -304,6 +304,7 @@ export class MemoryManager {
     const relativePath = target === "long_term" ? "MEMORY.md" : `memory/${todayDateStr(now)}.md`;
 
     if (!existsSync(absPath)) {
+      mkdirSync(dirname(absPath), { recursive: true });
       const header =
         target === "long_term"
           ? "# MEMORY.md — Long-Term Notes\n\n"

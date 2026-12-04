@@ -110,12 +110,14 @@ export function recordBootCredentialAudit(
  * nothing: the boot audit record is {@link recordBootCredentialAudit}, called at the boot site.
  */
 export function loadAgentConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
-  const envFile = resolve(process.cwd(), ".env");
-  const rootEnvFile = resolve(process.cwd(), "../../.env");
-  if (existsSync(envFile)) {
-    process.loadEnvFile(envFile);
-  } else if (existsSync(rootEnvFile)) {
-    process.loadEnvFile(rootEnvFile);
+  if (env === process.env) {
+    const envFile = resolve(process.cwd(), ".env");
+    const rootEnvFile = resolve(process.cwd(), "../../.env");
+    if (existsSync(envFile)) {
+      process.loadEnvFile(envFile);
+    } else if (existsSync(rootEnvFile)) {
+      process.loadEnvFile(rootEnvFile);
+    }
   }
 
   const headless = env.PHOENIX_HEADLESS === "1";

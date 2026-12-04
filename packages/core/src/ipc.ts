@@ -206,8 +206,9 @@ export function writeRebuildRequest(
     requestedFromGeneration: input.generation,
   };
   const path = join(brokerDir, "rebuild-request.json");
-  writeJsonAtomic(path, request);
-  const digest = createHash("sha256").update(readFileSync(path)).digest("hex");
+  const payload = `${JSON.stringify(request, null, 2)}\n`;
+  writeFileAtomic(path, payload);
+  const digest = createHash("sha256").update(payload, "utf8").digest("hex");
   return { request, path, digest };
 }
 

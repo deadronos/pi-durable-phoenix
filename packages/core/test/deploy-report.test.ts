@@ -23,8 +23,44 @@ describe("writeRebuildRequest (#121)", () => {
       assert.equal(queued.request.requestedFromSlot, "blue");
       const bytes = readFileSync(queued.path);
       assert.equal(queued.digest, createHash("sha256").update(bytes).digest("hex"));
+      assert.equal(
+        queued.digest,
+        createHash("sha256")
+          .update(`${JSON.stringify(queued.request, null, 2)}\n`, "utf8")
+          .digest("hex"),
+      );
       // The host broker's --approve takes exactly this digest.
       assert.match(queued.digest, /^[a-f0-9]{64}$/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("hashes the serialized payload directly when replacing an existing request (#248)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-rebuild-replace-"));
+    try {
+      const first = writeRebuildRequest(dir, {
+        ref: "main",
+        reason: "first request",
+        slot: "blue",
+        generation: 1,
+        resyncSlots: false,
+        now: 1_700_000_000_001,
+      });
+      const second = writeRebuildRequest(dir, {
+        ref: "main",
+        reason: "second request",
+        slot: "green",
+        generation: 2,
+        now: 1_700_000_000_002,
+      });
+      assert.notEqual(second.digest, first.digest);
+      const expectedPayload = `${JSON.stringify(second.request, null, 2)}\n`;
+      assert.equal(
+        second.digest,
+        createHash("sha256").update(expectedPayload, "utf8").digest("hex"),
+      );
+      assert.equal(readFileSync(second.path, "utf8"), expectedPayload);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
