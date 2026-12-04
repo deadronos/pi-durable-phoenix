@@ -68,7 +68,7 @@ export function registerCompact(deps: CommandDeps): void {
     await ctx.replyWithChatAction("typing");
     const result = await deps.runtime.compact(instructions, conv.id);
     // A compaction summary is model output and can quote file contents.
-    await deps.replyRedacted(ctx, result);
+    await sendChunked((chunk) => ctx.reply(chunk), result);
   });
 }
 
