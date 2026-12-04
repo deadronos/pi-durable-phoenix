@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { GrammyError } from "grammy";
 import type { AgentConfig } from "@pi-phoenix/core";
 import {
   createTelegramBridge,
@@ -452,6 +453,127 @@ test("rebuilds a legacy whole-table pending index instead of trusting it", () =>
       db.close();
     }
   } finally {
+    queue.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("ignores empty/whitespace payloads and stops retrying permanent 400/403 Telegram errors (#247)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "phoenix-telegram-permanent-4xx-"));
+  const file = join(dir, "telegram.sqlite");
+  const queue = new TelegramDeliveryQueue(file);
+  const attempts = new Map<string, number>();
+
+  const runtime = {
+    resolveTelegramUser: (userId: number) => ({ userId, allowed: true, role: "owner" }),
+    conversationForUser: async () => ({ id: 1 }),
+    configStore: { get: () => ({ telegram: { liveProgress: false } }) },
+    prompt: async () => "   \n  ",
+  } as unknown as PhoenixChannelRuntime;
+
+  const bridge = createTelegramBridge(
+    {
+      telegramBotToken: "123:fake",
+      allowedTelegramUserId: 7,
+    } as AgentConfig,
+    runtime,
+    queue,
+    (error) => assert.fail(String(error)),
+  );
+  bridge.bot.botInfo = {
+    id: 123,
+    is_bot: true,
+    first_name: "Phoenix",
+    username: "phoenix_test_bot",
+    can_join_groups: true,
+    can_read_all_group_messages: false,
+    supports_inline_queries: false,
+    supports_guest_queries: false,
+    needs_inline_query_location: false,
+    has_topic_sidebar: false,
+    can_manage_bots: false,
+    supports_join_request_queries: false,
+    can_connect_to_business: false,
+    has_main_web_app: false,
+    has_topics_enabled: false,
+    allows_users_to_create_topics: false,
+  };
+  bridge.bot.api.config.use(async (_prev, method, payload, signal) => {
+    if (method === "getUpdates" && signal && !signal.aborted) {
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    }
+    if (method === "sendMessage") {
+      const { text } = payload as { chat_id: number; text: string };
+      attempts.set(text, (attempts.get(text) ?? 0) + 1);
+      if (text === "bad-400") {
+        throw new GrammyError(
+          "Bad Request",
+          { ok: false, error_code: 400, description: "Bad Request: chat not found" },
+          "sendMessage",
+          {},
+        );
+      }
+      if (text === "blocked-403") {
+        throw new GrammyError(
+          "Forbidden",
+          { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" },
+          "sendMessage",
+          {},
+        );
+      }
+      if (text === "rate-429") {
+        throw new GrammyError(
+          "Too Many Requests",
+          {
+            ok: false,
+            error_code: 429,
+            description: "Too Many Requests: retry after 10",
+            parameters: { retry_after: 10 },
+          },
+          "sendMessage",
+          {},
+        );
+      }
+    }
+    return { ok: true, result: [] as never };
+  });
+
+  try {
+    enqueueTelegramMessage(queue, "empty-msg", 10, "");
+    enqueueTelegramMessage(queue, "whitespace-msg", 10, "  \n\t ");
+    queue.enqueueMessage("empty-direct", 10, ["", "   "]);
+    assert.deepEqual(queue.pending(), []);
+
+    // Even if an empty-answer turn runs, it must finish as done instead of looping forever.
+    queue.enqueueInput({
+      id: "tg:10:99",
+      chatId: 10,
+      userId: 7,
+      text: "hello",
+      whenBusy: "followUp",
+    });
+
+    enqueueTelegramMessage(queue, "perm-400", 10, "bad-400");
+    enqueueTelegramMessage(queue, "perm-403", 10, "blocked-403");
+    enqueueTelegramMessage(queue, "temp-429", 10, "rate-429");
+
+    await bridge.start();
+    for (let i = 0; i < 50 && queue.pending().length > 1; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.deepEqual(
+      queue.pending().map((item) => item.id),
+      ["temp-429"],
+      "400/403 and empty replies must be marked done while 429 stays pending for retry",
+    );
+    assert.equal(attempts.get("bad-400"), 1);
+    assert.equal(attempts.get("blocked-403"), 1);
+    assert.equal(attempts.get("rate-429"), 1);
+  } finally {
+    await bridge.stop();
     queue.close();
     rmSync(dir, { recursive: true, force: true });
   }

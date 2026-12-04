@@ -5,6 +5,9 @@ import type { TelegramDeliveryQueue } from "./delivery.ts";
 export const TELEGRAM_MAX_MESSAGE_LEN = 4_000;
 
 export function splitTelegramMessage(text: string): string[] {
+  if (text.trim().length === 0) {
+    return [];
+  }
   if (text.length <= TELEGRAM_MAX_MESSAGE_LEN) {
     return [text];
   }
@@ -15,10 +18,13 @@ export function splitTelegramMessage(text: string): string[] {
     if (splitAt < TELEGRAM_MAX_MESSAGE_LEN / 2) {
       splitAt = TELEGRAM_MAX_MESSAGE_LEN;
     }
-    chunks.push(remaining.slice(0, splitAt));
+    const chunk = remaining.slice(0, splitAt);
+    if (chunk.trim().length > 0) {
+      chunks.push(chunk);
+    }
     remaining = remaining.slice(splitAt).trimStart();
   }
-  if (remaining.length > 0) {
+  if (remaining.trim().length > 0) {
     chunks.push(remaining);
   }
   return chunks;
@@ -48,6 +54,7 @@ export async function sendChunked(
 ): Promise<void> {
   // Redact before splitting so a secret can never be split across two messages.
   const chunks = splitTelegramMessage(redactText(text));
+  if (chunks.length === 0) return;
   const spacingMs = options.spacingMs ?? 350;
   const maxRetries = options.maxRetries ?? 2;
   const sleep = options.sleep ?? sleepFor;
@@ -90,5 +97,7 @@ export function enqueueTelegramMessage(
   chatId: number,
   text: string,
 ): void {
-  queue.enqueueMessage(id, chatId, splitTelegramMessage(redactText(text)));
+  const chunks = splitTelegramMessage(redactText(text));
+  if (chunks.length === 0) return;
+  queue.enqueueMessage(id, chatId, chunks);
 }

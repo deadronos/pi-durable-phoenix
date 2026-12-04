@@ -30,6 +30,7 @@ export class TelegramDeliveryQueue {
     saveReply: StatementSync;
     saveProgress: StatementSync;
     confirmChunk: StatementSync;
+    markDone: StatementSync;
     prune: StatementSync;
   };
 
@@ -74,6 +75,15 @@ export class TelegramDeliveryQueue {
           chunks = CASE WHEN next_chunk + 1 = json_array_length(chunks) THEN NULL ELSE chunks END,
           progress_id = NULL
         WHERE id = ? AND next_chunk = ? AND done = 0
+      `),
+      markDone: this.db.prepare(`
+        UPDATE telegram_delivery SET
+          input = NULL,
+          chunks = NULL,
+          progress_id = NULL,
+          done = 1,
+          completed_at = ?
+        WHERE id = ? AND done = 0
       `),
       prune: this.db.prepare(`
         DELETE FROM telegram_delivery WHERE rowid IN (
@@ -121,7 +131,9 @@ export class TelegramDeliveryQueue {
   }
 
   enqueueMessage(id: string, chatId: number, chunks: string[]): void {
-    this.statements.enqueueMessage.run(id, chatId, JSON.stringify(chunks));
+    const nonEmpty = chunks.filter((chunk) => chunk.trim().length > 0);
+    if (nonEmpty.length === 0) return;
+    this.statements.enqueueMessage.run(id, chatId, JSON.stringify(nonEmpty));
   }
 
   pending() {
@@ -137,7 +149,12 @@ export class TelegramDeliveryQueue {
   }
 
   saveReply(id: string, chunks: string[]): void {
-    this.statements.saveReply.run(JSON.stringify(chunks), id);
+    const nonEmpty = chunks.filter((chunk) => chunk.trim().length > 0);
+    if (nonEmpty.length === 0) {
+      this.markDone(id);
+      return;
+    }
+    this.statements.saveReply.run(JSON.stringify(nonEmpty), id);
   }
 
   saveProgress(id: string, progressId: number): void {
@@ -146,6 +163,14 @@ export class TelegramDeliveryQueue {
 
   confirmChunk(id: string, index: number): void {
     this.statements.confirmChunk.run(this.now(), id, index);
+  }
+
+  /**
+   * Mark a delivery row finished without further retries (used for empty replies or permanent
+   * Telegram 4xx rejections). Keeps the primary key until retention pruning so replays dedupe.
+   */
+  markDone(id: string): void {
+    this.statements.markDone.run(this.now(), id);
   }
 
   /**

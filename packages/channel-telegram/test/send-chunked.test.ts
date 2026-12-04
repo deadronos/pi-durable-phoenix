@@ -61,6 +61,22 @@ describe("sendChunked (#121)", () => {
     );
   });
 
+  it("skips empty and whitespace-only payloads without calling replyFn", async () => {
+    assert.deepEqual(splitTelegramMessage(""), []);
+    assert.deepEqual(splitTelegramMessage("   \n\t  "), []);
+    assert.deepEqual(splitTelegramMessage(`${" ".repeat(4_001)}hello`), ["hello"]);
+
+    const sent: string[] = [];
+    await sendChunked(
+      async (chunk) => {
+        sent.push(chunk);
+      },
+      "   \n\t ",
+      { sleep: async () => undefined },
+    );
+    assert.deepEqual(sent, []);
+  });
+
   it("gives up after maxRetries and surfaces the last 429", async () => {
     let calls = 0;
     await assert.rejects(

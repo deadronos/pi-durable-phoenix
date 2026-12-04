@@ -67,6 +67,18 @@ function errorText(error: unknown): string {
   }
 }
 
+function isPermanentTelegramError(error: unknown): error is GrammyError {
+  if (!(error instanceof GrammyError)) return false;
+  return (
+    error.error_code >= 400 &&
+    error.error_code < 500 &&
+    error.error_code !== 401 &&
+    error.error_code !== 408 &&
+    error.error_code !== 409 &&
+    error.error_code !== 429
+  );
+}
+
 /**
  * Reply with redacted text (#121 review): the shared error wrapper redacts, but inline `catch`
  * blocks interpolated `err.message` and model output straight into `ctx.reply`. Model output is the
@@ -76,7 +88,9 @@ async function replyRedacted(
   ctx: { reply: (text: string) => Promise<unknown> },
   text: string,
 ): Promise<void> {
-  await ctx.reply(redactText(text)).catch(() => undefined);
+  const redacted = redactText(text);
+  if (redacted.trim().length === 0) return;
+  await ctx.reply(redacted).catch(() => undefined);
 }
 
 export function createTelegramBridge(
@@ -219,9 +233,12 @@ export function createTelegramBridge(
     const label = allow ? "✅ Approved" : "❌ Denied";
     await ctx.answerCallbackQuery({ text: `${label} tool call.` });
     await ctx
-      .editMessageText(`${label} by owner:\n${result.summary ?? requestId}`, {
-        reply_markup: undefined,
-      })
+      .editMessageText(
+        `${label} by owner:\n${redactAndClamp(result.summary ?? requestId, LIVE_MESSAGE_MAX_CHARS)}`,
+        {
+          reply_markup: undefined,
+        },
+      )
       .catch(() => undefined);
   });
 
@@ -329,6 +346,7 @@ export function createTelegramBridge(
     const onProgress = (statusText: string) => {
       if (stopping) return;
       const safeText = redactAndClamp(statusText, LIVE_MESSAGE_MAX_CHARS);
+      if (safeText.trim().length === 0) return;
       if (safeText === lastProgressText && progressPending === null) return;
       lastProgressText = safeText;
       progressPending = safeText;
@@ -369,16 +387,25 @@ export function createTelegramBridge(
     if (stopping) return undefined;
     const chunks = splitTelegramMessage(redactText(answer));
     queue.saveReply(id, chunks);
+    if (chunks.length === 0) return undefined;
     return { chunks, progressId };
   }
 
   async function deliver(item: ReturnType<TelegramDeliveryQueue["pending"]>[number]) {
     const reply = item.input === null ? item : await generateReply(item.input, item.progressId);
     if (!reply?.chunks) return;
+    if (item.nextChunk >= reply.chunks.length) {
+      queue.markDone(item.id);
+      return;
+    }
 
     for (let index = item.nextChunk; index < reply.chunks.length; index++) {
       if (stopping) return;
       const chunk = reply.chunks[index]!;
+      if (chunk.trim().length === 0) {
+        queue.confirmChunk(item.id, index);
+        continue;
+      }
       const send = (async () => {
         if (index === 0 && reply.progressId !== null) {
           try {
@@ -422,10 +449,24 @@ export function createTelegramBridge(
       void deliver(item)
         .then(() => retryAt.delete(item.id))
         .catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          if (isPermanentTelegramError(error)) {
+            retryAt.delete(item.id);
+            if (!stopping) {
+              try {
+                queue.markDone(item.id);
+              } catch {
+                // Ignore DB errors if shutting down concurrently.
+              }
+            }
+            console.error(
+              `[pi-phoenix] Telegram delivery dropped permanently (${String(error.error_code)}): ${redactText(message)}`,
+            );
+            return;
+          }
           const retryAfter =
             error instanceof GrammyError ? error.parameters.retry_after : undefined;
           retryAt.set(item.id, Date.now() + Math.max(5, retryAfter ?? 0) * 1_000);
-          const message = error instanceof Error ? error.message : String(error);
           console.error(`[pi-phoenix] Telegram delivery pending: ${redactText(message)}`);
         })
         .finally(() => inFlight.delete(item.id));
