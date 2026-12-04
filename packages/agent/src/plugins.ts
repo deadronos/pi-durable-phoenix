@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import type { Extension, Registry } from "@earendil-works/pi-durable";
-import type { DecisionProvider, PhoenixConfigStore } from "@pi-phoenix/core";
+import { type DecisionProvider, type PhoenixConfigStore, serialised } from "@pi-phoenix/core";
 import {
   fileModuleRevision,
   isExtensionModule,
@@ -60,12 +60,15 @@ export class PluginManager {
   /** Installed plugins with the module revision they were imported at (#117). */
   private readonly installed = new Map<string, { extension: Extension; revision: string }>();
   private lastErrors: string[] = [];
+  /** Serialises overlapping `reload()` calls so two passes cannot race on `installed` or leak ESM graphs. */
+  private readonly reloadSerialised: () => Promise<PluginLoadResult>;
 
   constructor(options: PluginManagerOptions) {
     this.registry = options.registry;
     this.configStore = options.configStore;
     this.defaultPluginsDir = resolve(options.defaultPluginsDir);
     mkdirSync(this.defaultPluginsDir, { recursive: true });
+    this.reloadSerialised = serialised(() => this.reloadNow());
   }
 
   getPluginsDir(): string {
@@ -100,7 +103,11 @@ export class PluginManager {
     return undefined;
   }
 
-  async reload(): Promise<PluginLoadResult> {
+  reload(): Promise<PluginLoadResult> {
+    return this.reloadSerialised();
+  }
+
+  private async reloadNow(): Promise<PluginLoadResult> {
     const dir = this.getPluginsDir();
     mkdirSync(dir, { recursive: true });
 

@@ -156,6 +156,20 @@ export async function createChatImpl(
   }, BACKGROUND_CONTEXT);
 }
 
+function assertConcurrencyCapacity(
+  sessions: Record<string, SessionRecord>,
+  maxConcurrent: number,
+): void {
+  const active = Object.values(sessions).filter(
+    (session) => session.kind !== "main" && isActive(session.state),
+  );
+  if (active.length >= maxConcurrent) {
+    throw new Error(
+      `Concurrency cap reached (${String(active.length)}/${String(maxConcurrent)} subagents active). Close one with subagent_close first.`,
+    );
+  }
+}
+
 export async function spawnImpl(
   manager: SessionManager,
   input: SpawnSessionInput,
@@ -173,14 +187,7 @@ export async function spawnImpl(
   const spawned = await manager.harness
     .commit(async (tx) => {
       const doc = await tx.doc(SessionsDoc);
-      const active = Object.values(doc.sessions).filter(
-        (session) => session.kind !== "main" && isActive(session.state),
-      );
-      if (active.length >= manager.maxConcurrent) {
-        throw new Error(
-          `Concurrency cap reached (${String(active.length)}/${String(manager.maxConcurrent)} subagents active). Close one with subagent_close first.`,
-        );
-      }
+      assertConcurrencyCapacity(doc.sessions, manager.maxConcurrent);
       const key = nextSessionKey(doc.sessions, SESSION_AGENT, slug);
       const taskId = await tx.createTask(
         manager.subagentTask,
@@ -313,6 +320,7 @@ export async function spawnWarmImpl(
         `The warm worker is busy (${current.key}); use subagent_spawn for a parallel task.`,
       );
     }
+    assertConcurrencyCapacity(doc.sessions, manager.maxConcurrent);
     const taskId = await tx.createTask(
       manager.subagentTask,
       { key: current.key },
