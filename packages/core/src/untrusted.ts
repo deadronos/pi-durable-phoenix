@@ -118,7 +118,7 @@ export function sanitizeUntrustedText(text: string): string {
   return text.replaceAll(ANSI_ESCAPE, "").replaceAll(INVISIBLE_CHARS, "");
 }
 
-/** Already fenced by us: do not fence twice. */
+/** Advisory prefix check for an existing fence marker; never used to skip fencing. */
 export function isMarkedUntrusted(text: string): boolean {
   return text.trimStart().startsWith(UNTRUSTED_BEGIN);
 }
@@ -140,7 +140,6 @@ export function markUntrusted(
   meta: UntrustedMeta,
   policy: UntrustedPolicy = DEFAULT_UNTRUSTED_POLICY,
 ): string {
-  if (isMarkedUntrusted(text)) return text;
   const clean = sanitizeUntrustedText(text);
   const bytes = Buffer.byteLength(clean, "utf8");
   let body = clean;
@@ -152,7 +151,7 @@ export function markUntrusted(
   }
   const neutralised = body
     .replaceAll(UNTRUSTED_END, "[untrusted content end\\u2011escaped]")
-    .replaceAll(UNTRUSTED_BEGIN, "[untrusted content begin\\u2011escaped");
+    .replaceAll(UNTRUSTED_BEGIN, "[untrusted content\\u2011escaped begin");
   const attributes = [
     `tool=${meta.tool}`,
     meta.source === undefined ? null : `source=${meta.source}`,

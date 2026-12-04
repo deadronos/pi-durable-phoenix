@@ -1,4 +1,9 @@
-import { desktopDisplay, type DesktopAction, type DesktopConfig } from "@pi-phoenix/core";
+import {
+  desktopDisplay,
+  isSafeBrowserUrl,
+  type DesktopAction,
+  type DesktopConfig,
+} from "@pi-phoenix/core";
 import type { DesktopInputAction, DesktopRunner, DesktopStatus } from "./types.ts";
 import { isValidKeysym } from "./input.ts";
 
@@ -111,6 +116,12 @@ export function createDesktopInputHandler(deps: {
         };
       }
       case "launch_browser": {
+        if (action.url !== undefined && !isSafeBrowserUrl(action.url)) {
+          return {
+            ok: false,
+            message: `browser url must not be empty, contain control characters, or start with "-": got ${JSON.stringify(action.url.slice(0, 40))}`,
+          };
+        }
         deps.launchBrowser(config, action.url);
         deps.record({ ts: stamp, action: "launch_browser", url: action.url, window });
         await deps.settle(config.inputSettleMs);

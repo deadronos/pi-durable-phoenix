@@ -8,6 +8,7 @@ import {
   desktopDisplay,
   formatDesktopAction,
   isDesktopToolName,
+  isSafeBrowserUrl,
   resolveDesktopConfig,
 } from "@pi-phoenix/core";
 
@@ -85,8 +86,36 @@ describe("desktop command shapes (#78)", () => {
       "suppresses the --no-sandbox infobar in every screenshot",
     );
     assert.ok(args.includes("--window-size=1280,800"));
-    assert.equal(args.at(-1), "https://example.com");
-    assert.equal(buildBrowserArgs(config).at(-1), "about:blank");
+    assert.deepEqual(args.slice(-2), ["--", "https://example.com"]);
+    assert.deepEqual(buildBrowserArgs(config).slice(-2), ["--", "about:blank"]);
+  });
+
+  it("inserts `--` before the browser URL and rejects flag-shaped URLs (#240)", () => {
+    for (const safe of [
+      "https://example.com",
+      "http://localhost:8080/path?q=1-2",
+      "about:blank",
+      "file:///tmp/report.html",
+      " https://example.com ",
+    ]) {
+      assert.equal(isSafeBrowserUrl(safe), true, `${safe} should be accepted`);
+      const args = buildBrowserArgs(config, safe);
+      assert.deepEqual(args.slice(-2), ["--", safe.trim()]);
+    }
+
+    for (const unsafe of [
+      "--gpu-launcher=id",
+      "--remote-debugging-port=9222",
+      "-flag",
+      "  --no-sandbox",
+      "",
+      "   ",
+      "https://example.com\n--flag",
+      "https://example.com\u0000",
+    ]) {
+      assert.equal(isSafeBrowserUrl(unsafe), false, `${JSON.stringify(unsafe)} must be rejected`);
+      assert.throws(() => buildBrowserArgs(config, unsafe), /Unsafe browser URL/);
+    }
   });
 });
 

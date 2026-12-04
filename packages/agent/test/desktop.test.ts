@@ -347,7 +347,31 @@ describe("desktop lifecycle (#78)", () => {
       const browser = h.daemons.find((d) => d.command === "chromium");
       assert.ok(browser !== undefined);
       assert.ok(browser.args.includes(`--user-data-dir=${join(h.dataDir, "chromium")}`));
-      assert.equal(browser.args.at(-1), "https://example.com");
+      assert.deepEqual(browser.args.slice(-2), ["--", "https://example.com"]);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  it("rejects flag-shaped browser URLs without launching the browser (#240)", async () => {
+    const h = harness();
+    try {
+      await h.desktop.input({ action: "start" });
+      for (const url of [
+        "--remote-debugging-port=9222",
+        "-flag",
+        "  --gpu-launcher=id",
+        "",
+        "https://example.com\n--flag",
+      ]) {
+        const result = await h.desktop.input({ action: "launch_browser", url });
+        assert.equal(result.ok, false, `${JSON.stringify(url)} must be rejected`);
+      }
+      assert.equal(
+        h.daemons.some((d) => d.command === "chromium"),
+        false,
+        "a rejected URL must never launch the browser",
+      );
     } finally {
       h.cleanup();
     }

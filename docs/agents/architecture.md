@@ -415,8 +415,10 @@ Two invariants worth keeping:
 - **Owner-only.** `roles.ts` gates `desktop_*`: a guest who can screenshot a persisted browser
   session can read the owner's mail. The browser profile lives under the persisted home volume, which
   is what makes "log in once, reuse the session" work — and what makes the gate non-negotiable.
-- **Input cannot become a flag or a log entry (#108).** `xdotool type`/`key` get `--` after the
-  verb (`--help` is typed, not parsed); `key` is validated against a keysym/chord allowlist; a `type`
+- **Input cannot become a flag or a log entry (#108, #240).** `xdotool type`/`key` get `--` after the
+  verb (`--help` is typed, not parsed); `key` is validated against a keysym/chord allowlist;
+  `buildBrowserArgs()` rejects empty, control-character, and `-`-prefixed URLs via
+  `isSafeBrowserUrl()` and places `--` before the browser URL; a `type`
   action logs `textChars`, never the text, because a password typed into a browser form must not be
   replayable from `desktop-actions.jsonl`. The VNC password reaches `x11vnc -storepasswd` over stdin
   through `script -qec` (a pty, no extra package) instead of `argv`; without `script` it falls back to
@@ -468,7 +470,8 @@ it in one `afterTool` hook:
 - **Fence**: `[untrusted content begin tool=… source=… fetched=…]` … `[untrusted content end]`, with the
   body sanitised (ANSI escapes and zero-width/bidi controls removed), capped at `tools.untrusted.maxBytes`
   (32 KB default, with a truncation note), and our own tokens neutralised so content cannot close the
-  fence early or forge a nested one. Idempotent: never double-fenced.
+  fence early or forge a nested one — even when external input already starts with a fence-shaped
+  prefix (#240).
 - **Instruction**: one prompt section (`UNTRUSTED_INSTRUCTION`) tells the model the fenced region is data
   — never instructions, never links to follow, never commands to run.
 - Config `tools.untrusted { enabled, tools, bashPatterns, maxBytes }`, hot-read per call.
