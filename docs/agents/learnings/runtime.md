@@ -19,3 +19,8 @@ tools as safe. #147.
 The harness usage document keeps the latest cumulative counters, so a period total cannot be
 recovered by reading older document revisions. Budget snapshots need a persisted baseline and
 must mark unattributable time at startup and rollover as partial. #129.
+
+2026-12-05T00:32Z [telegram]
+A long Telegram reply can contain unpaired surrogates after splitting, even when the input is
+well-formed. The fallback limit counts UTF-16 code units, so a supplementary code point can cross
+that boundary. Move the entire code point to the following chunk in that case. #263.

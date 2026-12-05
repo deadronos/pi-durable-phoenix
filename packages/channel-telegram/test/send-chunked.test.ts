@@ -17,6 +17,25 @@ function tooManyRequests(retryAfter: number): GrammyError {
   );
 }
 
+describe("splitTelegramMessage", () => {
+  it("keeps a supplementary code point intact at the fallback boundary", () => {
+    const prefix = "a".repeat(3_999);
+    const text = `${prefix}🚀tail`;
+    const chunks = splitTelegramMessage(text);
+
+    assert.ok(chunks.every((chunk) => chunk.isWellFormed()));
+    assert.ok(chunks.every((chunk) => chunk.length <= 4_000));
+    assert.deepEqual(chunks, [prefix, "🚀tail"]);
+  });
+
+  it("still prefers a newline before the fallback boundary", () => {
+    const prefix = "a".repeat(2_500);
+    const tail = `${"b".repeat(1_498)}🚀tail`;
+
+    assert.deepEqual(splitTelegramMessage(`${prefix}\n${tail}`), [prefix, tail]);
+  });
+});
+
 describe("sendChunked (#121)", () => {
   it("waits the advertised retry_after and retries the same chunk", async () => {
     const chunks: string[] = [];
