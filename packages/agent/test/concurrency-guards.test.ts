@@ -152,7 +152,7 @@ describe("Concurrency guards (#244)", () => {
     }
   });
 
-  it("re-checks !isActive inside pruneSessionsImpl commit and only deletes reports for actually deleted keys", async () => {
+  it("applies retention to current rows and removes reports only for deleted sessions", async () => {
     const dir = mkdtempSync(join(tmpdir(), "phoenix-prune-race-"));
     try {
       const config = makeTempConfig(dir);
@@ -170,6 +170,7 @@ describe("Concurrency guards (#244)", () => {
         assert.ok(main);
         const now = Date.now();
         const archiveRaceKey = "agent:main:subagent-archive-race";
+        const settledKey = "agent:main:subagent-settled";
         const archiveSafeKey = "agent:main:subagent-archive-safe";
         const deleteRaceKey = "agent:main:subagent-delete-race";
         const deleteSafeKey = "agent:main:subagent-delete-safe";
@@ -178,6 +179,10 @@ describe("Concurrency guards (#244)", () => {
         await runtime.harness.commit(async (tx) => {
           const doc = await tx.doc(SessionsDoc);
           doc.sessions[archiveRaceKey] = makeSeedRecord(archiveRaceKey, main.conversationId, {
+            state: "done",
+            updatedAt: now - 20 * DAY_MS,
+          });
+          doc.sessions[settledKey] = makeSeedRecord(settledKey, main.conversationId, {
             state: "done",
             updatedAt: now - 20 * DAY_MS,
           });
@@ -199,7 +204,7 @@ describe("Concurrency guards (#244)", () => {
           });
 
           const reports = await tx.doc(SubagentReportsDoc);
-          for (const key of [deleteRaceKey, deleteSafeKey, deleteGoneKey]) {
+          for (const key of [settledKey, deleteRaceKey, deleteSafeKey, deleteGoneKey]) {
             reports.reports[`${key}:1`] = {
               id: `${key}:1`,
               key,
@@ -211,11 +216,18 @@ describe("Concurrency guards (#244)", () => {
           }
         }, BACKGROUND_CONTEXT);
 
+        const preview = await pruneSessionsImpl(manager, { dryRun: true });
+        assert.equal(preview.applied, false);
+        assert.deepEqual(preview.plan.archive, [archiveRaceKey, settledKey, archiveSafeKey]);
+        assert.deepEqual(preview.plan.delete, [deleteRaceKey, deleteSafeKey, deleteGoneKey]);
+        assert.equal((await manager.get(settledKey))?.state, "done");
+        assert.equal((await manager.get(deleteSafeKey))?.state, "archived");
+
         const result = await pruneSessionsImpl(
           manager,
           {},
           {
-            afterPlan: async () => {
+            beforeCommit: async () => {
               await runtime.harness.commit(async (tx) => {
                 const doc = await tx.doc(SessionsDoc);
                 const resumed = doc.sessions[archiveRaceKey];
@@ -223,11 +235,24 @@ describe("Concurrency guards (#244)", () => {
                 resumed.state = "running";
                 resumed.phase = "awaiting-run";
 
+                const settling = doc.sessions[settledKey];
+                assert.ok(settling);
+                settling.state = "running";
+                settling.phase = "awaiting-run";
+
                 const activeDelete = doc.sessions[deleteRaceKey];
                 assert.ok(activeDelete);
                 activeDelete.state = "waiting";
 
                 delete doc.sessions[deleteGoneKey];
+              }, BACKGROUND_CONTEXT);
+              await runtime.harness.commit(async (tx) => {
+                const doc = await tx.doc(SessionsDoc);
+                const settled = doc.sessions[settledKey];
+                assert.ok(settled);
+                settled.state = "failed";
+                settled.phase = null;
+                settled.updatedAt = Date.now();
               }, BACKGROUND_CONTEXT);
             },
           },
@@ -235,6 +260,11 @@ describe("Concurrency guards (#244)", () => {
         assert.equal(result.applied, true);
 
         const sessionsAfter = await manager.readAll();
+        assert.equal(sessionsAfter[settledKey]?.state, "failed");
+        assert.deepEqual(result.plan.archive, [archiveSafeKey]);
+        assert.deepEqual(result.plan.delete, [deleteSafeKey]);
+        assert.ok(result.plan.protected.includes(archiveRaceKey));
+        assert.ok(result.plan.protected.includes(deleteRaceKey));
         assert.equal(
           sessionsAfter[archiveRaceKey]?.state,
           "running",
@@ -253,6 +283,7 @@ describe("Concurrency guards (#244)", () => {
           reportsAfter?.reports[`${deleteRaceKey}:1`] !== undefined,
           "report for un-deleted session must stay",
         );
+        assert.ok(reportsAfter?.reports[`${settledKey}:1`]);
         assert.equal(
           reportsAfter?.reports[`${deleteSafeKey}:1`],
           undefined,

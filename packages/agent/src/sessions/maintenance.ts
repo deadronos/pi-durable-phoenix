@@ -140,35 +140,31 @@ export async function maybeCompactImpl(
 export async function pruneSessionsImpl(
   manager: SessionManager,
   options: { dryRun?: boolean } = {},
-  hooks: { afterPlan?: () => void | Promise<void> } = {},
+  hooks: { beforeCommit?: () => void | Promise<void> } = {},
 ): Promise<{
   plan: SessionPrunePlan;
   applied: boolean;
 }> {
-  const sessions = await manager.readAll();
-  const plan = planSessionPrune(sessions, Date.now(), manager.retention());
-  if (options.dryRun === true) return { plan, applied: false };
-  await hooks.afterPlan?.();
+  if (options.dryRun === true) {
+    const sessions = await manager.readAll();
+    const plan = planSessionPrune(sessions, Date.now(), manager.retention());
+    return { plan, applied: false };
+  }
+  await hooks.beforeCommit?.();
 
-  await manager.harness.commit(async (tx) => {
+  const plan = await manager.harness.commit(async (tx) => {
     const doc = await tx.doc(SessionsDoc);
     const now = Date.now();
-    for (const key of plan.archive) {
+    const currentPlan = planSessionPrune(doc.sessions, now, manager.retention());
+    for (const key of currentPlan.archive) {
       const record = doc.sessions[key];
-      if (record !== undefined && !isActive(record.state)) {
-        record.state = "archived";
-        normalizeSessionPhase(record);
-        record.updatedAt = now;
-      }
+      if (record === undefined) throw new Error(`Missing session to archive: ${key}`);
+      record.state = "archived";
+      normalizeSessionPhase(record);
+      record.updatedAt = now;
     }
-    const deletedKeys = new Set<string>();
-    for (const key of plan.delete) {
-      const record = doc.sessions[key];
-      if (record !== undefined && !isActive(record.state)) {
-        delete doc.sessions[key];
-        deletedKeys.add(key);
-      }
-    }
+    const deletedKeys = new Set(currentPlan.delete);
+    for (const key of deletedKeys) delete doc.sessions[key];
     if (deletedKeys.size > 0) {
       // Reports of deleted sessions go too, so the queue cannot grow on ghosts.
       const reportsDoc = await tx.doc(SubagentReportsDoc);
@@ -176,6 +172,7 @@ export async function pruneSessionsImpl(
         if (deletedKeys.has(report.key)) delete reportsDoc.reports[id];
       }
     }
+    return currentPlan;
   }, BACKGROUND_CONTEXT);
   return { plan, applied: true };
 }
