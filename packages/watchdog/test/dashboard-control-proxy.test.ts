@@ -148,10 +148,7 @@ describe("Watchdog control UI proxy", () => {
     const { dashboard } = controlProxyFixture(t);
     const { host, port } = await dashboard.start();
     const base = `http://${host}:${port}/api/control/v1`;
-    const headers = {
-      authorization: "Bearer control-test-token",
-      "content-type": "application/json",
-    };
+    const headers = { authorization: "Bearer control-test-token" };
 
     for (const [path, method, expectedAllow] of [
       ["/sessions/agent%3Amain%3Amain/prompt", "PUT", "POST"],
@@ -169,9 +166,34 @@ describe("Watchdog control UI proxy", () => {
       await res.text();
     }
 
-    const unknownPut = await fetch(base + "/private", { method: "PUT", headers });
-    assert.equal(unknownPut.status, 404);
-    await unknownPut.text();
+    for (const method of ["PUT", "POST", "DELETE"]) {
+      const res = await fetch(base + "/private", { method, headers });
+      assert.equal(res.status, 404, method);
+      await res.text();
+    }
+  });
+
+  it("keeps authentication, origin and JSON checks for supported mutations", async (t) => {
+    const { dashboard } = controlProxyFixture(t);
+    const { host, port } = await dashboard.start();
+    const url = `http://${host}:${port}/api/control/v1/sessions`;
+    const headers = { authorization: "Bearer control-test-token" };
+
+    const unauthorized = await fetch(url, { method: "POST" });
+    assert.equal(unauthorized.status, 401);
+    await unauthorized.text();
+
+    const crossOrigin = await fetch(url, {
+      method: "POST",
+      headers: { ...headers, origin: "https://example.com", "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(crossOrigin.status, 403);
+    await crossOrigin.text();
+
+    const nonJson = await fetch(url, { method: "POST", headers, body: "plain text" });
+    assert.equal(nonJson.status, 415);
+    assert.deepEqual(await nonJson.json(), { error: "Content-Type must be application/json" });
   });
 
   it("rejects malformed content-length headers with 400 on GET and POST", () => {
@@ -218,7 +240,10 @@ describe("Watchdog control UI proxy", () => {
         ["GET", "/api/control/v1/sessions"],
         ["POST", "/api/control/v1/sessions/agent%3Amain%3Amain/prompt"],
       ] as const) {
-        const result = invoke(method, path, { "content-length": badLength });
+        const result = invoke(method, path, {
+          "content-length": badLength,
+          ...(method === "POST" ? { "content-type": "application/json" } : {}),
+        });
         assert.equal(
           result.statusCode,
           400,

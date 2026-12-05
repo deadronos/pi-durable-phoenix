@@ -8,6 +8,7 @@ import {
   isControlUiSessionKey,
   normalizeControlUiTranscriptRequest,
 } from "../../core/src/node.ts";
+import { requireJsonContentType } from "./http-content-type.ts";
 
 const PREFIX = "/api/control";
 const UNAVAILABLE = "Agent control adapter unavailable";
@@ -176,6 +177,8 @@ export function createAgentControlProxy(
       sendJson(res, 405, { error: "Method not allowed" });
       return true;
     }
+    if (req.method === "POST" && !requireJsonContentType(req, res, sendJson)) return true;
+
     const contentLength = declaredContentLength(req.headers["content-length"]);
     if (contentLength === undefined) {
       res.setHeader("connection", "close");

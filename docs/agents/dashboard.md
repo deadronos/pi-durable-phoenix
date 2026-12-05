@@ -262,11 +262,12 @@ desktop that only Screen Sharing could reach before.
 - Baseline headers on every response: `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
   `Referrer-Policy: no-referrer`, and a CSP that keeps `connect-src 'self' ws: wss:` (SSE and the
   desktop tunnel) with `frame-ancestors 'none'`.
-- The `application/json` content-type guard runs **before** the control proxy, so
-  `POST /api/control/v1/*` mutations cannot slip a non-JSON body past it. `PUT` keeps its 405 from
-  the proxy and is guarded where the only PUT route (`/api/config`) lives. `DELETE` (`/api/auth/opencode`)
-  is guarded like `POST`: it used to be the one mutation method with no content-type check, so
-  scripted callers now send `content-type: application/json` even with no body.
+- The dashboard checks authentication and mutation origin before dispatching to the control proxy.
+  The proxy returns `404` for unknown routes and `405` with the route's `Allow` header for
+  unsupported methods. It requires `application/json` on allowed POST requests before reading the
+  body or forwarding the request (#264). Dashboard POST and DELETE requests outside the control
+  proxy and `PUT /api/config` use the same content-type guard. Scripted callers send the header
+  for `DELETE /api/auth/opencode` even with no body.
 - Backup downloads use `stream.pipeline`; a bare `createReadStream().pipe()` has no error handler,
   and an unhandled stream error kills the process. The UI fetches with `Authorization: Bearer` and
   saves a Blob, so the token never lands in a URL, history or `Referer`.

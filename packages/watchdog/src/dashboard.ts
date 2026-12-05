@@ -11,6 +11,7 @@ import { createCredentialConfigRoutes } from "./dashboard-routes/credentials-con
 import { createOperationRoutes } from "./dashboard-routes/operations.ts";
 import { createStatusEventRoutes } from "./dashboard-routes/status-events.ts";
 import { acceptsGzip, etagMatches } from "./http-cache.ts";
+import { requireJsonContentType } from "./http-content-type.ts";
 import type { SseWriter } from "./sse-writer.ts";
 import type { WatchdogSupervisor } from "./watchdog.ts";
 import {
@@ -401,29 +402,15 @@ export function createDashboardServer(
       return;
     }
 
-    // Any body-carrying mutation must be declared as JSON before anything reads it, including the
-    // control proxy: it used to run first, so `/api/control/v1/*` mutations skipped this check, and
-    // `DELETE /api/auth/opencode` skipped it entirely (#107). `PUT` keeps its 405 from the proxy
-    // (it never forwards one) and is guarded below, where the only PUT route lives.
-    const isJsonRequest = (): boolean =>
-      (req.headers["content-type"] ?? "").toLowerCase().includes("application/json");
-    const rejectNonJson = (): void => {
-      sendJson(res, 415, { error: "Content-Type must be application/json" });
-    };
+    if (controlProxy.handle(req, res, url)) return;
 
-    if ((method === "POST" || method === "DELETE") && !isJsonRequest()) {
-      rejectNonJson();
+    if ((method === "POST" || method === "DELETE") && !requireJsonContentType(req, res, sendJson)) {
       return;
     }
 
     if (handleDesktopStatic(req, res, url, sendJson)) return;
 
-    if (controlProxy.handle(req, res, url)) return;
-
-    if (method === "PUT" && !isJsonRequest()) {
-      rejectNonJson();
-      return;
-    }
+    if (method === "PUT" && !requireJsonContentType(req, res, sendJson)) return;
 
     if (await statusEventRoutes(method, url.pathname, req, res)) return;
     if (await operationRoutes(method, url.pathname, req, res)) return;
