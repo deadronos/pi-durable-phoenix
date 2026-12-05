@@ -200,6 +200,7 @@ export const PhoenixConfigSchema = obj({
       ),
       browser: opt(str()),
       autoStartBrowser: opt(bool()),
+      startOnBoot: opt(bool()),
       screenshotMaxBytes: opt(int({ minimum: 65_536, maximum: 33_554_432 })),
       inputSettleMs: opt(int({ minimum: 0, maximum: 5_000 })),
     }),
