@@ -1,58 +1,21 @@
 # Next Recommended Issue Batches
 
-Prioritized execution phases for the comprehensive review issues (#240–#249). Batches are ordered by security impact and operational risk, and grouped to minimize merge conflicts.
+Follow-ups from the review of #240–#249. Start with backup integrity, then land the independent session and Telegram fixes. Finish with Control UI request handling.
 
----
+## Batch 1 — Backup integrity and retention
 
-## Phase 1 — Security & Input Hardening
+- [ ] **[#260](https://github.com/deadronos/pi-durable-phoenix/issues/260) (P1)** — Protect published backup sets from failed retries and concurrent writers using the same stamp. Keep cleanup scoped to files owned by the failing run.
+- [ ] **[#262](https://github.com/deadronos/pi-durable-phoenix/issues/262) (P2)** — Use one stamp contract for creation, listing, and retention. Keep existing timestamped sets discoverable.
 
-Eliminate untrusted-content fence bypass, browser CLI flag injection, backup path traversal, and concurrent backup worker temp-file collisions.
+Land #260 first. Both issues touch `packages/backups/src/index.ts`, so build #262 on the publication changes from #260.
 
-- [x] **#240** — `security(core)`: remove `isMarkedUntrusted` short-circuit in `markUntrusted()` (or gate on explicit provenance) and add `--` before browser URL in `buildBrowserArgs()`. _(Merged in PR #251)_
-- [x] **#241** — `security(backups)`: validate `options.stamp` against `/^[a-zA-Z0-9_-]+$/`, add `randomUUID()` to temp suffixes, and write temp manifests with `{ flag: "wx" }`. _(Merged in PR #250)_
+## Batch 2 — Session retention and Telegram delivery
 
-**Execution note:** `#240` (`packages/core`) and `#241` (`packages/backups`) are completely disjoint and can run in parallel.
+- [ ] **[#261](https://github.com/deadronos/pi-durable-phoenix/issues/261) (P2)** — Plan and apply session retention in the same commit, using current session rows. Return the actions applied.
+- [ ] **[#263](https://github.com/deadronos/pi-durable-phoenix/issues/263) (P2)** — Keep Unicode code points intact when splitting long Telegram replies, including `/compact`.
 
----
+These issues touch separate packages and can run in parallel.
 
-## Phase 2 — Agent Session Correctness & Concurrency
+## Batch 3 — Control UI HTTP responses
 
-Fix subagent settlement/phase invariants, durable `SessionIo` routing, concurrency caps, prune races, and plugin reload serialization.
-
-- [x] **#242** — `bug(agent)`: read `current.conversationId` before waiting in `afterRun` (don't wait on `ROOT_CONVERSATION_ID`), and guard settle-failure catch commit with task ownership + `isActive` + `normalizeSessionPhase`. _(Merged in PR #253)_
-- [x] **#243** — `bug(agent)`: forward `(input, io)` in `createSessionsProxy` for `sendMessage`/`readInbox` and pass `io` to `sessionKeyForConversation`. _(Merged in PR #254)_
-- [x] **#244** — `bug(agent)`: enforce `maxConcurrent` in `spawnWarmImpl`, re-check `!isActive(record.state)` inside `pruneSessionsImpl`'s commit, and serialize `PluginManager.reload()`. _(Merged in PR #252)_
-
-**Execution note:** `#242`, `#243`, and `#244` touch mostly separate files under `packages/agent/src/sessions/` and `packages/agent/src/plugins.ts` and can be landed in one PR or sequentially.
-
----
-
-## Phase 3 — Watchdog & Control Proxy Resilience
-
-Prevent supervisor crashes from unhandled spawn/bind errors, validate `restart.flag`, and tighten Control UI proxy HTTP validation.
-
-- [x] **#245** — `bug(watchdog)`: attach `child.once("error", ...)` in `spawnSlotChild()` and `startCli()`, add `.catch()` to `dashboard.start()`, and validate `flag.targetSlot` before `executeSwap()`. _(Merged in PR #259)_
-- [x] **#246** — `bug(watchdog)`: reject malformed `content-length` with `400`, abort oversized `POST` bodies immediately with `413`, return `405` for unsupported methods on POST-only routes, fix `/desktop-foo` prefix match, and sync `docs/agents/dashboard.md`. _(Merged in PR #257)_
-
-**Execution note:** Both are watchdog-only and ride the next image rebuild; `#245` (`watchdog.ts`, `opencode-auth-cli.ts`) and `#246` (`agent-control-proxy.ts`, `desktop-proxy.ts`, `docs/agents/dashboard.md`) are disjoint.
-
----
-
-## Phase 4 — Telegram Channel Reliability & Redaction
-
-Fix secret redaction/clamping on approval edits, long `/compact` replies, and infinite 4xx retry loops.
-
-- [x] **#247** — `bug(telegram)`: wrap `result.summary` with `redactAndClamp` in approval callback `editMessageText`, switch `/compact` to `sendChunked`, and guard empty payloads / stop retrying permanent Telegram 4xx (`400`/`403`) errors in `drain()`. _(Merged in PR #258)_
-
-**Execution note:** Self-contained in `packages/channel-telegram` and deploys by swap.
-
----
-
-## Phase 5 — Core/Storage Edge Cases, Test Portability & Repo Hygiene
-
-Clean up low-severity edge cases, macOS test portability, and leftover refactor artifacts.
-
-- [x] **#248** — `bug(core,memory)`: hash serialized payload directly in `writeRebuildRequest()`, guard `process.loadEnvFile` with `env === process.env`, include `stat.size` in `PersonaManager` cache, and `mkdirSync` parent dir in `MemoryManager.writeNote()`. _(Merged in PR #256)_
-- [x] **#249** — `chore(repo)`: `realpathSync` temp paths in `packages/agent/test/worktrees.test.ts` (fixes macOS `/var` → `/private/var` failures), delete unused `packages/core/src/backups.ts` shim, and remove duplicate `oxfmt`/`oxlint` devDependencies from `packages/agent/package.json`. _(Merged in PR #255)_
-
-**Execution note:** `#248` and `#249` are small and can run in parallel or be combined.
+- [ ] **[#264](https://github.com/deadronos/pi-durable-phoenix/issues/264) (P3)** — Resolve control routes and allowed methods before checking the content type. Keep the JSON guard for supported mutations.
