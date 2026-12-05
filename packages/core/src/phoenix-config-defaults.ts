@@ -82,6 +82,7 @@ export function createDefaultPhoenixConfig(agentConfig: AgentConfig): ResolvedPh
       vnc: { enabled: true, port: 5900, bind: "0.0.0.0" },
       browser: "chromium",
       autoStartBrowser: false,
+      startOnBoot: false,
       screenshotMaxBytes: 4 * 1024 * 1024,
       inputSettleMs: 120,
     },

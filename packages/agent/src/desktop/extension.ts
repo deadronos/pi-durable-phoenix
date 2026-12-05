@@ -25,6 +25,21 @@ export function createDesktopExtension(options: DesktopExtensionOptions): Extens
       dataDir: options.dataDir,
     });
 
+  // #270: the VNC stack is lazy, so a restart leaves nothing listening on the VNC port and the
+  // noVNC page reports a bare "failed to connect". With `startOnBoot` the stack comes up with the
+  // agent instead — and a failure is logged rather than thrown, because a desktop that cannot start
+  // (no X, no x11vnc) must not stop the agent from booting.
+  const startupConfig = resolveDesktopConfig(options.configStore.get().desktop);
+  if (startupConfig.startOnBoot && startupConfig.enabled && startupConfig.vnc.enabled) {
+    void desktop.ensureStarted().catch((error: unknown) => {
+      console.warn(
+        `[pi-phoenix] desktop start-on-boot failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    });
+  }
+
   const statusTool = defineTool({
     name: "desktop_status",
     description:

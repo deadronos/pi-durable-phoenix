@@ -398,8 +398,11 @@ prune data nobody asked to prune.
 `packages/agent/src/desktop/`: `runner.ts` owns the injected command runner, `panel.ts` owns XFCE
 panel/dock configuration, `input.ts` validates key input, `input-handler.ts` handles desktop
 operations, `controller.ts` owns process lifecycle (`Xvfb` → `xfwm4` → `xfce4-panel` → `x11vnc` →
-browser, started lazily on first use) and the JSONL action log, and `extension.ts` registers
-`desktop_status`, `desktop_screenshot` and `desktop_input`. The public controller factory and its
+browser, started lazily on first use unless `desktop.startOnBoot` brings it up with the agent) and
+the JSONL action log, and `extension.ts` registers `desktop_status`, `desktop_screenshot` and
+`desktop_input`. `startOnBoot` exists because the lazy default leaves the VNC port closed after a
+restart, which the noVNC page can only report as "failed to connect" (#270); a failed boot start is
+logged and never blocks the agent. The public controller factory and its
 injected runner/default behavior remain stable.
 
 The split is the bundled capability boundary (#210): the **agent** owns the desktop lifecycle and

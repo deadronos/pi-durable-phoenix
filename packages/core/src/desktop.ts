@@ -43,6 +43,15 @@ export type DesktopConfig = {
   browser: string;
   /** Start the browser with the display. */
   autoStartBrowser: boolean;
+  /**
+   * Start the desktop stack (Xvfb → window manager → x11vnc) when the agent boots (#270).
+   *
+   * Without it the stack is lazy — it starts on the first `desktop_*` call — so after a restart
+   * nothing listens on the VNC port and the noVNC page reports a bare "failed to connect" until
+   * someone asks the agent for a screenshot. Default false: X, a window manager, x11vnc and a
+   * browser profile cost memory for a feature many turns never touch.
+   */
+  startOnBoot: boolean;
   /** Reject screenshots larger than this (base64 payload, so ~4 MB raw → ~5.4 MB encoded). */
   screenshotMaxBytes: number;
   /** Settle delay after synthetic input before a screenshot is taken, so the UI can repaint. */
@@ -60,6 +69,7 @@ export const DEFAULT_DESKTOP_CONFIG: DesktopConfig = {
   vnc: { enabled: true, port: 5900, bind: "0.0.0.0" },
   browser: "chromium",
   autoStartBrowser: false,
+  startOnBoot: false,
   screenshotMaxBytes: 4 * 1024 * 1024,
   inputSettleMs: 120,
 };
@@ -117,6 +127,7 @@ export function resolveDesktopConfig(value?: unknown): DesktopConfig {
     },
     browser,
     autoStartBrowser: raw.autoStartBrowser === true,
+    startOnBoot: raw.startOnBoot === true,
     screenshotMaxBytes: clampInt(
       raw.screenshotMaxBytes,
       64 * 1024,
