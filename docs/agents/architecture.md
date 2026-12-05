@@ -408,7 +408,7 @@ injected runner/default behavior remain stable.
 The split is the bundled capability boundary (#210): the **agent** owns the desktop lifecycle and
 its tools, **core** owns the shared config/command contract, and the **watchdog** owns the
 browser-facing transport (`packages/watchdog/src/desktop-proxy.ts`: noVNC static serving, WebSocket
-upgrade checks, and proxy authorization). The watchdog never imports agent code. Desktop stays
+upgrade checks, proxy authorization, and a 503 that names a dead display instead of a bodiless 502). The watchdog never imports agent code. Desktop stays
 agent-local; a second consumer or an independent distribution is the trigger to revisit a workspace
 package.
 
