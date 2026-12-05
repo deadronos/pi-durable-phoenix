@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -404,32 +412,100 @@ describe("backup sets (#57)", () => {
     }
   });
 
-  // #241: concurrent worker threads share process.pid, so per-run randomUUID() suffixes keep temp
-  // files isolated even when multiple workers snapshot under the same stamp at once.
-  it("isolates temp files across concurrent backup workers with the same stamp", async () => {
+  it("preserves a published set when a same-stamp retry fails", () => {
+    const f = fixture();
+    try {
+      const stamp = "2026-12-04T11-00-00-000Z";
+      const set = createBackupSet(f.sources, f.backupsDir, { stamp });
+      const contents = new Map(
+        [set.manifestPath, ...set.files.map(({ path }) => path)].map((path) => [
+          path,
+          readFileSync(path),
+        ]),
+      );
+      let checks = 0;
+      assert.throws(
+        () =>
+          createBackupSet(f.sources, f.backupsDir, {
+            stamp,
+            verify: (path) =>
+              ++checks === 2 ? { ok: false, messages: ["failed"] } : checkSqliteIntegrity(path),
+          }),
+        /already published|failed integrity_check/,
+      );
+      for (const [path, original] of contents) {
+        assert.deepEqual(readFileSync(path), original);
+      }
+      assert.equal(checks, 0, "a published stamp is rejected before copying");
+      assert.deepEqual(
+        readdirSync(f.backupsDir).toSorted(),
+        [...contents.keys()].map((path) => basename(path)).toSorted(),
+      );
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("preserves an existing member when publication fails partway", () => {
+    const f = fixture();
+    try {
+      const stamp = "2026-12-04T11-30-00-000Z";
+      const published = createBackupSet(f.sources, f.backupsDir, { stamp });
+      rmSync(published.manifestPath);
+      for (const file of published.files.filter(({ name }) => !name.startsWith("memory-"))) {
+        rmSync(file.path);
+      }
+      const existing = join(f.backupsDir, `memory-${stamp}.sqlite`);
+      const original = readFileSync(existing);
+      assert.throws(() => createBackupSet(f.sources, f.backupsDir, { stamp }), /EEXIST/);
+      assert.deepEqual(readdirSync(f.backupsDir), [basename(existing)]);
+      assert.deepEqual(readFileSync(existing), original);
+    } finally {
+      f.cleanup();
+    }
+  });
+
+  it("publishes exactly one coherent set across concurrent workers with the same stamp", async () => {
     const f = fixture();
     try {
       const stamp = "2026-12-04T12-00-00-000Z";
-      const runs = await Promise.all([
-        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
-        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
-        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
-        createBackupSetAsync(f.sources, f.backupsDir, { stamp }),
-      ]);
-      for (const run of runs) {
-        assert.equal(run.mode, "worker");
-        assert.equal(run.set.stamp, stamp);
-        assert.equal(run.set.files.length, 4);
+      const attempts = [1, 2, 3, 4].map((writer) => {
+        const path = join(f.dir, `writer-${writer}.json`);
+        writeFileSync(path, JSON.stringify({ writer, payload: "x".repeat(writer) }));
+        const inputs: BackupSource[] = [
+          ...f.sources.filter(({ kind }) => kind === "sqlite"),
+          { label: `writer-${writer}`, path, kind: "file" },
+        ];
+        return createBackupSetAsync(inputs, f.backupsDir, { stamp });
+      });
+      const results = await Promise.allSettled(attempts);
+      const successes = results.filter((result) => result.status === "fulfilled");
+      assert.equal(successes.length, 1);
+      const winner = successes[0]?.value;
+      assert.ok(winner);
+      for (const result of results.filter((attempt) => attempt.status === "rejected")) {
+        assert.match(String(result.reason), /already published|being written/);
       }
-      assert.deepEqual(
-        readdirSync(f.backupsDir).filter((name) => name.includes(".tmp-")),
-        [],
-        "no temp files should remain after concurrent worker runs finish",
+
+      const [set, ...others] = listBackupSets(f.backupsDir);
+      assert.deepEqual(others, []);
+      assert.ok(set);
+      assert.equal(set.stamp, stamp);
+      const manifest: { files: Array<{ name: string; sizeBytes: number }> } = JSON.parse(
+        readFileSync(set.manifestPath, "utf8"),
       );
-      const sets = listBackupSets(f.backupsDir);
-      assert.equal(sets.length, 1);
-      assert.equal(sets[0]?.files.length, 4);
-      for (const file of sets[0]?.files.filter((entry) => entry.name.endsWith(".sqlite")) ?? []) {
+      const members = set.files.map(({ name, sizeBytes }) => ({ name, sizeBytes }));
+      assert.deepEqual(
+        manifest.files
+          .map(({ name, sizeBytes }) => ({ name, sizeBytes }))
+          .toSorted((a, b) => a.name.localeCompare(b.name)),
+        members,
+      );
+      assert.deepEqual(
+        readdirSync(f.backupsDir).toSorted(),
+        [basename(set.manifestPath), ...winner.set.files.map(({ name }) => name)].toSorted(),
+      );
+      for (const file of set.files.filter(({ name }) => name.endsWith(".sqlite"))) {
         assert.equal(checkSqliteIntegrity(file.path).ok, true, `${file.name} should be valid`);
       }
     } finally {
