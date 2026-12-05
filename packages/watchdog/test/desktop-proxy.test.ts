@@ -386,3 +386,73 @@ describe("noVNC socket-slot reservation (#107)", () => {
     }
   });
 });
+
+describe("dashboard explains a dead display (#271)", () => {
+  it("answers 503 with the port and the remedy when nothing listens", async () => {
+    // A port that is closed rather than a listener that is slow: pick one and stop it.
+    const probe = createTcpServer(() => undefined);
+    await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+    const deadPort = (probe.address() as { port: number }).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+
+    const dir = mkdtempSync(join(tmpdir(), "phoenix-novnc-down-"));
+    writeFileSync(
+      join(dir, "phoenix.config.json"),
+      JSON.stringify({ desktop: { vnc: { port: deadPort } } }),
+    );
+    const lines: string[] = [];
+    const proxy = createDesktopSocketProxy({ dataDir: dir, log: (line) => lines.push(line) });
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(404);
+      res.end();
+    });
+    server.on("upgrade", (req, socket, head) => {
+      if (proxy.handleUpgrade(req, socket, head)) return;
+      socket.destroy();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+
+    const attempt = () =>
+      new Promise<string>((resolve) => {
+        const socket = connect(port, "127.0.0.1");
+        let data = "";
+        socket.on("data", (chunk) => (data += chunk.toString()));
+        socket.on("close", () => resolve(data));
+        socket.on("error", () => resolve(data));
+        socket.write(
+          [
+            "GET /desktop/websockify HTTP/1.1",
+            `Host: 127.0.0.1:${String(port)}`,
+            "Connection: Upgrade",
+            "Upgrade: websocket",
+            "Sec-WebSocket-Version: 13",
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==",
+            "",
+            "",
+          ].join("\r\n"),
+        );
+      });
+
+    try {
+      const first = await attempt();
+      assert.match(first, /^HTTP\/1\.1 503 Service Unavailable/);
+      // The message is the whole point: it must name the port and both remedies.
+      assert.match(first, new RegExp(String(deadPort)));
+      assert.match(first, /desktop_input start/);
+      assert.match(first, /startOnBoot/);
+      assert.match(first, /content-type: application\/json/i);
+
+      // A retrying browser must not fill the log: one line for the transition.
+      await attempt();
+      await attempt();
+      const downLines = lines.filter((line) => line.includes("display is not listening"));
+      assert.equal(downLines.length, 1, "one line per transition, not per retry");
+    } finally {
+      proxy.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

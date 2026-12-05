@@ -324,6 +324,11 @@ OS hands that URL to the Screen Sharing app; Safari and every other browser cann
 Firefox, or an iPad on the tailnet. There is **no `websockify` process**: the dashboard opens a plain
 TCP connection to `127.0.0.1:5900` and pipes both directions, which is all websockify does.
 
+When nothing listens on the VNC port, the upgrade is answered **503 with a JSON body** naming the
+port and both remedies (`desktop_input start`, `desktop.startOnBoot`) instead of a bodiless 502 —
+a browser can only render "failed to connect", so the reason has to travel in the response. One log
+line per transition, not per retry (#271).
+
 **The proxy is not authentication.** The dashboard may have no token at all, so the RFB password
 (`x11vnc -rfbauth`) remains the gate — noVNC prompts for it. What the proxy changes is reachability:
 anything that can reach `:3030` can now reach the VNC port, which is one more reason `:3030` stays

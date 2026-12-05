@@ -212,9 +212,31 @@ export function createDesktopSocketProxy(options: {
 }): DesktopSocketProxy {
   const sockets = new Set<UpgradeSocket>();
   const log = options.log ?? (() => {});
+  // A browser retries a dead display every couple of seconds; log the transition, not the retries.
+  let downLogged = false;
 
   function reject(socket: UpgradeSocket, status: string): void {
     socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+    socket.destroy();
+  }
+
+  /**
+   * Refuse with a reason the browser can show (#271). A bare `502` with no body reaches the owner as
+   * "failed to connect to server" — the one message that names neither the port, the cause, nor what
+   * to do about it, for a failure the proxy had already diagnosed.
+   */
+  function rejectWithBody(socket: UpgradeSocket, status: string, message: string): void {
+    const body = JSON.stringify({ error: message });
+    socket.end(
+      [
+        `HTTP/1.1 ${status}`,
+        "Connection: close",
+        "Content-Type: application/json",
+        `Content-Length: ${String(Buffer.byteLength(body))}`,
+        "",
+        body,
+      ].join("\r\n"),
+    );
     socket.destroy();
   }
 
@@ -245,6 +267,7 @@ export function createDesktopSocketProxy(options: {
 
       upstream.on("connect", () => {
         upgraded = true;
+        downLogged = false;
         const accept = createHash("sha1").update(`${key}${WS_GUID}`).digest("base64");
         socket.write(
           [
@@ -311,7 +334,25 @@ export function createDesktopSocketProxy(options: {
           closeBoth("upstream error");
           return;
         }
-        if (!socket.destroyed) reject(socket, "502 Bad Gateway");
+        if (!socket.destroyed) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ECONNREFUSED" || code === "ECONNRESET" || code === "EHOSTUNREACH") {
+            if (!downLogged) {
+              log(
+                `[desktop] display is not listening on 127.0.0.1:${String(port)} (${String(code)}); noVNC cannot connect until the desktop starts`,
+              );
+              downLogged = true;
+            }
+            rejectWithBody(
+              socket,
+              "503 Service Unavailable",
+              `the desktop display is not running on 127.0.0.1:${String(port)} (${String(code)}) — ` +
+                "ask the agent to start it (desktop_input start) or set desktop.startOnBoot",
+            );
+          } else {
+            reject(socket, "502 Bad Gateway");
+          }
+        }
         sockets.delete(socket);
       });
       socket.on("error", () => closeBoth("client error"));
