@@ -360,16 +360,16 @@ by a second implementation that can drift. The agent's scheduled and `/backup` p
 watchdog's manual path still calls the synchronous `createBackupSet()` because `packages/watchdog`
 needs an image rebuild.
 
-Three durability details came out of the same issue: `integrity_check` runs **once per copy** (the
-set builder reuses the result `createSqliteBackup()` already computed instead of verifying the file a
-second time), a set that fails halfway deletes the members it had already written and its manifest
-(they were otherwise invisible to `listBackupSets()` and therefore never pruned), and the manifest is
-written exclusively (`wx`) to `backup-<stamp>.json.tmp-<pid>-<uuid>` then renamed (while `stamp` is
-validated against `/^[a-zA-Z0-9_-]+$/` before path construction), so a reader never sees a truncated
-manifest for a set whose files exist and concurrent workers sharing a PID never collide (#241).
-`stampOf()` also accepts hyphenated labels now (`pre-pr49-…`), which
-`createSqliteBackup()`'s own sanitizer had been producing all along; before that, such a set could
-neither be listed nor pruned.
+The set builder reuses the result of `createSqliteBackup()` so each copy runs
+`integrity_check` once. Each run stages its files with a unique `.tmp-<pid>-<uuid>` suffix
+and creates an exclusive `backup-<stamp>.lock` directory before copying (#260). A competing
+writer fails immediately, and a writer holding the reservation rejects an existing manifest.
+
+The writer publishes verified members as hard links from their staged paths. Each link fails if
+the final path already exists. The manifest is staged with exclusive creation (`wx`) and linked
+last, so readers only see complete manifests. Failure cleanup removes the run's staged files and
+any final member paths it linked successfully. The reservation is released after cleanup.
+`stampOf()` supports hyphenated labels such as `pre-pr49` in listing and retention.
 
 Deploy state follows the same rule: `loadOrInitDeployState()` validates `activeSlot`,
 `lastKnownGoodSlot` and `generation`, and rebuilds a malformed file **from the `current` symlink**

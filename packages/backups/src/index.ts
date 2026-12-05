@@ -3,9 +3,11 @@ import {
   constants,
   copyFileSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
-  renameSync,
+  rmdirSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -42,6 +44,10 @@ function validateNameSuffix(nameSuffix: string): void {
   }
 }
 
+function sanitizeLabel(label: string, fallback: string): string {
+  return label.replace(/[^a-zA-Z0-9_-]/g, "") || fallback;
+}
+
 /**
  * Create an online SQLite snapshot using VACUUM INTO, which safely produces a
  * self-contained, defragmented copy even while WAL writers are active.
@@ -54,9 +60,8 @@ export function createSqliteBackup(
     stamp?: string;
     verify?: (dbPath: string) => SqliteIntegrityResult;
     /**
-     * Appended to the produced filename so a caller can copy under a temporary name and rename into
-     * place once the whole set exists (#116). Defaults to none: `listBackups()`/`stampOf()` only see
-     * names that end in `.sqlite`, so a `.tmp-<pid>-<uuid>` copy is invisible to every reader.
+     * Appended to the produced filename so a caller can stage a copy before publishing the whole
+     * set (#116). Defaults to none. Readers skip copies with a `.tmp-<pid>-<uuid>` suffix.
      */
     nameSuffix?: string;
   } = {},
@@ -67,7 +72,7 @@ export function createSqliteBackup(
     throw new Error(`Source database does not exist: ${sourceDbPath}`);
   }
   mkdirSync(backupsDir, { recursive: true });
-  const safePrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "") || "agent";
+  const safePrefix = sanitizeLabel(prefix, "agent");
   const filename = `${safePrefix}-${stamp}.sqlite${options.nameSuffix ?? ""}`;
   const targetPath = join(backupsDir, filename);
 
@@ -227,13 +232,21 @@ export function createBackupSet(
   const stamp = resolveStamp(options.stamp);
   mkdirSync(backupsDir, { recursive: true });
   const manifestPath = join(backupsDir, `backup-${stamp}.json`);
-  // Members are copied under `<name>.tmp-<pid>-<uuid>` and renamed into place only after every
-  // member exists (#116, #241). A worker killed mid-copy — container stop, OOM, SIGKILL on restart
-  // — then leaves `.tmp-*` files, which `stampOf()` ignores, instead of final-named members with no
-  // manifest that used to read as a healthy set. `randomUUID()` isolates concurrent workers sharing
-  // `process.pid`. A stamp only counts once its manifest exists (`listBackupSets()`).
+  // The unique suffix isolates temporary paths, including workers sharing a process ID.
   const suffix = `.tmp-${String(process.pid)}-${randomUUID()}`;
-  sweepStaleTempFiles(backupsDir);
+  const tempManifestPath = `${manifestPath}${suffix}`;
+
+  // Every writer must reserve the stamp, including workers in different processes. Acquire the
+  // reservation before checking the manifest so the check and publication share the same owner.
+  const reservationPath = join(backupsDir, `backup-${stamp}.lock`);
+  try {
+    mkdirSync(reservationPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(`Backup stamp "${stamp}" is already being written.`, { cause: error });
+    }
+    throw error;
+  }
 
   interface Member {
     label: string;
@@ -244,39 +257,42 @@ export function createBackupSet(
     integrity?: SqliteIntegrityResult;
   }
   const members: Member[] = [];
+  const tempPaths = [tempManifestPath];
+  const publishedPaths: string[] = [];
 
   try {
+    if (lstatSync(manifestPath, { throwIfNoEntry: false }) !== undefined) {
+      throw new Error(`Backup stamp "${stamp}" is already published.`);
+    }
+    sweepStaleTempFiles(backupsDir);
+
     for (const source of sources) {
       if (!existsSync(source.path)) continue;
-      if (source.kind === "sqlite") {
-        const entry = createSqliteBackup(source.path, backupsDir, source.label, {
+      const isSqlite = source.kind === "sqlite";
+      const safeLabel = sanitizeLabel(source.label, isSqlite ? "agent" : "file");
+      const extension = isSqlite ? ".sqlite" : source.path.endsWith(".json") ? ".json" : "";
+      const name = `${safeLabel}-${stamp}${extension}`;
+      const tempPath = join(backupsDir, `${name}${suffix}`);
+      tempPaths.push(tempPath);
+      let integrity: SqliteIntegrityResult | undefined;
+      if (isSqlite) {
+        const entry = createSqliteBackup(source.path, backupsDir, safeLabel, {
           stamp,
           nameSuffix: suffix,
           ...(options.verify === undefined ? {} : { verify: options.verify }),
         });
-        const name = entry.name.slice(0, -suffix.length);
-        members.push({
-          label: source.label,
-          name,
-          kind: source.kind,
-          tempPath: entry.path,
-          path: join(backupsDir, name),
-          // `createSqliteBackup()` already verified this copy. Verifying it again here is what the
-          // issue counted as a duplicate `integrity_check` (#116): one check per database.
-          integrity: entry.integrity,
-        });
-        continue;
+        // The SQLite copy already passed its integrity check.
+        integrity = entry.integrity;
+      } else {
+        copyFileSync(source.path, tempPath, constants.COPYFILE_EXCL);
       }
-      const safeLabel = source.label.replace(/[^a-zA-Z0-9_-]/g, "") || "file";
-      const name = `${safeLabel}-${stamp}${source.path.endsWith(".json") ? ".json" : ""}`;
-      const tempPath = join(backupsDir, `${name}${suffix}`);
-      copyFileSync(source.path, tempPath, constants.COPYFILE_EXCL);
       members.push({
         label: source.label,
         name,
         kind: source.kind,
         tempPath,
         path: join(backupsDir, name),
+        ...(integrity === undefined ? {} : { integrity }),
       });
     }
 
@@ -284,20 +300,24 @@ export function createBackupSet(
       throw new Error("No backup sources existed; refusing to record an empty backup set.");
     }
 
-    for (const member of members) renameSync(member.tempPath, member.path);
+    for (const member of members) {
+      // Linking publishes atomically without replacing a preexisting member.
+      linkSync(member.tempPath, member.path);
+      publishedPaths.push(member.path);
+    }
 
-    const renamed = members.map((member) => {
+    const published = members.map((member) => {
       const stat = statSync(member.path);
       return { member, sizeBytes: stat.size, createdAt: new Date(stat.mtimeMs).toISOString() };
     });
-    const files: BackupEntry[] = renamed.map(({ member, sizeBytes, createdAt }) => ({
+    const files: BackupEntry[] = published.map(({ member, sizeBytes, createdAt }) => ({
       name: member.name,
       path: member.path,
       sizeBytes,
       createdAt,
       ...(member.integrity === undefined ? {} : { integrity: member.integrity }),
     }));
-    const manifestFiles: BackupManifestFile[] = renamed.map(({ member, sizeBytes }) => ({
+    const manifestFiles: BackupManifestFile[] = published.map(({ member, sizeBytes }) => ({
       label: member.label,
       name: member.name,
       kind: member.kind,
@@ -308,25 +328,24 @@ export function createBackupSet(
     // The manifest is written last and atomically: it is the marker that makes a set visible, so a
     // set whose manifest is missing is not listed, not counted for retention and not reported
     // healthy (#116).
-    const tempManifestPath = `${manifestPath}${suffix}`;
     writeFileSync(
       tempManifestPath,
       `${JSON.stringify({ stamp, createdAt: new Date().toISOString(), files: manifestFiles }, null, 2)}\n`,
       { encoding: "utf8", flag: "wx" },
     );
-    renameSync(tempManifestPath, manifestPath);
-
-    return { stamp, files, manifestPath, createdAt: new Date().toISOString() };
+    const set = { stamp, files, manifestPath, createdAt: new Date().toISOString() };
+    linkSync(tempManifestPath, manifestPath);
+    return set;
   } catch (error) {
-    // A partial set is worse than no set: it would restore as if the missing members never existed,
-    // and pruning works by stamp, so orphans would outlive their set (#116). Removing both paths is
-    // deliberate — a member may have been renamed into place before the failure.
-    for (const member of members) {
-      removeQuietly(member.tempPath);
-      removeQuietly(member.path);
-    }
-    removeQuietly(`${manifestPath}${suffix}`);
+    for (const path of publishedPaths) removeQuietly(path);
     throw error;
+  } finally {
+    for (const path of tempPaths) removeQuietly(path);
+    try {
+      rmdirSync(reservationPath);
+    } catch {
+      // Preserve the publication outcome if releasing the reservation fails.
+    }
   }
 }
 
@@ -349,8 +368,7 @@ export interface BackupSetRun {
  * integrity_check` on a 43 MB `agent.sqlite` blocks the agent's timers, heartbeats and HTTP
  * handlers for hundreds of milliseconds. This runs the exact same function in a worker thread, so
  * the semantics (#57/#85: one stamp per set, manifest, one integrity check per copy, corrupt copy
- * deleted, retention by set) are identical by construction, and the main thread only sees file
- * renames.
+ * deleted, retention by set) are identical by construction, and the main thread receives the result after publication.
  */
 export async function createBackupSetAsync(
   sources: readonly BackupSource[],
@@ -450,7 +468,7 @@ export function pruneBackupSets(backupsDir: string, retainCount: number): string
 /**
  * Age after which a `.tmp-*` leftover or a manifest-less stamp is garbage (#116).
  *
- * It has to be long enough to cover the tiny window in which a live writer has renamed a set's
+ * It has to be long enough to cover the tiny window in which a live writer has published a set's
  * members but not yet written its manifest: deleting what that writer just produced would leave a
  * manifest pointing at missing files.
  */
@@ -483,7 +501,7 @@ function sweepStaleTempFiles(backupsDir: string, now = Date.now()): string[] {
       continue;
     }
     if (!stat.isFile()) continue;
-    // A live writer may still rename its temporary members into place.
+    // A live writer may still publish its temporary members.
     if (now - stat.mtimeMs < STALE_TEMP_MS) continue;
     if (!isTemp && hasManifest(backupsDir, name)) continue;
     try {

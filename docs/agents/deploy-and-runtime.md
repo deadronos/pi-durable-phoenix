@@ -173,11 +173,17 @@ Fixed in two places:
 `/status` now reports `Backups: N set(s), newest Xh ago` (or `none yet`, or `disabled`), so a stalled
 scheduler is visible instead of silent.
 
+The runtime backup filesystem must support hard links within `backups/`. An interrupted writer
+can leave an empty `backup-<stamp>.lock` directory. Future scheduled runs use fresh stamps. To reuse
+that exact stamp, stop backup writers before removing the empty reservation with `rmdir`. If no
+manifest was published, the normal stale-file sweep clears orphaned members after one hour. If a
+manifest exists, the stamp remains published.
+
 ### Restore drill (executed 2026-12-01, not just documented)
 
 ```bash
 # 1. pick a set and restore it somewhere scratch — never over the live database
-stamp=$(ls /app/runtime/backups | grep '^backup-' | tail -1 | sed 's/backup-//;s/\.json//')
+stamp=$(ls /app/runtime/backups | grep '^backup-.*\.json$' | tail -1 | sed 's/backup-//;s/\.json//')
 mkdir -p /tmp/restore
 cp /app/runtime/backups/agent-$stamp.sqlite /tmp/restore/agent.sqlite
 
