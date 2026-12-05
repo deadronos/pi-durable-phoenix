@@ -369,7 +369,10 @@ The writer publishes verified members as hard links from their staged paths. Eac
 the final path already exists. The manifest is staged with exclusive creation (`wx`) and linked
 last, so readers only see complete manifests. Failure cleanup removes the run's staged files and
 any final member paths it linked successfully. The reservation is released after cleanup.
-`stampOf()` supports hyphenated labels such as `pre-pr49` in listing and retention.
+Backup creation, listing, and retention share the existing timestamp-shaped stamp format (#262).
+Explicit stamps such as `2026-12-01T14-30-00-000Z` are supported. Arbitrary labels such as
+`manual_1` are rejected before creating files. Backup source labels can still contain hyphens,
+as in `pre-pr49`.
 
 Deploy state follows the same rule: `loadOrInitDeployState()` validates `activeSlot`,
 `lastKnownGoodSlot` and `generation`, and rebuilds a malformed file **from the `current` symlink**

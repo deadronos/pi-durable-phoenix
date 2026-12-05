@@ -28,7 +28,9 @@ export interface BackupEntry {
   integrity?: SqliteIntegrityResult;
 }
 
-const VALID_STAMP_RE = /^[a-zA-Z0-9_-]+$/;
+// Keep the historical filename grammar so existing timestamped sets stay discoverable.
+const STAMP_PATTERN = /\d{4}-\d{2}-\d{2}T[0-9-]+Z/.source;
+const VALID_STAMP_RE = new RegExp(`^${STAMP_PATTERN}$`);
 
 function resolveStamp(stamp?: string): string {
   const value = stamp ?? new Date().toISOString().replace(/[:.]/g, "-");
@@ -533,7 +535,7 @@ function hasManifest(backupsDir: string, fileName: string): boolean {
  * Before #116 the label class excluded `-`, so a hyphenated label produced a set that
  * `listBackupSets()` could not see and `pruneBackupSets()` therefore never deleted.
  */
-const BACKUP_NAME_RE = /^[a-zA-Z0-9_-]+?-(\d{4}-\d{2}-\d{2}T[0-9-]+Z)\.(sqlite|json)$/;
+const BACKUP_NAME_RE = new RegExp(`^[a-zA-Z0-9_-]+?-(${STAMP_PATTERN})\\.(?:sqlite|json)$`);
 
 function stampOf(name: string): string | undefined {
   const match = BACKUP_NAME_RE.exec(name);

@@ -122,13 +122,16 @@ describe("backup sets (#57)", () => {
     const f = fixture();
     try {
       for (const stamp of [
-        "2026-12-01T10-00-00-000Z",
+        "2026-12-01T10-00-00Z",
         "2026-12-01T11-00-00-000Z",
         "2026-12-01T12-00-00-000Z",
       ]) {
         createBackupSet(f.sources, f.backupsDir, { stamp });
       }
-      assert.equal(listBackupSets(f.backupsDir).length, 3);
+      assert.deepEqual(
+        listBackupSets(f.backupsDir).map((set) => set.stamp),
+        ["2026-12-01T12-00-00-000Z", "2026-12-01T11-00-00-000Z", "2026-12-01T10-00-00Z"],
+      );
 
       const removed = pruneBackupSets(f.backupsDir, 2);
       assert.equal(removed.length, 5, "four files plus the manifest of the pruned set");
@@ -371,7 +374,7 @@ describe("backup sets (#57)", () => {
   });
 
   // #241: unsanitized options.stamp allowed path traversal out of backupsDir and SQL injection in VACUUM INTO.
-  it("rejects stamps containing path traversal or invalid characters", async () => {
+  it("rejects unsupported stamps before creating backup files", async () => {
     const f = fixture();
     try {
       const agentDb = join(f.dir, "agent.sqlite");
@@ -385,6 +388,8 @@ describe("backup sets (#57)", () => {
         "2026-12-01T15:00:00Z",
         "foo'bar",
         "foo bar",
+        "manual_1",
+        "2026-12-01T15-00-00-000Z-extra",
         "",
       ];
       for (const stamp of badStamps) {
