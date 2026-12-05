@@ -12,8 +12,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@earendil-works/pi-durable": "^1.7.0",
-    "@earendil-works/pi-schema": "^1.7.0"
+    "@earendil-works/pi-durable": "^1.8.0",
+    "@earendil-works/pi-schema": "^1.8.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
