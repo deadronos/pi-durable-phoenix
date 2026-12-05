@@ -17,6 +17,10 @@ export function splitTelegramMessage(text: string): string[] {
     let splitAt = remaining.lastIndexOf("\n", TELEGRAM_MAX_MESSAGE_LEN);
     if (splitAt < TELEGRAM_MAX_MESSAGE_LEN / 2) {
       splitAt = TELEGRAM_MAX_MESSAGE_LEN;
+      // Move the entire code point to the next chunk if it straddles the limit.
+      if ((remaining.codePointAt(splitAt - 1) ?? 0) > 0xffff) {
+        splitAt -= 1;
+      }
     }
     const chunk = remaining.slice(0, splitAt);
     if (chunk.trim().length > 0) {

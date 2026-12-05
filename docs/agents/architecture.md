@@ -95,6 +95,8 @@ Adding, renaming, or removing a workspace package is a **deployment change**, no
 - Thinking levels are resolved against the selected model (`resolveThinkingLevel`, `/status` shows the effective level and the supported set).
 - `Telegram` progress edits are clamped to 3 500 chars; on failure or abort the live message is **finalised** (`⏹ Failed: …`) instead of being deleted, so a turn never leaves a stale "thinking" bubble.
 - Everything user-visible is redacted first (`redactText`/`redactAndClamp`) and only then split/truncated — redacting after a split can leave a secret fragment no pattern matches.
+- Telegram message chunks prefer a newline in the latter half of the 4,000 UTF-16 code unit
+  window. The fallback moves a code point that crosses the limit to the next chunk.
 - Reasoning is **not** displayed: `LiveState.generation.message` carries `thinking` parts, but showing them is opt-in work (issue #23) because reasoning routinely contains secrets.
 - **Patterns are the fallback, not the control** (#109). `/config` dumps the whole file, and a
   `desktop.vnc.password` is ≤8 characters by design (RFB truncates) — below every pattern's length
