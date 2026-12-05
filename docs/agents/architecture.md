@@ -159,6 +159,8 @@ owns newly spawned delegated conversations. It submits with a task-scoped ID, wa
 transaction. The owner can close a detached worker explicitly. A boot repair admits pending
 reports stored by the earlier worker, and normalises session rows so no `phase` outlives the
 transition that settled a session (`state` is authoritative; see the invariant in sessions.md).
+`sessions/maintenance.ts` applies retention in one harness commit, reading the current session rows
+and removing deleted sessions' queued reports in the same transaction.
 See [sessions.md](sessions.md) for role, quota, cancellation, warm-worker and retention policy.
 
 ## A worktree per session (#158)

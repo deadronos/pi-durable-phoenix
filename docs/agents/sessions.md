@@ -333,6 +333,8 @@ Reasoning stays off by default: it routinely contains keys, env dumps and file c
   `keep` (simple globs, e.g. `agent:main:subagent-keep*`).
 - Runs at boot (idempotent, non-fatal, one log line) and on demand: `subagent_prune` tool or
   `/agents prune [--dry-run]`.
+- A dry run previews retention from a read-only snapshot. An applied prune computes retention from
+  current rows inside its write transaction and returns the actions it committed.
 - Archiving flips the row to `state: "archived"` and keeps it listable; deleting removes the row and
   its queued reports.
 - **Known limit:** the harness has no conversation-deletion API, so "delete" removes session
